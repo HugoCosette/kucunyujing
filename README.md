@@ -71,4 +71,4 @@ npm run web-update     # 生成前端更新包，覆盖 resources/web 即更新�
 ```
 
 线上构建（`npm run build` → `dist/`，`base` 为 `/kucunyujing/`）不受影响，两套构建互相隔离。
-命令细节、数据位置、常见坑与手验清单见 [离线打包说明.md](./docs/功能说明/离线打包说明.md)。
+命令细节、数据位置、常见坑与手验清单见 [离线打包说明.md](./docs/specs/离线打包说明.md)。
