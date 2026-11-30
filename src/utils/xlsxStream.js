@@ -146,3 +146,18 @@ export function readWorkbookRows(data, sheet = 0) {
   const { sheetName } = streamSheetRows(data, { sheet, onRow: (row) => rows.push(row) })
   return { sheetName, rows }
 }
+
+// 只读表头：用于区分同名的「生产排单 / 回货明细」。只对几十 KB 的小表调用，
+// 不要拿它去探测 20MB 的出入库明细（streamSheetRows 会走完整张表）。
+export async function readSheetHeader(file, sheet = 0) {
+  const data = await file.arrayBuffer()
+  let header = null
+  streamSheetRows(data, {
+    sheet,
+    onHeader: (cells) => {
+      header = cells.map((cell) => String(cell ?? '').trim())
+      return null
+    },
+  })
+  return header
+}

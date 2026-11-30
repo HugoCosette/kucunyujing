@@ -2,7 +2,7 @@
 import { computed, ref } from 'vue'
 import { ElButton, ElDialog, ElProgress } from 'element-plus'
 
-// 导入分表：一次选择 5 张分表，按文件名自动认领，清洗后进入「导入总表与销售表」确认弹窗。
+// 导入分表：一次选择 6 张分表（含回货明细），按文件名自动认领，清洗完成即写入。
 const props = defineProps({
   modelValue: {
     type: Boolean,
@@ -26,9 +26,11 @@ const emit = defineEmits(['update:modelValue', 'select', 'clear', 'start', 'canc
 
 const inputRef = ref(null)
 
-// 可选的两张（产品资料 / 出码率）有系统缓存兜底，单独成组并淡化，让必选的 4 张更醒目
-const optionalRoles = computed(() => props.roles.filter((role) => role.cached))
-const requiredRoles = computed(() => props.roles.filter((role) => !role.cached))
+// 可选组：产品资料 / 出码率有系统缓存兜底。
+// 必选组是 5 张（出入库明细 / 库存结存表 / 欠货 / 生产排单 / 回货明细）——
+// 回货明细是唯一的到仓信号（出入库明细里没有生产/加工入库单据），所以不再可选。
+const optionalRoles = computed(() => props.roles.filter((role) => role.cached || role.optional))
+const requiredRoles = computed(() => props.roles.filter((role) => !role.cached && !role.optional))
 const requiredReadyCount = computed(
   () => requiredRoles.value.filter((role) => role.fileName).length,
 )
@@ -56,6 +58,7 @@ const showRowPercent = (id) => Boolean(props.progress?.running) || rowPercent(id
 const rowValue = (role) => {
   if (role.fileName) return role.fileName
   if (role.cached) return '系统缓存'
+  if (role.optional) return '可选 · 不导则该列按 0'
   return `待选择 · 含「${role.keywords.join(' · ')}」`
 }
 
@@ -89,13 +92,13 @@ function closeDialog() {
     :close-on-press-escape="!progress.running"
     @update:model-value="(value) => emit('update:modelValue', value)"
   >
-    <p class="import-split__subtitle">按文件名自动认领</p>
+    <p class="import-split__subtitle">按文件名 / 表头自动认领</p>
 
     <section class="import-split__group import-split__group--optional">
       <header class="import-split__group-head">
         <span class="import-split__dot" />
         <span class="import-split__group-name">可选</span>
-        <span class="import-split__group-tail">{{ optionalRoles.length }} 张 · 未选则用缓存</span>
+        <span class="import-split__group-tail">{{ optionalRoles.length }} 张 · 缓存兜底</span>
       </header>
       <ul class="import-split__list">
         <li
@@ -108,8 +111,8 @@ function closeDialog() {
           <span class="import-split__fill" aria-hidden="true" />
           <span
             class="import-split__mark"
-            :class="role.fileName ? 'import-split__mark--cache' : 'import-split__mark--faded'"
-            >✓</span
+            :class="role.fileName || role.cached ? 'import-split__mark--cache' : 'import-split__mark--faded'"
+            >{{ role.fileName || role.cached ? '✓' : '' }}</span
           >
           <span class="import-split__role">
             {{ role.label }}

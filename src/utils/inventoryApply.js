@@ -41,9 +41,8 @@ export function applyImportedInventory(store, importedItems, { salesBySku = null
       treeCategory: entry.treeCategory ?? '',
       planned: previous?.planned ?? null,
       producing: entry.producing,
-      // 到仓信号（公斤）：生产入库 / 退货入库，来自清洗后的总表
-      producedIn: entry.producedIn ?? 0,
-      returnedIn: entry.returnedIn ?? 0,
+      // 到仓信号（公斤）：回货明细的入仓累计，来自清洗后的总表
+      arrivedIn: entry.arrivedIn ?? 0,
       backorder: entry.backorder,
       weeklySales: entry.weeklySales,
       warehouseStock: entry.warehouseStock,
@@ -73,6 +72,8 @@ export function applyImportedInventory(store, importedItems, { salesBySku = null
   for (const [id, undo] of nextUndoHistory) plannedUndoHistory[id] = undo
 
   inventoryItems.splice(0, inventoryItems.length, ...nextItems)
+  // 导入过总表就不再是演示种子（「首次导入只记基线」的判据）。
+  store.factIsDemo = false
   // 行数相同时（每天导入同一批 SKU）视图靠这个版本号才会重建
   store.bumpFactRevision?.()
 

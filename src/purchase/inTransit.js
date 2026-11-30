@@ -7,7 +7,7 @@
 // 三个累计量都从同一个切换日（baseline）起算：
 //   o = 下单累计（本地订单流水里 status = active 的合计）
 //   s = 排单累计（生产排单「进仓重量」的合计）
-//   r = 生产入库累计（出入库明细「入库数量」里来源单据为生产 / 加工入库的部分）
+//   r = 回货累计（回货明细的入仓重量合计）+ 手工补登记到货（只扣在途、不动在仓）
 //
 //   在途   = max(0, max(o, s) − r)
 //   生产中 = min(max(0, s − r), 在途)
@@ -16,8 +16,10 @@
 // 为什么取 max 而不是 o + s：同一批货在「下单」和「排单」两个视角里只算一次；
 // 而排单里可能有我们没在本系统下过单的产量（提前备货），那也是要进仓的货，所以不能只取 o。
 // 为什么减 r 而不是减「排单消失」：排单导出是累计流水（实测已完成的行不会消失），
-// 只有生产入库能证明那批货真的进了仓。
-// 退货入库不进 r：退货只让在仓增加，不应该把我们的采购单冲掉。
+// 只有回货能证明那批货真的进了仓。
+// 为什么只认回货：出入库明细里没有生产/加工入库单据，入库数量全是销售退货，拿它当到仓信号恒为 0；
+// 回货明细是必选分表，所以不存在降级口径。
+// 在仓库存不参与对账：它是结存表的当日结果（混着出库），只用来算理论 / 预计库存。
 
 export const IN_TRANSIT_BASELINE_VERSION = 1
 
@@ -34,20 +36,20 @@ function toMap(source) {
 
 /**
  * 单个 SKU 的在途拆分。
- * @param {{orderedKg?: number, scheduledKg?: number, producedKg?: number}} input
- * @returns {{orderedKg: number, scheduledKg: number, producedKg: number, inTransitKg: number, producingKg: number, arrangedKg: number}}
+ * @param {{orderedKg?: number, scheduledKg?: number, arrivedKg?: number}} input
+ * @returns {{orderedKg: number, scheduledKg: number, arrivedKg: number, inTransitKg: number, producingKg: number, arrangedKg: number}}
  */
-export function reconcileSku({ orderedKg, scheduledKg, producedKg } = {}) {
+export function reconcileSku({ orderedKg, scheduledKg, arrivedKg } = {}) {
   const o = amount(orderedKg)
   const s = amount(scheduledKg)
-  const r = amount(producedKg)
+  const r = amount(arrivedKg)
   const inTransitKg = Math.max(0, Math.max(o, s) - r)
   // 生产中只取「排单里还没入库」的部分，再被在途封顶，保证 在途 = 已安排 + 生产中
   const producingKg = Math.min(Math.max(0, s - r), inTransitKg)
   return {
     orderedKg: o,
     scheduledKg: s,
-    producedKg: r,
+    arrivedKg: r,
     inTransitKg,
     producingKg,
     arrangedKg: inTransitKg - producingKg,
@@ -55,9 +57,9 @@ export function reconcileSku({ orderedKg, scheduledKg, producedKg } = {}) {
 }
 
 /**
- * 切换日基线：把导入侧的排单累计 / 生产入库累计当前值记下来，之后只用增量。
- * 没有基线时，历史产量会把在途撑爆（实测排单累计 21.7 万公斤）。
- * @param {{skuId?: string, producing?: number, producedIn?: number}[]} items
+ * 切换日基线：把导入侧的排单累计 / 回货累计当前值记下来，之后只用增量。
+ * 没有基线时，历史产量（实测排单累计 21.7 万公斤、回货累计 400 万公斤）会把在途算错。
+ * @param {{skuId?: string, producing?: number, arrivedIn?: number}[]} items
  */
 export function createInTransitBaseline(items, { now = null } = {}) {
   const skus = {}
@@ -65,9 +67,9 @@ export function createInTransitBaseline(items, { now = null } = {}) {
     const skuId = String(item?.skuId ?? '').trim()
     if (!skuId) continue
     const scheduledKg = amount(item.producing)
-    const producedKg = amount(item.producedIn)
-    if (scheduledKg === 0 && producedKg === 0) continue
-    skus[skuId] = { scheduledKg, producedKg }
+    const arrivedKg = amount(item.arrivedIn)
+    if (scheduledKg === 0 && arrivedKg === 0) continue
+    skus[skuId] = { scheduledKg, arrivedKg }
   }
   return {
     version: IN_TRANSIT_BASELINE_VERSION,
@@ -79,13 +81,18 @@ export function createInTransitBaseline(items, { now = null } = {}) {
 /**
  * 一次算出全表每个 SKU 的在途拆分。
  * @param {object} input
- * @param {{skuId?: string, producing?: number, producedIn?: number}[]} input.items 导入后的库存行
+ * @param {{skuId?: string, producing?: number, arrivedIn?: number}[]} input.items 导入后的库存行
  * @param {Map<string, number>|Record<string, number>} [input.orderedTotals] 每 SKU 的累计下单（公斤）
- * @param {Map<string, number>|Record<string, number>} [input.receivedTotals] 每 SKU 的手工到货（公斤），与生产入库一起算「已到仓」
- * @param {{skus?: Record<string, {scheduledKg?: number, producedKg?: number}>}} [input.baseline]
+ * @param {Map<string, number>|Record<string, number>} [input.receivedTotals] 每 SKU 的手工到货（公斤），与回货一起算「已到仓」
+ * @param {{skus?: Record<string, {scheduledKg?: number, arrivedKg?: number}>}} [input.baseline]
  * @returns {Map<string, ReturnType<typeof reconcileSku>>}
  */
-export function buildInTransitIndex({ items, orderedTotals, receivedTotals, baseline } = {}) {
+export function buildInTransitIndex({
+  items,
+  orderedTotals,
+  receivedTotals,
+  baseline,
+} = {}) {
   const ordered = toMap(orderedTotals)
   const received = toMap(receivedTotals)
   const base = toMap(baseline?.skus)
@@ -101,8 +108,9 @@ export function buildInTransitIndex({ items, orderedTotals, receivedTotals, base
         orderedKg: ordered.get(skuId) ?? 0,
         // 排单只保留未完成时，累计值会下降，按 0 兜底，不让它变成负数
         scheduledKg: amount(item.producing) - amount(line.scheduledKg),
-        // 到仓累计 = 导入的生产入库增量 + 手工登记的到货
-        producedKg: amount(item.producedIn) - amount(line.producedKg) + amount(received.get(skuId)),
+        // 到仓累计 = 回货明细的入仓累计（减基线）+ 手工补登记
+        arrivedKg:
+          Math.max(0, amount(item.arrivedIn) - amount(line.arrivedKg)) + amount(received.get(skuId)),
       }),
     )
   }

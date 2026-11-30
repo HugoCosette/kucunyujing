@@ -285,7 +285,7 @@ async function pruneSnapshots() {
 }
 
 // ---------------------------------------------------------------------------
-// 在途对账基线：每 SKU 的排单 / 生产入库初值。单独一份文档，跨快照保留 ——
+// 在途对账基线：每 SKU 的排单 / 回货累计初值。单独一份文档，跨快照保留 ——
 // 它记录的是「从哪一天开始算增量」，跟着快照回滚就会把历史产量重新算进在途。
 // ---------------------------------------------------------------------------
 
@@ -312,7 +312,7 @@ export async function writeInTransitBaseline(baseline) {
   }
 }
 
-// 重置基线：下次导入从当天的排单 / 生产入库重新起算（换测试数据、或者发现口径跑偏时用）。
+// 重置基线：下次导入从当天的排单 / 回货重新起算（换测试数据、或者发现口径跑偏时用）。
 export async function clearInTransitBaseline() {
   if (!isIndexedDbAvailable()) return false
   try {
@@ -324,6 +324,9 @@ export async function clearInTransitBaseline() {
   }
 }
 
+// ---------------------------------------------------------------------------
+// 入仓台账：已随「回货明细改成清洗的第 7 张分表」撤掉 —— 回货每次导全量历史，
+// 「累计回货」就在总表里，天然幂等。这里只保留一个清理入口给旧数据收尾。
 // ---------------------------------------------------------------------------
 // 启动水合 / 快照切换 / 存储概览
 // ---------------------------------------------------------------------------
@@ -339,7 +342,6 @@ export async function hydrateFromStorage() {
 
   const inTransitBaseline = await readInTransitBaseline()
   const hasPlans = Object.keys(record.plans).length > 0
-  // 在途基线不属于快照，任何一条启动路径都要把它带给 store
   const prime = (extra = {}) =>
     primeInventoryState({
       planLayer: hasPlans ? getWorkspace() : null,

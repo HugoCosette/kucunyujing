@@ -85,13 +85,38 @@ function listExcelFiles(dir) {
 }
 
 /**
+ * 文件名是否属于该数据源：`keywords`（展示用、更贴近人的叫法）优先，再试 `match`
+ * （同名表专用，如回货明细与生产排单都叫 productionScheduling）。
+ */
+function matchesSourceName(source, name) {
+  const lower = name.toLowerCase();
+  const groups = source.keywords?.length ? [source.keywords, source.match] : [source.match];
+  return groups.some((group) => group.every((keyword) => lower.includes(keyword.toLowerCase())));
+}
+
+/**
+ * 判断某个候选文件的表头是否能满足该数据源（缺必填列即为否）。
+ * 只用来区分同名不同报表的文件，读失败一律视为不匹配。
+ */
+function headerFits(candidate, source, engine) {
+  try {
+    const { worksheet } = openSheet(candidate.fullPath);
+    engine.assertSourceHeader(source, readHeaderLabels(worksheet));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * 按数据源配置逐个定位文件
  * @param {Array<object>} sources 已规范化的数据源（engine.normalizeSources() 的结果）
  * @param {string} dir 目录
  * @param {object} [files] 形如 { 产品资料: "绝对或相对路径" } 的显式覆盖
+ * @param {object} [engine] 清洗引擎，用于按表头判断同名表归属（可选）
  * @returns {Array<{source: object, paths: string[], skipped?: boolean}>}
  */
-function locateSources(sources, dir, files = {}) {
+function locateSources(sources, dir, files = {}, engine = null) {
   const absDir = path.resolve(dir);
   if (!fs.existsSync(absDir)) throw new Error(`目录不存在：${absDir}`);
 
@@ -111,7 +136,7 @@ function locateSources(sources, dir, files = {}) {
 
     const candidates = available
       .filter((name) => !used.has(name))
-      .filter((name) => source.match.every((keyword) => name.includes(keyword)))
+      .filter((name) => matchesSourceName(source, name))
       .map((name) => {
         const fullPath = path.join(absDir, name);
         return { name, fullPath, mtime: fs.statSync(fullPath).mtimeMs };
@@ -145,17 +170,27 @@ function locateSources(sources, dir, files = {}) {
       candidates.forEach((c) => used.add(c.name));
       entries.push({ source, paths: candidates.map((c) => c.fullPath) });
     } else {
-      const picked = candidates[0];
+      // 同名表可能不是同一份报表（例如「生产排单」与「回货明细」都叫 productionScheduling），
+      // 表头对不上必填列的排除掉，避免取到"最新那个"却缺列直接报错。
+      // 同名表可能不是同一份报表（例如「生产排单」与「回货明细」都叫 productionScheduling），
+      // 表头对不上必填列的排除掉，避免取到"最新那个"却缺列直接报错。
+      const accepted =
+        candidates.length > 1 && engine
+          ? candidates.filter((candidate) => headerFits(candidate, source, engine))
+          : candidates;
+      const picked = (accepted.length ? accepted : candidates)[0];
       used.add(picked.name);
       entries.push({ source, paths: [picked.fullPath] });
-      if (candidates.length > 1) {
+      const ignored = candidates.filter((candidate) => candidate !== picked);
+      if (ignored.length) {
+        const detail = ignored.map(
+          (candidate) => candidate.name + (accepted.includes(candidate) ? "" : "（表头缺列）")
+        );
+        const allIncompatible = ignored.every((candidate) => !accepted.includes(candidate));
         console.warn(
-          `[${source.label}] 同关键字命中 ${candidates.length} 个文件，已取最新修改的；其余：` +
-            candidates
-              .slice(1)
-              .map((c) => c.name)
-              .join("、") +
-            "（如需全部合并，请在该源配置中加 files: \"all\"）"
+          `[${source.label}] 同关键字命中 ${candidates.length} 个文件，已取 ${picked.name}；` +
+            `未采用：${detail.join("、")}` +
+            (allIncompatible ? "" : '（如需全部合并，请在该源配置中加 files: "all"）')
         );
       }
     }
@@ -461,7 +496,7 @@ async function cleanMerge(options = {}) {
 
   const engine = await loadEngine();
   const sources = engine.normalizeSources();
-  const entries = locateSources(sources, ensureDir(inputDir), files);
+  const entries = locateSources(sources, ensureDir(inputDir), files, engine);
   printConfig(entries);
   if (listOnly) return [];
 

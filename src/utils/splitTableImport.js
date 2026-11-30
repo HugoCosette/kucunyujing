@@ -5,7 +5,8 @@ import { parseInventorySheet } from './inventoryImport'
 import { attachSalesToInventory, parseSalesSheet } from './salesImport'
 
 // 需要用户提供的分表：产品资料（基准表）与出码率可由 tools/cleaning/cache/ 缓存兜底，
-// 其余 4 张（出入库明细 / 库存结存表 / 欠货 / 生产排单）每次必选。
+// 其余 5 张（出入库明细 / 库存结存表 / 欠货 / 生产排单 / 回货明细）每次必选。
+// 回货明细与生产排单同名，按表头「回货日期」认领；它是唯一的到仓信号（出入库明细没有生产入库单据）。
 export const SPLIT_TABLE_ROLES = getSplitSourceRoles().map((role) => ({
   ...role,
   cached: CLEANING_CACHE_ROLE_IDS.includes(role.id),
@@ -16,17 +17,32 @@ export const SPLIT_CLEANED_FILES = {
   sales: '销售表.xlsx',
 }
 
-// 按文件名关键字（产品资料 / 出入库明细 / 库存结存表 / 欠货 / Scheduling）自动认领文件。
-export function matchSplitTableFiles(fileList) {
+// 回货明细与生产排单同名（productionScheduling），只能用表头区分
+const RETURNS_ROLE_ID = 'returns'
+const RETURNS_HEADER_KEYWORD = '回货日期'
+
+// 按文件名关键字（产品资料 / 出入库明细 / 库存结存表 / 欠货 / 回货 / Scheduling）自动认领文件；
+// 回货明细与生产排单同名，用表头「回货日期」区分，headers 由选择文件时预读。
+export function matchSplitTableFiles(fileList, headers = null) {
   const files = Array.from(fileList ?? [])
   const assigned = {}
   const unmatched = []
 
+  const headerOf = (file) => (headers instanceof Map ? headers.get(file) ?? null : null)
+
   for (const file of files) {
+    const header = headerOf(file)
+    if (Array.isArray(header) && header.includes(RETURNS_HEADER_KEYWORD) && !assigned[RETURNS_ROLE_ID]) {
+      assigned[RETURNS_ROLE_ID] = file
+      continue
+    }
+
     const name = String(file.name ?? '').toLowerCase()
     const role = SPLIT_TABLE_ROLES.find(
       (entry) =>
-        !assigned[entry.id] && entry.keywords.every((keyword) => name.includes(keyword.toLowerCase())),
+        !assigned[entry.id] &&
+        entry.keywords.length > 0 &&
+        entry.keywords.every((keyword) => name.includes(keyword.toLowerCase())),
     )
     if (!role) {
       unmatched.push(file)
@@ -38,7 +54,9 @@ export function matchSplitTableFiles(fileList) {
   return {
     assigned,
     unmatched,
-    missing: SPLIT_TABLE_ROLES.filter((role) => !role.cached && !assigned[role.id]),
+    missing: SPLIT_TABLE_ROLES.filter(
+      (role) => !role.cached && !role.optional && !assigned[role.id],
+    ),
   }
 }
 

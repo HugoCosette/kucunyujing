@@ -93,15 +93,32 @@ const OUTPUT_NAME = {
   库存结存表: '库存结存表.xlsx',
   欠货: '欠货订单导出.xlsx',
   生产排单: 'productionScheduling.xlsx',
+  回货明细: '回货明细.xlsx',
+}
+
+// 回货表口径与真实导出一致：品名 + 颜色 + 回货日期 + 入仓重量（缸号 / 批次用于回溯）
+const RETURNS_HEADER = ['品名', '颜色', '回货日期', '入仓重量', '缸号', '胚布进仓批次']
+
+/** 表头是不是回货明细（同名 productionScheduling 靠表头区分） */
+function isReturnsFile(filePath) {
+  const book = XLSX.readFile(filePath, { sheetRows: 1 })
+  const sheet = book.Sheets[book.SheetNames[0]]
+  const grid = XLSX.utils.sheet_to_json(sheet, { header: 1, raw: true, defval: '', sheetRows: 1 })
+  return (grid[0] ?? []).some((cell) => String(cell ?? '').trim() === '回货日期')
 }
 
 function resolveDataFiles() {
   const files = readdirSync(DATA_DIR).filter((name) => /\.xlsx$/i.test(name) && !name.startsWith('~$'))
   const found = new Map()
   for (const { role, match } of ROLES) {
-    const hit = files.filter((name) => match.test(name)).sort((a, b) => b.length - a.length)[0]
+    const candidates = files
+      .filter((name) => match.test(name))
+      .sort((a, b) => b.length - a.length)
+      .map((name) => join(DATA_DIR, name))
+    // 生产排单与回货明细同名：回货表没有「进仓重量」，按表头排掉
+    const hit = candidates.find((filePath) => candidates.length === 1 || !isReturnsFile(filePath))
     if (!hit) throw new Error(`data 目录里找不到「${role}」分表`)
-    found.set(role, join(DATA_DIR, hit))
+    found.set(role, hit)
   }
   return found
 }
@@ -170,6 +187,33 @@ const SCENARIOS = [
   { key: 'F', product: '场景F品', seedKg: 1000, countPerMonth: 70 },
 ]
 
+// 主面板按品名的「月均条数合计」降序排。场景品只有 1 个 SKU、70 条/月，会被 141 个
+// ≥70 条/月的真实品名埋到十几屏以外（真实第一名约 6,900 条/月）。
+// 所以每个场景品补一批同品名的演示颜色（60 条/月，低于 1#黑），把品名合计抬到真实第一名之上：
+// 主面板最上面 6 行就是 场景A品 ~ 场景F品，展开后 1#黑 排在第一位。
+// 剧本只动 1#黑，这些填充色只负责排序，不会被下单 / 排单 / 入库。
+const SCENARIO_FILLER_COUNT = 60
+const SCENARIO_FILLER_COLORS = 140
+// 填充色的库存取「正常库存」960 公斤：正好落在绿档、建议需安排 0，
+// 展开场景品时不会在顶部冒出一大串紫色「超库存」或几万公斤的负需安排。
+// 60 条/月的加权月销量就是 960 公斤（见 SKU 弹窗），日销 32 公斤，落在正常 30 天。
+const SCENARIO_FILLER_STOCK = 960
+
+function scenarioColorsOf(scenario) {
+  return [
+    { color: '1#黑', code: 'S1', countPerMonth: scenario.countPerMonth, stockKg: scenario.seedKg },
+    ...Array.from({ length: SCENARIO_FILLER_COLORS }, (_, index) => {
+      const label = `P${String(index + 1).padStart(3, '0')}`
+      return {
+        color: `${label}#演示色`,
+        code: label,
+        countPerMonth: SCENARIO_FILLER_COUNT,
+        stockKg: SCENARIO_FILLER_STOCK,
+      }
+    }),
+  ]
+}
+
 /** 场景剧本：day 从 1 开始；只写分表里能看到的部分（下单 / 撤销在网页里做） */
 function buildEvents() {
   const id = (product) => `${product}|1#黑`
@@ -200,6 +244,16 @@ function buildEvents() {
 /* ---------------------------------------------------------------- */
 /* 三、主流程                                                        */
 /* ---------------------------------------------------------------- */
+
+/** 到仓累计（公斤）：把 ≤ day 的生产到仓事件按 SKU 累加，口径与入仓台账一致 */
+function buildArrivalTotals(events, day) {
+  const totals = new Map()
+  for (const event of events) {
+    if (event.type !== 'inbound' || event.doc !== '生产入库' || event.day > day) continue
+    totals.set(event.skuId, (totals.get(event.skuId) ?? 0) + event.kg)
+  }
+  return totals
+}
 
 async function main() {
   const options = parseArgs(process.argv.slice(2))
@@ -406,40 +460,61 @@ async function main() {
   const events = buildEvents().filter((event) => event.day <= options.days)
   const scenarioHistory = new Map() // day 0 = 窗口前
   const scenarioInbound = new Map()
+  const returnRows = new Map() // day → 回货明细行（只放生产到仓）
   for (let day = 0; day <= options.days; day += 1) {
     scenarioHistory.set(day, [])
     scenarioInbound.set(day, [])
+    returnRows.set(day, [])
   }
   {
-    const first = windowStart - 84 // 8/1 前后：横跨 3 个自然月
+    // 8/1 … 10/21：正好横跨 3 个自然月（动销月份 = 3），countPerMonth 才是真正的月均条数。
+    // 之前写成 -84 会落到 7/30，动销月份变 4，场景 SKU 的月均条数被压到 3/4。
+    const first = windowStart - 82
     const last = windowStart - 1
     const days = last - first + 1
     for (const scenario of SCENARIOS) {
-      const totalKg = scenario.countPerMonth * 20 * 3
-      const rowCount = 10
-      for (let i = 0; i < rowCount; i += 1) {
-        const serial = first + Math.round(((days - 1) * i) / (rowCount - 1))
-        const kg = Math.round(totalKg / rowCount)
-        scenarioHistory.get(0).push(
-          makeDetailRow({
-            date: serial,
-            no: `XS-${serialLabel(serial)}-S${scenario.key}${String(i).padStart(2, '0')}`,
-            doc: '销售单',
-            product: scenario.product,
-            color: '1#黑',
-            unit: '公斤',
-            inboundCount: 0,
-            inbound: 0,
-            outboundCount: 0,
-            outbound: kg,
-            customer: customers[i % customers.length],
-          }),
-        )
+      for (const color of scenarioColorsOf(scenario)) {
+        const totalKg = color.countPerMonth * 20 * 3
+        const rowCount = 10
+        for (let i = 0; i < rowCount; i += 1) {
+          const serial = first + Math.round(((days - 1) * i) / (rowCount - 1))
+          const kg = Math.round(totalKg / rowCount)
+          scenarioHistory.get(0).push(
+            makeDetailRow({
+              date: serial,
+              no: `XS-${serialLabel(serial)}-S${scenario.key}${color.code}${String(i).padStart(2, '0')}`,
+              doc: '销售单',
+              product: scenario.product,
+              color: color.color,
+              unit: '公斤',
+              inboundCount: 0,
+              inbound: 0,
+              outboundCount: 0,
+              outbound: kg,
+              customer: customers[i % customers.length],
+            }),
+          )
+        }
       }
     }
   }
   for (const event of events) {
     if (event.type !== 'inbound') continue
+    // 生产到仓只写回货明细：真实出入库明细里没有生产/加工入库单据；
+    // 销售退货入库留在出入库明细（只进「退货入库」列，不冲抵在途）。
+    if (event.doc === '生产入库') {
+      const seq = returnRows.get(event.day).length + 1
+      const [product, color] = event.skuId.split('|')
+      returnRows.get(event.day).push([
+        product,
+        color,
+        windowStart + event.day - 1,
+        event.kg,
+        `GH-R-${String(event.day).padStart(2, '0')}-${String(seq).padStart(3, '0')}`,
+        `B-${String(event.day).padStart(2, '0')}-${String(seq).padStart(3, '0')}`,
+      ])
+      continue
+    }
     scenarioInbound.get(event.day).push(
       makeDetailRow({
         date: windowStart + event.day - 1,
@@ -465,12 +540,14 @@ async function main() {
     .filter((row) => selected.has(keyOf(row[masterKey.p], row[masterKey.c])))
     .map((row) => row.slice())
   for (const scenario of SCENARIOS) {
-    const row = new Array(master.header.length).fill('')
-    row[masterKey.p] = scenario.product
-    row[masterKey.c] = '1#黑'
-    if (masterUnit >= 0) row[masterUnit] = '公斤'
-    if (masterTree >= 0) row[masterTree] = '场景类'
-    masterRows.push(row)
+    for (const color of scenarioColorsOf(scenario)) {
+      const row = new Array(master.header.length).fill('')
+      row[masterKey.p] = scenario.product
+      row[masterKey.c] = color.color
+      if (masterUnit >= 0) row[masterUnit] = '公斤'
+      if (masterTree >= 0) row[masterTree] = '场景类'
+      masterRows.push(row)
+    }
   }
 
   const usedProducts = new Set(masterRows.map((row) => String(row[masterKey.p] ?? '').trim()))
@@ -485,7 +562,11 @@ async function main() {
     if (!selected.has(key)) continue
     stockOf.set(key, (stockOf.get(key) ?? 0) + (Number(row[stockKeyIndex2.q]) || 0))
   }
-  for (const scenario of SCENARIOS) stockOf.set(`${scenario.product}|1#黑`, scenario.seedKg)
+  for (const scenario of SCENARIOS) {
+    for (const color of scenarioColorsOf(scenario)) {
+      stockOf.set(`${scenario.product}|${color.color}`, color.stockKg)
+    }
+  }
   for (const [key, qty] of stockOf) {
     const [product, color] = key.split('|')
     const row = new Array(stock.header.length).fill('')
@@ -532,6 +613,7 @@ async function main() {
   const cumOut = []
   const cumIn = []
   const cumSchedule = []
+  const cumReturns = []
   const stockNow = new Map(stockOf)
   let totalBytes = 0
 
@@ -539,6 +621,7 @@ async function main() {
     cumOut.push(...windowOut.get(day))
     cumIn.push(...scenarioInbound.get(day))
     cumSchedule.push(...scheduleByDay.get(day))
+    cumReturns.push(...returnRows.get(day))
     for (const row of windowOut.get(day)) {
       const key = keyOf(row[detailKey.p], row[detailKey.c])
       const unit = String(row[indexOf(detail.header, '单位')] ?? '').trim()
@@ -550,6 +633,12 @@ async function main() {
       const key = keyOf(row[detailKey.p], row[detailKey.c])
       const units = Number(row[indexOf(detail.header, '入库数量')]) || 0
       stockNow.set(key, (stockNow.get(key) ?? 0) + units)
+    }
+    // 生产到仓只写回货明细（不进出入库明细），所以结存表要单独按回货行加回来 ——
+    // 否则「回货 500、在仓不动」，在途归零后预警会掉回补货状态。
+    for (const row of returnRows.get(day)) {
+      const key = keyOf(row[0], row[1])
+      stockNow.set(key, (stockNow.get(key) ?? 0) + (Number(row[3]) || 0))
     }
 
     const dir = join(outDir, `day-${String(day).padStart(2, '0')}`)
@@ -574,6 +663,7 @@ async function main() {
     )
     writeSheet(dir, OUTPUT_NAME['欠货'], backorder.header, backorderRows)
     writeSheet(dir, OUTPUT_NAME['生产排单'], schedule.header, [...scheduleRows, ...cumSchedule])
+    writeSheet(dir, OUTPUT_NAME['回货明细'], RETURNS_HEADER, cumReturns)
 
     const dayBytes = readdirSync(dir).reduce((sum, name) => sum + statSync(join(dir, name)).size, 0)
     totalBytes += dayBytes
@@ -605,6 +695,7 @@ async function main() {
       const inTransit = buildInTransitIndex({
         items,
         orderedTotals: orderedTotalsOf(orders),
+        arrivalTotals: buildArrivalTotals(events, day),
         baseline: snapshots[0].baseline,
       })
       const rows = items.map((item) => {
@@ -631,7 +722,7 @@ async function main() {
       const a = byId.get('场景A品|1#黑')
       console.log(
         `  day-${String(day).padStart(2, '0')}：${cleaned.total.rows.length} 个 SKU / ${cleaned.total.columns.length} 列，` +
-          `场景A 在仓 ${Math.round(a?.warehouseKg ?? 0)} 在途 ${Math.round(a?.inTransitKg ?? 0)} 理论 ${Math.round(a?.theoreticalStock ?? 0)} 预计 ${Math.round(a?.projectedStock ?? 0)}`,
+          `场景A 在仓 ${Math.round(a?.warehouseKg ?? 0)} 在途 ${Math.round(a?.inTransitKg ?? 0)} 理论 ${Math.round(a?.theoreticalStock ?? 0)} 预计 ${Math.round(a?.projectedStock ?? 0)} 正常库存 ${Math.round(a?.normalStock ?? 0)} 建议 ${Math.round(getSuggestedPlanned(a ?? {}))}`,
       )
       if (day === 1) {
         const buckets = new Map()
@@ -687,8 +778,7 @@ function itemsFromTotalTable(table) {
     treeCategory: at('树形分类'),
     kgFactor: at('公斤系数'),
     producing: at('生产中'),
-    producedIn: at('生产入库'),
-    returnedIn: at('退货入库'),
+    arrivedIn: at('累计回货'),
     warehouseStock: at('在仓库存'),
     backorder: at('欠货'),
     weeklySales: at('周销量'),
@@ -708,8 +798,7 @@ function itemsFromTotalTable(table) {
       treeCategory: String(cells[col.treeCategory] ?? '').trim(),
       kgFactor: Number.isFinite(kgFactor) && kgFactor > 0 ? kgFactor : null,
       producing: number('producing'),
-      producedIn: number('producedIn'),
-      returnedIn: number('returnedIn'),
+      arrivedIn: number('arrivedIn'),
       warehouseStock: number('warehouseStock'),
       backorder: number('backorder'),
       weeklySales: number('weeklySales'),

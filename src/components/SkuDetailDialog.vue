@@ -363,9 +363,16 @@ const plannedPlaceholder = computed(() => {
 })
 
 // —— 本次补货风险 ——
-// 补货后的日库销比要和主面板同一口径：把「填报 / 已采纳 / 建议值」当成已采纳重算一行，
+// 没填草稿、也没采纳时按「当前库存」评估（打开弹窗即与主面板同行读数一致）；
+// 填了量或已采纳，才把需安排当成已补、按「补货后」评估。
 // 订单数据从 purchase store 现取，所以销售表页打开弹窗也与主面板一致。
-const replenishPreviewRow = computed(() => {
+const riskUsesCurrent = computed(() => {
+  if (plannedOrderGoods.value) return false
+  const draft = Number(plannedDraft.value)
+  if (Number.isFinite(draft) && draft > 0) return false
+  return savedPlanned.value <= 0
+})
+function buildReplenishPreviewRow(planned) {
   if (!evaluated.value) return null
   const orders = orderSummaryOf(purchaseStore.orderIndex, evaluated.value.skuId)
   return calculateInventoryRow({
@@ -373,14 +380,18 @@ const replenishPreviewRow = computed(() => {
     ordered: orders.ordered,
     received: orders.received,
     ...(inventoryStore.inTransitOf(evaluated.value.skuId) ?? {}),
-    planned: plannedResolved.value,
+    planned,
   })
-})
+}
+const replenishPreviewRow = computed(() =>
+  buildReplenishPreviewRow(riskUsesCurrent.value ? 0 : plannedResolved.value),
+)
 // 取分口径见 src/stocking/replenishRisk.js：三个因子各落低 / 中 / 高 → 取分相加 → 对门槛出结论。
 const replenishRisk = computed(() => {
   if (!props.item || !replenishPreviewRow.value) return null
   return evaluateReplenishRisk({
-    planned: plannedResolved.value,
+    basis: riskUsesCurrent.value ? 'current' : 'planned',
+    planned: riskUsesCurrent.value ? 0 : plannedResolved.value,
     previewRow: replenishPreviewRow.value,
     health: scoring.value,
     scoringConfig: stockingStore.config.scoring,
@@ -388,6 +399,29 @@ const replenishRisk = computed(() => {
     cumulativeSales: salesOfSku.value?.cumulativeSales ?? props.item.cumulativeSales,
     suggested: suggestedPlanned.value,
   })
+})
+// 当前口径缺了「按建议值补完」的结论：补一行小字，建议值的参考信息不丢。
+const suggestedReplenishRisk = computed(() => {
+  if (!riskUsesCurrent.value || !props.item) return null
+  const suggested = Math.round(suggestedPlanned.value)
+  if (!(suggested > 0)) return null
+  return evaluateReplenishRisk({
+    planned: suggested,
+    previewRow: buildReplenishPreviewRow(suggested),
+    health: scoring.value,
+    scoringConfig: stockingStore.config.scoring,
+    bulkHealthScoring: bulkHealthScoring.value,
+    cumulativeSales: salesOfSku.value?.cumulativeSales ?? props.item.cumulativeSales,
+    suggested,
+  })
+})
+const suggestedHint = computed(() => {
+  const risk = suggestedReplenishRisk.value
+  if (!risk?.available) return ''
+  const quantity = risk.factors.find((factor) => factor.key === 'quantity')
+  const amount = Math.round(suggestedPlanned.value).toLocaleString('zh-CN')
+  if (!quantity) return `按建议值 ${amount} 公斤补完：${risk.riskLabel}`
+  return `按建议值 ${amount} 公斤补完：${quantity.label}约 ${quantity.valueText} · ${risk.riskLabel}`
 })
 
 // 因子值拆成「数字 + 单位」两段：单位小一号，长数字也不会把卡片撑开。
@@ -1197,6 +1231,14 @@ onBeforeUnmount(disposeChart)
             />
           </svg>
           <span class="sku-plan__title">补货风险提示</span>
+          <!-- 评估基准：没填量看当前库存，填了才看补货后，免得两边读数打架 -->
+          <span
+            v-if="riskUsesCurrent && replenishRisk"
+            class="sku-plan__basis"
+            title="还没填需安排：按当前库存评估，与主面板同行读数一致；填了量再看补货后"
+          >
+            当前库存
+          </span>
           <!-- 只读场景没有输入卡：结论放头部，依据与动作同样收进 hover -->
           <ElTooltip
             v-if="replenishRisk && !plannedEditable"
@@ -1207,7 +1249,7 @@ onBeforeUnmount(disposeChart)
             <template #content>
               <div class="sku-risk-tip">
                 <div class="sku-risk-tip__head">
-                  <span>本次补货风险</span>
+                  <span>{{ riskUsesCurrent ? '当前库存风险' : '本次补货风险' }}</span>
                   <span class="sku-risk-tip__flag">{{ replenishRisk.riskLabel }}</span>
                 </div>
                 <div v-if="replenishRisk.title" class="sku-risk-tip__row">
@@ -1261,7 +1303,13 @@ onBeforeUnmount(disposeChart)
           </ElTooltip>
         </div>
 
-        <div class="sku-plan__cards" :class="{ 'sku-plan__cards--solo': !riskFactors.length }">
+        <div
+          class="sku-plan__cards"
+          :class="{
+            'sku-plan__cards--solo': !riskFactors.length,
+            'sku-plan__cards--readonly': !plannedEditable,
+          }"
+        >
           <div v-if="plannedEditable" class="sku-plan__card sku-plan__card--qty">
             <div class="sku-plan__card-head">
               <!-- 本次补货风险：卡顶只出低 / 中 / 高，依据与动作收进 hover -->
@@ -1269,7 +1317,7 @@ onBeforeUnmount(disposeChart)
                 <template #content>
                   <div class="sku-risk-tip">
                     <div class="sku-risk-tip__head">
-                      <span>本次补货风险</span>
+                      <span>{{ riskUsesCurrent ? '当前库存风险' : '本次补货风险' }}</span>
                       <span class="sku-risk-tip__flag">{{ replenishRisk.riskLabel }}</span>
                     </div>
                     <div v-if="replenishRisk.title" class="sku-risk-tip__row">
@@ -1415,7 +1463,10 @@ onBeforeUnmount(disposeChart)
                 <div v-if="factor.ruleText" class="sku-risk-tip__row">{{ factor.ruleText }}</div>
               </div>
             </template>
-            <div class="sku-plan__card sku-risk__factor" :class="`sku-risk__factor--${factor.tone}`">
+            <div
+              class="sku-plan__card sku-risk__factor"
+              :class="[`sku-risk__factor--${factor.tone}`, `sku-risk__factor--${factor.key}`]"
+            >
               <span class="sku-risk__factor-label">{{ factor.label }}</span>
               <div class="sku-risk__factor-row">
                 <strong class="sku-risk__factor-value">
@@ -1431,6 +1482,9 @@ onBeforeUnmount(disposeChart)
             </div>
           </ElTooltip>
         </div>
+        <!-- 当前口径下补一句「建议值补完如何」，补货后的结论不用等填量；
+             始终占位，第一次输数字时不会把下面的图表顶上去 -->
+        <p class="sku-plan__hint">{{ suggestedHint }}</p>
       </section>
 
       <template v-if="strategyDraft === 'manual'">
@@ -1897,6 +1951,27 @@ onBeforeUnmount(disposeChart)
   letter-spacing: 0.2px;
 }
 
+/* 评估基准小签：只在「按当前库存评估」时出现，填量后自动消失 */
+.sku-plan__basis {
+  flex: 0 0 auto;
+  padding: 0 5px;
+  border-radius: 3px;
+  background: rgba(101, 115, 124, 0.1);
+  color: #7b8994;
+  font-size: 10.5px;
+  line-height: 15px;
+  cursor: default;
+}
+
+/* 建议值补完的小字：一句话，不参与结论着色；空着也占一行高度 */
+.sku-plan__hint {
+  min-height: 16px;
+  margin: 0;
+  color: #7b8994;
+  font-size: 11px;
+  line-height: 16px;
+}
+
 /* 结论（低 / 中 / 高）：圆勾 + 文字，颜色跟档位走；依据与建议在 hover 里 */
 .sku-plan__risk {
   display: inline-flex;
@@ -1929,6 +2004,11 @@ onBeforeUnmount(disposeChart)
 
 .sku-plan__cards--solo {
   grid-template-columns: minmax(0, 256px);
+}
+
+/* 只读场景没有需安排卡：三张因子卡直接铺满三列 */
+.sku-plan__cards--readonly {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 
 .sku-plan__card {
@@ -2134,6 +2214,12 @@ onBeforeUnmount(disposeChart)
 .sku-risk__factor {
   justify-content: space-between;
   gap: 6px;
+}
+
+/* 综合评分固定在最后一格：日库销比 / 补货进销比有就占中间，
+   缺位（当前口径没有填报量）就空着，不把综合评分挤到左边 */
+.sku-risk__factor--health {
+  grid-column: -2;
 }
 
 .sku-risk__factor-label {

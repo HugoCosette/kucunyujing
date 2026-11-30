@@ -3,8 +3,8 @@ import { computed, ref, watch } from 'vue'
 import { ElButton, ElDialog, ElInput } from 'element-plus'
 import { saveWorkbook } from '@/utils/xlsxWrite'
 
-// 「SKU 数据变动」：每次导入后跟上一份比出来的差异，回答「今天到底变了什么」。
-// 主面板是全量数据，逐行看是看不出变化的；这里只列变过的 SKU，未变的只在汇总里报个数。
+// 「SKU 数据变动」：每次导入后跟上一份比出来的差异，回答「今天我们的单动了没」。
+// 只看排单与累计回货两个订单信号；在仓库存 / 周销量来自结存表和销售表，不参与这里。
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
   entries: { type: Array, default: () => [] },
@@ -16,14 +16,10 @@ const ROW_LIMIT = 200
 
 const FILTERS = [
   { key: 'all', label: '全部' },
-  { key: 'changed', label: '有变化' },
+  { key: 'producing', label: '排单' },
+  { key: 'arrivedIn', label: '累计回货' },
   { key: 'added', label: '新增' },
   { key: 'removed', label: '消失' },
-  { key: 'warehouseKg', label: '在仓' },
-  { key: 'weeklySales', label: '周销量' },
-  { key: 'producing', label: '排单' },
-  { key: 'producedIn', label: '入库' },
-  { key: 'renamed', label: '改名' },
 ]
 
 const visible = computed({
@@ -50,9 +46,8 @@ const summary = computed(() => current.value?.summary ?? null)
 const rows = computed(() => current.value?.rows ?? [])
 
 function matchesFilter(row, key) {
-  if (key === 'all' || key === 'changed') return true
+  if (key === 'all') return true
   if (key === 'added' || key === 'removed') return row.kind === key
-  if (key === 'renamed') return Boolean(row.renamed)
   return Array.isArray(row.changes) && row.changes.some((change) => change.key === key)
 }
 
@@ -61,7 +56,6 @@ const counts = computed(() => {
   for (const item of FILTERS) {
     result[item.key] = rows.value.filter((row) => matchesFilter(row, item.key)).length
   }
-  result.changed = rows.value.length
   return result
 })
 
@@ -133,9 +127,6 @@ function deltaClass(change) {
 function rowTitle(row) {
   if (row.kind === 'added') return '这次导入才出现的 SKU'
   if (row.kind === 'removed') return '这次导入里没有这个 SKU 了'
-  if (row.renamed) {
-    return `品名 / 颜色有改动：${row.previousProduct ?? ''} ${row.previousColor ?? ''}`
-  }
   return ''
 }
 
@@ -195,81 +186,91 @@ function exportRows() {
         <span v-if="current.files?.sales">销售表：{{ current.files.sales }}</span>
       </div>
 
-      <div class="diff-overview">
-        <span class="diff-stat">当前 <b>{{ formatValue(summary.total) }}</b> 个 SKU</span>
-        <span class="diff-stat">有变化 <b class="is-up">{{ formatValue(summary.changedRows) }}</b></span>
-        <span class="diff-stat">新增 <b>{{ formatValue(summary.added) }}</b></span>
-        <span class="diff-stat">消失 <b>{{ formatValue(summary.removed) }}</b></span>
-        <span class="diff-stat">未变 <b>{{ formatValue(summary.unchanged) }}</b></span>
-        <span v-if="summary.renamed" class="diff-stat">改名 <b>{{ formatValue(summary.renamed) }}</b></span>
+      <div v-if="current.initial" class="diff-initial">
+        <p class="diff-initial__title">首次导入：已建立对比基线</p>
+        <p class="diff-initial__text">
+          这次导入了 <b>{{ formatValue(summary.total) }}</b> 个 SKU，作为后续对比的起点。
+          从下一次导入开始，这里只列「排单」「累计回货」有变化的 SKU。
+        </p>
       </div>
 
-      <div class="diff-toolbar">
-        <div class="diff-chips" role="group" aria-label="变动筛选">
-          <button
-            v-for="item in FILTERS"
-            :key="item.key"
-            type="button"
-            class="diff-chip"
-            :class="{ 'diff-chip--active': filter === item.key }"
-            :aria-pressed="filter === item.key"
-            @click="filter = item.key"
-          >
-            {{ item.label }}
-            <span class="diff-chip__count">{{ counts[item.key] }}</span>
-          </button>
+      <template v-else>
+        <div class="diff-overview">
+          <span class="diff-stat">当前 <b>{{ formatValue(summary.total) }}</b> 个 SKU</span>
+          <span class="diff-stat">
+            排单 <b class="is-up">{{ formatValue(summary.fieldCounts.producing) }}</b>
+          </span>
+          <span class="diff-stat">
+            累计回货 <b class="is-up">{{ formatValue(summary.fieldCounts.arrivedIn) }}</b>
+          </span>
+          <span class="diff-stat">新增 <b>{{ formatValue(summary.added) }}</b></span>
+          <span class="diff-stat">消失 <b>{{ formatValue(summary.removed) }}</b></span>
+          <span class="diff-stat">未变 <b>{{ formatValue(summary.unchanged) }}</b></span>
         </div>
-        <ElInput
-          v-model="keyword"
-          class="diff-search"
-          placeholder="品名 / 颜色 / SKU"
-          aria-label="按品名或颜色搜索变动"
-          clearable
-        />
-      </div>
 
-      <div class="diff-table">
-        <div class="diff-table__head">
-          <span>商品</span>
-          <span>变动（旧 → 新）</span>
-        </div>
-        <div class="diff-table__body">
-          <div v-if="!visibleRows.length" class="diff-empty">
-            这个筛选下没有变动的 SKU
+        <div class="diff-toolbar">
+          <div class="diff-chips" role="group" aria-label="变动筛选">
+            <button
+              v-for="item in FILTERS"
+              :key="item.key"
+              type="button"
+              class="diff-chip"
+              :class="{ 'diff-chip--active': filter === item.key }"
+              :aria-pressed="filter === item.key"
+              @click="filter = item.key"
+            >
+              {{ item.label }}
+              <span class="diff-chip__count">{{ counts[item.key] }}</span>
+            </button>
           </div>
-          <div v-for="row in visibleRows" :key="row.skuId" class="diff-row">
-            <div class="diff-row__sku" :title="row.skuId">
-              <span class="diff-row__product">{{ row.product || '—' }}</span>
-              <span class="diff-row__color">{{ row.color || '—' }}</span>
+          <ElInput
+            v-model="keyword"
+            class="diff-search"
+            placeholder="品名 / 颜色 / SKU"
+            aria-label="按品名或颜色搜索变动"
+            clearable
+          />
+        </div>
+
+        <div class="diff-table">
+          <div class="diff-table__head">
+            <span>商品</span>
+            <span>变动（旧 → 新）</span>
+          </div>
+          <div class="diff-table__body">
+            <div v-if="!visibleRows.length" class="diff-empty">
+              这个筛选下没有变动的 SKU
             </div>
-            <div class="diff-row__changes" :title="rowTitle(row)">
-              <span v-if="row.kind === 'added'" class="diff-tag diff-tag--added">新增</span>
-              <span v-else-if="row.kind === 'removed'" class="diff-tag diff-tag--removed">消失</span>
-              <span v-else>
-                <span v-if="row.renamed" class="diff-change">
-                  <em class="diff-change__label">名称</em>
-                  <b>{{ row.previousProduct }} {{ row.previousColor }}</b>
-                  <i>→</i>
-                  <b>{{ row.product }} {{ row.color }}</b>
-                </span>
-                <span
-                  v-for="change in row.changes"
-                  :key="change.key"
-                  class="diff-change"
-                >
-                  <em class="diff-change__label">{{ change.label }}</em>
-                  <b>{{ formatValue(change.from) }}</b>
-                  <i>→</i>
-                  <b>{{ formatValue(change.to) }}</b>
-                  <u v-if="formatDelta(change)" :class="deltaClass(change)">{{ formatDelta(change) }}</u>
-                </span>
-              </span>
+            <div v-for="row in visibleRows" :key="row.skuId" class="diff-row">
+              <div class="diff-row__sku" :title="row.skuId">
+                <span class="diff-row__product">{{ row.product || '—' }}</span>
+                <span class="diff-row__color">{{ row.color || '—' }}</span>
+              </div>
+              <div class="diff-row__changes" :title="rowTitle(row)">
+                <span v-if="row.kind === 'added'" class="diff-tag diff-tag--added">新增</span>
+                <span v-else-if="row.kind === 'removed'" class="diff-tag diff-tag--removed">消失</span>
+                <template v-else>
+                  <span
+                    v-for="change in row.changes"
+                    :key="change.key"
+                    class="diff-change"
+                  >
+                    <em class="diff-change__label">{{ change.label }}</em>
+                    <b>{{ formatValue(change.from) }}</b>
+                    <i>→</i>
+                    <b>{{ formatValue(change.to) }}</b>
+                    <u v-if="formatDelta(change)" :class="deltaClass(change)">{{ formatDelta(change) }}</u>
+                  </span>
+                </template>
+              </div>
             </div>
           </div>
         </div>
-      </div>
+      </template>
 
-      <div class="diff-foot">
+
+
+      <div v-if="!current.initial" class="diff-foot">
         <span v-if="hiddenRowCount">
           已显示前 {{ ROW_LIMIT }} 行，还有 {{ formatValue(hiddenRowCount) }} 行没列出 —— 收窄筛选或导出 Excel 看全部
         </span>
@@ -291,8 +292,8 @@ function exportRows() {
   padding: 0;
   border: 1px solid var(--industrial-grid);
   border-radius: 3px;
-  height: auto;
-  max-height: 82vh;
+  /* 定高：切到「只有 3 条排单」的分类时不能跟着内容缩，否则每次筛选弹窗都在跳。 */
+  height: min(84vh, 760px);
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -577,7 +578,51 @@ function exportRows() {
 }
 
 .diff-empty--page {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  justify-content: center;
   padding: 40px 12px;
+}
+
+.diff-initial {
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+  flex-direction: column;
+  justify-content: center;
+  gap: 8px;
+  padding: 24px 32px;
+  text-align: center;
+}
+
+.diff-initial__title {
+  margin: 0;
+  color: var(--industrial-text);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.diff-initial__text {
+  max-width: 640px;
+  margin: 0 auto;
+  color: var(--industrial-muted);
+  font-size: 11.5px;
+  line-height: 1.7;
+}
+
+.diff-initial__text b {
+  color: var(--industrial-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.diff-note {
+  flex: 0 0 auto;
+  padding: 6px 12px;
+  border-top: 1px solid var(--industrial-grid-light);
+  color: var(--industrial-muted);
+  font-size: 10.5px;
+  line-height: 1.6;
 }
 
 .diff-foot {

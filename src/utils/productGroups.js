@@ -4,6 +4,7 @@ import { formatQuantity } from './inventory'
 export const PRODUCT_SUMMARY_FIELDS = [
   'planned',
   'producing',
+  'arrivedIn',
   'backorder',
   'weeklySales',
   'warehouseStock',

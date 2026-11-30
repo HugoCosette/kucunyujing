@@ -216,6 +216,9 @@ function createInventoryState() {
     : { plannedUndoHistory: {} }
 
   const inventoryItems = ref(baseItems)
+  // 事实层还是演示种子（还没导入过总表）：导入报表据此把第一次导入记成「建立基线」，
+  // 而不是把整表铺成「新增」。
+  const factIsDemo = ref(!primedItems)
   const plannedUndoHistory = ref(plan.plannedUndoHistory)
   // 事实层版本号：整表替换后行数可能不变（每天导入同样的 SKU），
   // 视图靠它判断「数据集换了」而不是只比较长度。
@@ -231,7 +234,7 @@ function createInventoryState() {
     primed?.salesSheet ?? (primedItems ? null : createDemoSalesSheet(baseItems)),
   )
 
-  // 在途对账：基线记录「从哪天的排单 / 生产入库开始算增量」，跨快照保留；
+  // 在途对账：基线记录「从哪天的排单 / 回货开始算增量」，跨快照保留；
   // 全表的在途拆分每次渲染现算（口径只有 src/purchase/inTransit.js 一份）。
   const inTransitBaseline = shallowRef(primed?.inTransitBaseline ?? null)
   const inTransitIndex = computed(() =>
@@ -264,6 +267,7 @@ function createInventoryState() {
   // 模式与系数在视图计算时按当前配置现算，store 只保存导入的原始数据。
   return {
     inventoryItems,
+    factIsDemo,
     plannedUndoHistory,
     salesSheet,
     factRevision,

@@ -371,7 +371,7 @@ const sourceImport = useSourceImport({
   onApplied: handleSourcesImported,
 })
 
-// 导入分表：选 5 张分表 → 清洗出总表 + 销售表 → 直接写入。
+// 导入分表：选 6 张分表（含回货明细）→ 清洗出总表 + 销售表 → 直接写入。
 const {
   dialogVisible: splitImportDialogVisible,
   roles: splitImportRoles,
@@ -768,11 +768,22 @@ function openOrderDialog(row) {
 
 function orderCellTitle(row) {
   if (!row || row.isProductGroup) return ''
+  const ordered = Number(row.ordered) || 0
+  if (ordered <= 0) return '还没有下过单'
   const inTransit = Number.isFinite(row.inTransitKg) ? row.inTransitKg : null
   // 在途归零 = 这批货已经进仓，行尾图标转灰：它是「下过单」的记录，不再是待收。
-  const state =
-    inTransit === null ? '' : inTransit > 0 ? `在途 ${formatQuantity(inTransit)} 公斤` : '已全部到仓'
-  return `下过单${state ? `（${state}）` : ''}：累计下单 ${formatQuantity(row.ordered)} 公斤，点行尾图标看分订单`
+  const state = inTransit === null ? '' : inTransit > 0 ? `在途 ${formatQuantity(inTransit)} 公斤` : '已全部到仓'
+  return `下过单${state ? `（${state}）` : ''}：累计下单 ${formatQuantity(ordered)} 公斤，点行尾图标看分订单`
+}
+
+// 累计回货：回货明细的入仓累计（到仓的唯一信号）。父行是子行求和。
+function arrivedCellTitle(row) {
+  if (!row || row.isProductGroup) return '该品名下各 SKU 的累计回货之和'
+  const arrived = Number(row.arrivedIn) || 0
+  if (arrived <= 0) return '回货明细里还没有这个 SKU 的入仓记录'
+  const inTransit = Number.isFinite(row.inTransitKg) ? row.inTransitKg : null
+  const state = inTransit === null ? '' : inTransit > 0 ? `还在途 ${formatQuantity(inTransit)} 公斤` : '在途已归零（这批单结束了）'
+  return `回货明细累计入仓 ${formatQuantity(arrived)} 公斤${state ? `，${state}` : ''}；在仓库存只看库存结存表`
 }
 
 // 撤销订单后把公斤数退回需安排：落在未锁的草稿层（显示但不计入预计库存），
@@ -1112,12 +1123,13 @@ const TABLE_COLUMNS = [
   { key: 'color', label: '颜色', width: 132, group: '商品' },
   { key: 'urgency', label: '预警', width: 44, group: '商品' },
   { key: 'planned', label: '需安排', width: 142, group: '入口' },
-  { key: 'inTransitStock', label: '生产中', width: 84, group: '入口' },
   // 已安排 = 下了单但还没上排单的部分；生产中 + 已安排 = 在途（见 src/purchase/inTransit.js）
   { key: 'arranged', label: '已安排', width: 84, group: '入口' },
-  // 下过单 = 订单流水的累计下单（只增不减，留痕用）。到没到仓看在途库存列：
-  // 「待收 / 到货」两列已删 —— 到仓事实以导入的出入库明细为准，手工到货只做兜底。
+  { key: 'inTransitStock', label: '生产中', width: 84, group: '入口' },
+  // 下过单 = 订单流水的累计下单（只增不减，留痕用）。到没到仓看在途库存列。
   { key: 'ordered', label: '下过单', width: 84, group: '入口' },
+  // 累计回货 = 回货明细的入仓累计（到仓的唯一信号）；排单 500 / 已回 500 / 在途 0 一眼可见。
+  { key: 'arrivedIn', label: '累计回货', width: 88, group: '入口' },
   { key: 'backorder', label: '欠货', width: 68, group: '出口' },
   { key: 'weeklySales', label: '周销量', width: 76, group: '出口' },
   { key: 'turnoverIn', label: '周转入', width: 74, group: '库存(公斤)' },
@@ -1986,7 +1998,7 @@ async function handleSourcesImported(summary, diff) {
         <ElButton
           class="import-split-button"
           size="small"
-          title="选择 5 张分表，先清洗出总表与销售表再导入"
+          title="选择 6 张分表（含回货明细），先清洗出总表与销售表再导入"
           @click="triggerSplitImport"
         >
           导入分表
@@ -2219,8 +2231,7 @@ async function handleSourcesImported(summary, diff) {
               :key="column.key"
               class="inventory-vtable__head-cell"
               :class="{
-                'inventory-vtable__head-cell--deep-right':
-                  column.key === 'inTransitStock' || column.key === 'warehouseStock',
+                'inventory-vtable__head-cell--deep-right': column.key === 'warehouseStock',
               }"
             >
               <ElCheckbox
@@ -2452,11 +2463,11 @@ async function handleSourcesImported(summary, diff) {
                   </ElButton>
                 </div>
               </div>
-              <div class="inventory-vtable__cell inventory-vtable__cell--deep-right">
-                {{ producingText(row) }}
-              </div>
               <div class="inventory-vtable__cell">
                 {{ arrangedText(row) }}
+              </div>
+              <div class="inventory-vtable__cell">
+                {{ producingText(row) }}
               </div>
               <div
                 class="inventory-vtable__cell inventory-vtable__cell--ordered"
@@ -2465,6 +2476,9 @@ async function handleSourcesImported(summary, diff) {
                 <span class="ordered-value">
                   {{ row.isProductGroup && !row.ordered ? '—' : formatQuantity(row.ordered) }}
                 </span>
+              </div>
+              <div class="inventory-vtable__cell" :title="arrivedCellTitle(row)">
+                {{ row.isProductGroup && !row.arrivedIn ? '—' : formatQuantity(row.arrivedIn) }}
               </div>
               <div class="inventory-vtable__cell">
                 {{ formatQuantity(row.backorder) }}

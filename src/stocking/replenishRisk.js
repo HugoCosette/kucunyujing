@@ -2,9 +2,13 @@
 //   高 +1、中 0、低 −1；合计 > 0 高风险、= 0 中风险、< 0 低风险。
 // 完全对称 —— 三项里比「中」多的和比「中」少的相抵，剩哪边就是哪档，不设权重、不设特例。
 // 三个因子的口径都取现有的唯一实现：
-//   日库销比（补货后）= calculateInventoryRow 的预警灯，与主面板「日库销比」列同一条判定；
+//   日库销比 = calculateInventoryRow 的预警灯，与主面板「日库销比」列同一条判定；
 //   综合评分 = evaluateRowHealth 的综合分档位（按量模式没有综合分，取两项判定里更差的一项）；
-//   本次进销比（按填报）= 填报量 ÷ 累积销量，分档沿用评分因子的 ratio 区间。
+//   本次进销比（按填报）= 填报量 ÷ 累积销量，分档沿用评分因子 ratio 区间。
+// 两种评估基准（basis）：
+//   'planned'（默认）= 把需安排当成已补，日库销比取「补货后」；用于填了草稿 / 已采纳的行；
+//   'current' = 不含未采纳的需安排，日库销比取「当前」，与主面板同行读数；此时没有填报量，
+//     进销比因子缺项（只影响参与项数），动作句改成「建议补 X 公斤」。
 
 import {
   SCORING_DIMENSIONS,
@@ -55,6 +59,28 @@ const VERDICT_TITLES = {
   },
 }
 
+// 未填量时按当前库存评估：结论说的是「现在该不该补」，不能沿用「补货后」的措辞。
+const CURRENT_VERDICT_TITLES = {
+  high: {
+    over: '当前库存偏多，且另有偏高项，建议先压库存',
+    under: '当前库存低于红线，且另有偏高项，需尽快补',
+    off: '当前量偏离正常带，且另有偏高项，建议核对后再定',
+    normal: '当前量在正常带，但另两项净偏高，建议先别加量',
+  },
+  mid: {
+    over: '当前库存偏多，可暂缓补货',
+    under: '当前库存低于红线，建议尽快补',
+    off: '当前量偏离正常带，建议核对后再定',
+    normal: '当前量在正常带，另两项也不突出，按建议量补即可',
+  },
+  low: {
+    over: '当前库存偏多，但另两项都低，可先观察',
+    under: '当前库存偏少，但另两项都低，可先小批补',
+    off: '当前量略偏离正常带，另两项都低',
+    normal: '当前量在正常带，可以补',
+  },
+}
+
 const DAYS_STATE_BY_TONE = { green: 'normal', yellow: 'off', purple: 'over', red: 'under' }
 const DAYS_STATE_LABELS = { normal: '正常带', off: '偏离', over: '偏多', under: '偏少' }
 const TONE_BY_TIER = { high: 'red', mid: 'yellow', low: 'green' }
@@ -98,10 +124,12 @@ function tierOfTone(tone) {
 }
 
 // 日库销比因子：状态（正常 / 偏离 / 偏多 / 偏少）直接取自预警灯，不另设阈值。
-function buildQuantityFactor(row, state) {
+function buildQuantityFactor(row, state, basis = 'planned') {
+  const isCurrent = basis === 'current'
   const isDays = row.modeMetric === 'days'
   const unit = isDays ? '天' : '公斤'
   const noun = isDays ? '日库销比' : '库存'
+  const when = isCurrent ? '当前' : '补货后'
   const indicator = row.daysOfStock
   const available = Number.isFinite(indicator)
   const redLine = Number(row.redLineFactor)
@@ -118,13 +146,13 @@ function buildQuantityFactor(row, state) {
   let detail = `加权月销量为 0，${noun}按 ∞ 计，直接判库存偏多`
   if (available) {
     if (state === 'over') {
-      detail = `补货后${noun}约 ${formatInt(indicator)} ${unit}，高于峰值 ${formatInt(peak)} ${unit}`
+      detail = `${when}${noun}约 ${formatInt(indicator)} ${unit}，高于峰值 ${formatInt(peak)} ${unit}`
     } else if (state === 'under') {
-      detail = `补货后${noun}约 ${formatInt(indicator)} ${unit}，低于红线 ${formatInt(redLine)} ${unit}`
+      detail = `${when}${noun}约 ${formatInt(indicator)} ${unit}，低于红线 ${formatInt(redLine)} ${unit}`
     } else if (state === 'off') {
-      detail = `补货后${noun}约 ${formatInt(indicator)} ${unit}，偏离正常带 ${bandText}`
+      detail = `${when}${noun}约 ${formatInt(indicator)} ${unit}，偏离正常带 ${bandText}`
     } else {
-      detail = `补货后${noun}约 ${formatInt(indicator)} ${unit}，落在正常带 ${bandText}`
+      detail = `${when}${noun}约 ${formatInt(indicator)} ${unit}，落在正常带 ${bandText}`
     }
   }
 
@@ -135,9 +163,11 @@ function buildQuantityFactor(row, state) {
   const tier = state === 'normal' ? 'low' : state === 'off' ? 'mid' : 'high'
   return {
     key: 'quantity',
-    label: isDays ? '日库销比' : '补货后库存',
+    label: isDays ? '日库销比' : isCurrent ? '当前库存' : '补货后库存',
     valueText: available ? `${formatInt(indicator)} ${unit}` : `∞ ${unit}`,
     tier,
+    // 档位词两种基准共用一套短词（偏少 / 偏离 / 偏多 / 正常带）：因子卡只有 ~90px，
+    // 主面板「预警」列的四字文案（紧急补货等）只在 detail 里用文字说明。
     tierLabel: DAYS_STATE_LABELS[state],
     tone:
       state === 'normal' ? 'green' : state === 'off' ? 'yellow' : state === 'over' ? 'purple' : 'red',
@@ -291,6 +321,19 @@ function unavailableResult({ previewRow }) {
   }
 }
 
+// 当前口径没有填报量，动作句只能指向建议值本身。
+function buildCurrentSuggestion({ daysState, level, suggested }) {
+  const target = Math.round(Number(suggested) || 0)
+  if (daysState === 'over') return '库存已超峰值，建议不补'
+  if (target <= 0) return '库存已够，建议不补'
+  if (daysState === 'under') {
+    return level === 'high'
+      ? `建议先补 ${formatInt(target)} 公斤，别一次补足`
+      : `建议补 ${formatInt(target)} 公斤`
+  }
+  return `建议补 ${formatInt(target)} 公斤，对齐正常带`
+}
+
 /**
  * @param {object} input
  * @param {number} input.planned 本次要补的公斤数（已按「填报 → 已采纳 → 建议值」解析）
@@ -300,6 +343,7 @@ function unavailableResult({ previewRow }) {
  * @param {object} input.bulkHealthScoring 按量模式的 healthScoring 段
  * @param {number} input.cumulativeSales 累积销量（公斤）
  * @param {number} input.suggested 建议需安排（公斤）
+ * @param {'planned'|'current'} [input.basis] 评估基准：planned = 补货后（默认），current = 当前库存
  */
 export function evaluateReplenishRisk({
   planned,
@@ -309,24 +353,28 @@ export function evaluateReplenishRisk({
   bulkHealthScoring = null,
   cumulativeSales = null,
   suggested = 0,
+  basis = 'planned',
 }) {
+  const isCurrent = basis === 'current'
   const quantity = Number(planned)
   const isBulk = previewRow?.modeMetric === 'stock'
-  // 没有可补的量（建议值为 0 且没填）时不出结论，交给「无法建议」的占位。
-  if (!Number.isFinite(quantity) || quantity <= 0) return null
+  // 补货后口径没有可补的量（建议值为 0 且没填）时不出结论；当前口径不需要填报量。
+  if (!isCurrent && (!Number.isFinite(quantity) || quantity <= 0)) return null
 
   const state = previewRow ? DAYS_STATE_BY_TONE[previewRow.urgencyTone] : null
   if (!state) return unavailableResult({ previewRow })
 
-  const quantityFactor = buildQuantityFactor(previewRow, state)
+  const quantityFactor = buildQuantityFactor(previewRow, state, basis)
   const healthFactor = buildHealthFactor(health, scoringConfig)
-  const ratioFactor = buildRatioFactor({
-    quantity,
-    cumulativeSales,
-    scoringConfig,
-    bulkHealthScoring,
-    isBulk,
-  })
+  const ratioFactor = isCurrent
+    ? null
+    : buildRatioFactor({
+        quantity,
+        cumulativeSales,
+        scoringConfig,
+        bulkHealthScoring,
+        isBulk,
+      })
   // 卡面顺序也是结论的阅读顺序：库存天数 → 这次下的注 → SKU 底子
   const otherFactors = [ratioFactor, healthFactor].filter(Boolean)
   const factors = [quantityFactor, ...otherFactors]
@@ -343,9 +391,14 @@ export function evaluateReplenishRisk({
     tone: verdict.tone,
     score,
     scoreText: `${formatSigned(score)} 分`,
-    ruleText: REPLENISH_RISK_RULE_TEXT,
-    title: VERDICT_TITLES[level][state],
-    suggestion: buildSuggestion({ daysState: state, level, quantity, suggested }),
+    // 当前口径没有填报量，进销比因子不参与，规则里补一句免得「三项」对不上两行
+    ruleText: isCurrent
+      ? `${REPLENISH_RISK_RULE_TEXT}（当前口径不含填报量）`
+      : REPLENISH_RISK_RULE_TEXT,
+    title: (isCurrent ? CURRENT_VERDICT_TITLES : VERDICT_TITLES)[level][state],
+    suggestion: isCurrent
+      ? buildCurrentSuggestion({ daysState: state, level, suggested })
+      : buildSuggestion({ daysState: state, level, quantity, suggested }),
     factors,
   }
 }

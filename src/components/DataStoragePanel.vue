@@ -184,11 +184,11 @@ async function handleClear() {
   window.setTimeout(() => window.location.reload(), 400)
 }
 
-// 换了测试数据、或者发现口径跑偏时用：基线一清，下次导入会按当次的「生产中 / 生产入库」重新起算。
+// 换了测试数据、或者发现口径跑偏时用：基线一清，下次导入会按当次的「生产中 / 累计回货」重新起算。
 async function handleResetInTransit() {
   try {
     await ElMessageBox.confirm(
-      '重置在途基线后，下一次导入会按当次导入的「生产中 / 生产入库」重新起算，当前算出的在途会清零。确定继续？',
+      '重置在途基线后，下一次导入会按当次导入的「生产中 / 累计回货」重新起算，当前算出的在途会清零。确定继续？',
       '重置在途基线',
       { type: 'warning', confirmButtonText: '重置', cancelButtonText: '取消' },
     )
@@ -211,7 +211,7 @@ async function handleResetInTransit() {
         <button
           type="button"
           class="btn btn--sm"
-          title="下一次导入按当次的「生产中 / 生产入库」重新起算在途"
+          title="下一次导入按当次的「生产中 / 累计回货」重新起算在途"
           @click="handleResetInTransit"
         >
           重置在途基线

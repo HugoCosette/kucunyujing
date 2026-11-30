@@ -265,10 +265,13 @@ const FILE_OF_ROLE = {
   库存结存表: '库存结存表.xlsx',
   欠货: '欠货订单导出.xlsx',
   生产排单: 'productionScheduling.xlsx',
+  回货明细: '回货明细.xlsx',
 }
 
 const DETAIL_HEADER = ['做账日期', '单号', '来源单据', '品名', '颜色', '单位', '入库条数', '入库数量', '出库条数', '出库数量', '客户']
 const SCHEDULE_HEADER = ['缸号', '生产卡号', '下单日期', '进仓日期', '染厂名称', '品名', '天鸿颜色', '进仓重量', '时长', '货期程度']
+// 回货表与真实导出一致：只有「品名 + 天鸿颜色」，没有唯一标识；缸号 / 批次用于回溯
+const RETURNS_HEADER = ['品名', '颜色', '回货日期', '入仓重量', '缸号', '胚布进仓批次']
 
 function writeSheet(dir, fileName, header, rows) {
   mkdirSync(dir, { recursive: true })
@@ -291,6 +294,8 @@ function buildTimeline({ catalog, events, days, outDir }) {
   const warehouse = new Map(catalog.skus.map((sku) => [sku.skuId, toUnits(sku.seedKg, sku)]))
   const detailRows = [] // { serial, day, cells }；day = 0 表示窗口期之前的历史
   const scheduleRows = []
+  // 回货明细是累计流水：生产到仓只写这里（出入库明细里没有生产/加工入库单据）。
+  const returnRows = []
   const timeline = []
   let detailSeq = 0
 
@@ -390,21 +395,35 @@ function buildTimeline({ catalog, events, days, outDir }) {
           '',
         ])
       } else if (event.type === 'inbound') {
-        detailSeq += 1
-        pushDetail(serial, day, sku, [
-          serial,
-          `RK-${String(day).padStart(2, '0')}-${String(detailSeq).padStart(6, '0')}`,
-          event.doc,
-          sku.product,
-          sku.color,
-          sku.unit,
-          0,
-          toUnits(event.kg, sku),
-          0,
-          0,
-          '',
-        ])
         warehouse.set(sku.skuId, warehouse.get(sku.skuId) + toUnits(event.kg, sku))
+        if (event.doc === '生产入库') {
+          // 生产到仓只写回货明细：真实出入库明细里没有生产/加工入库单据，
+          // 到仓信号统一走「回货明细 → 总表累计回货 → 在途归零」这条链路。
+          returnRows.push([
+            sku.product,
+            sku.color,
+            serial,
+            event.kg,
+            `GH-R-${String(returnRows.length + 1).padStart(4, '0')}`,
+            `B-${String(day).padStart(2, '0')}-${String(returnRows.length + 1).padStart(3, '0')}`,
+          ])
+        } else {
+          // 销售退货入库留在出入库明细（只用于展示原表，不进任何到仓口径）。
+          detailSeq += 1
+          pushDetail(serial, day, sku, [
+            serial,
+            `RK-${String(day).padStart(2, '0')}-${String(detailSeq).padStart(6, '0')}`,
+            event.doc,
+            sku.product,
+            sku.color,
+            sku.unit,
+            0,
+            toUnits(event.kg, sku),
+            0,
+            0,
+            '',
+          ])
+        }
       }
     }
 
@@ -430,6 +449,8 @@ function buildTimeline({ catalog, events, days, outDir }) {
       .map((row) => row.cells)
     writeSheet(dir, FILE_OF_ROLE['出入库明细'], DETAIL_HEADER, detailOfDay)
     writeSheet(dir, FILE_OF_ROLE['生产排单'], SCHEDULE_HEADER, scheduleRows)
+    // 回货明细：累计流水，空表也写（表头齐全，导入时可选）
+    writeSheet(dir, FILE_OF_ROLE['回货明细'], RETURNS_HEADER, returnRows)
 
     const stockRows = catalog.skus
       .filter((sku) => warehouse.has(sku.skuId))
@@ -493,8 +514,7 @@ function itemsFromTotalTable(table) {
     treeCategory: at('树形分类'),
     kgFactor: at('公斤系数'),
     producing: at('生产中'),
-    producedIn: at('生产入库'),
-    returnedIn: at('退货入库'),
+    arrivedIn: at('累计回货'),
     warehouseStock: at('在仓库存'),
     backorder: at('欠货'),
     weeklySales: at('周销量'),
@@ -519,8 +539,7 @@ function itemsFromTotalTable(table) {
       treeCategory: String(cells[col.treeCategory] ?? '').trim(),
       kgFactor: Number.isFinite(kgFactor) && kgFactor > 0 ? kgFactor : null,
       producing: number('producing'),
-      producedIn: number('producedIn'),
-      returnedIn: number('returnedIn'),
+      arrivedIn: number('arrivedIn'),
       warehouseStock: number('warehouseStock'),
       backorder: number('backorder'),
       weeklySales: number('weeklySales'),
@@ -577,7 +596,7 @@ async function replay(timeline, { skipDays = [], evaluator, idempotentDay = null
       const again = itemsFromTotalTable((await cleanDay(day.dir)).total)
       const digest = (list) =>
         list
-          .map((item) => `${item.skuId}|${item.warehouseStock}|${item.producing}|${item.producedIn}|${item.kgFactor}`)
+          .map((item) => `${item.skuId}|${item.warehouseStock}|${item.producing}|${item.arrivedIn}|${item.kgFactor}`)
           .join('\n')
       check(
         `重复导入同一天（D${day.index}）的清洗结果完全一致`,
@@ -609,7 +628,16 @@ async function replay(timeline, { skipDays = [], evaluator, idempotentDay = null
 
     const orderIndex = buildOrderIndex(orders)
     const orderedTotals = orderedTotalsOf(orderIndex)
-    const inTransit = buildInTransitIndex({ items, orderedTotals, baseline })
+    // 到仓累计与入仓台账同口径：≤ 当天的生产到仓事件按 SKU 累加
+    const arrivalTotals = new Map()
+    for (const entry of timeline) {
+      if (entry.index > day.index) break
+      for (const event of entry.events) {
+        if (event.type !== 'inbound' || event.doc !== '生产入库') continue
+        arrivalTotals.set(event.skuId, (arrivalTotals.get(event.skuId) ?? 0) + event.kg)
+      }
+    }
+    const inTransit = buildInTransitIndex({ items, orderedTotals, arrivalTotals, baseline })
 
     const rows = new Map()
     for (const item of items) {

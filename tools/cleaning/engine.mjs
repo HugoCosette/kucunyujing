@@ -32,9 +32,8 @@ const CONFIG = {
     '欠货',
     '周销量', // 月均销量（公斤）÷ 4
     '周转入', // 暂无数据源（出入库明细无周转入单据）
-    '生产中', // 生产排单的「进仓重量」（公斤）
-    '生产入库', // 出入库明细「入库数量」里来源单据为生产/加工入库的部分（公斤）：到仓信号
-    '退货入库', // 出入库明细「入库数量」里来源单据含「退货」的部分（公斤）：只增库存，不算到仓
+    '生产中', // 生产排单的「进仓重量」累计（公斤）
+    '累计回货', // 回货明细的入仓重量累计（公斤）：到仓信号，抵在途；出入库明细里没有生产入库单据
     '在仓库存',
     '总出库数量',
   ],
@@ -51,25 +50,14 @@ function isKilogramConvertible(row) {
   return false
 }
 
-// —— 出入库明细的两个入端口径（列级过滤）——
-// 出库行（出库数量 > 0）照旧算销量 / 订单 / 客户 / 月份；入库行（入库数量 > 0）只进这两列，
-// 绝不混进动销指标。生产入库是「到仓信号」，退货入库只增加库存、不冲抵在途。
-const INBOUND_FIELD = '入库数量'
-const SOURCE_DOC_FIELD = '来源单据'
-const PRODUCTION_INBOUND_PATTERN = /生产入库|加工入库|生产进仓|加工进仓/
-const RETURN_INBOUND_PATTERN = /退货/
+// —— 出入库明细只认「出库行」——
+// 入库行（入库数量 > 0）全部忽略：实测来源单据只有 销售单 / 销售出库 / 加工出库 / 销售退货单 / 销售退货入库，
+// 没有生产/加工入库单据；退货造成的库存变化已经体现在库存结存表（在仓）里。
+const OUTBOUND_FIELD = '出库数量'
+const DAY_FIELD = '做账日期'
 
-function hasInboundQty(row) {
-  return toNumber(row[INBOUND_FIELD]) > 0
-}
-
-function isProductionInbound(row) {
-  return hasInboundQty(row) && PRODUCTION_INBOUND_PATTERN.test(cellText(row[SOURCE_DOC_FIELD]))
-}
-
-function isReturnInbound(row) {
-  return hasInboundQty(row) && RETURN_INBOUND_PATTERN.test(cellText(row[SOURCE_DOC_FIELD]))
-}
+/** 回货明细的重量列，按优先级取第一个非空的（真实导出只有「实际胚布用量」） */
+const RETURNS_WEIGHT_FIELDS = ['入仓重量', '进仓重量', '实际胚布用量']
 
 /** 基准表：决定总表的行集合（左连接主表）。
  *  只保留能换算成公斤的 SKU：公斤单位直接用，码单位必须有出码率，其余（条/件/米/无单位）一律剔除。 */
@@ -116,11 +104,8 @@ const RATES = {
 const JOINS = [
   {
     label: '出入库明细',
-    // 出库行照旧算销量；入库行（出库数量为 0）只进「生产入库 / 退货入库」两列，
-    // 既不算订单、也不算动销月份（见列级 when）。
-    rowFilter: (row) => toNumber(row['出库数量']) > 0 || hasInboundQty(row),
-    // 老列统一只统计出库行；入库列在自己的 when 里单独放行。
-    defaultWhen: (row) => toNumber(row['出库数量']) > 0,
+    // 只认「出库行」：入库行（销售退货）不计销量，也不进任何到仓口径（退货不是我们的采购货）。
+    rowFilter: (row) => toNumber(row[OUTBOUND_FIELD]) > 0,
     columns: [
       { field: '出库数量', as: '总出库数量' },
       // 累积条数 = 总出库数量 ÷ 单位换算系数（码→100、公斤→20；件/条等无规则的记 0），只用于判定模式与 SPU 展示
@@ -134,8 +119,15 @@ const JOINS = [
       { field: '出库数量', as: '累积销量', toKilogram: true, digits: 2 },
       // 月均销量 = 累积销量 ÷ 动销月份（最长连续动销段）
       { as: '月均销量', divideFrom: { column: '累积销量', byColumn: '动销月份' }, digits: 2 },
-      // 周销量 = 月均销量 ÷ 4（一个月按 4 周计）
-      { as: '周销量', divideFrom: { column: '月均销量', by: 4 }, digits: 2 },
+      // 周销量 = 数据最后一天往前 7 天（含当天）的出库公斤合计 —— 真实最近一周卖了什么
+      {
+        field: OUTBOUND_FIELD,
+        as: '周销量',
+        toKilogram: true,
+        digits: 2,
+        windowDays: 7,
+        windowDateField: DAY_FIELD,
+      },
       { as: '订单总数', agg: 'rows' }, // 1 行 = 1 单
       { field: '做账日期', as: '动销月份', agg: 'months' }, // 最长连续月份数
       // 累计客户 = 该 SKU 的去重客户数；明细表没有客户列时整列按 0 处理（optional）
@@ -148,26 +140,6 @@ const JOINS = [
         top: 5,
         customerField: '客户',
         digits: 4,
-        optional: true,
-      },
-      // 生产入库（公斤）：到仓信号，来源单据为生产/加工入库
-      {
-        field: INBOUND_FIELD,
-        as: '生产入库',
-        toKilogram: true,
-        digits: 2,
-        when: isProductionInbound,
-        whenFields: [SOURCE_DOC_FIELD],
-        optional: true,
-      },
-      // 退货入库（公斤）：客户退货回到仓里，只增加库存，不冲抵在途
-      {
-        field: INBOUND_FIELD,
-        as: '退货入库',
-        toKilogram: true,
-        digits: 2,
-        when: isReturnInbound,
-        whenFields: [SOURCE_DOC_FIELD],
         optional: true,
       },
     ],
@@ -240,6 +212,36 @@ const JOINS = [
     mergeSimilarKeys: true,
     appendUnmatched: true,
     columns: [{ field: '进仓重量', as: '生产中' }],
+  },
+  {
+    // 回货明细：逐缸的回货流水。与生产排单同名（productionScheduling），
+    // 命令行按表头校验必填列区分，网页按表头「回货日期」认领。
+    // 它是唯一的到仓信号：`累计回货` 抵在途（出入库明细里没有生产入库单据）。
+    id: 'returns',
+    label: '回货明细',
+    match: ['Scheduling'], // 与生产排单同名：命令行按表头必填列区分，网页按表头「回货日期」认领
+    keywords: ['回货'], // 界面展示 / 按文件名认领用的关键字
+    skipIncompleteKey: true, // 品名/颜色为空的行无法定位 SKU
+    mergeSimilarKeys: true, // 颜色尾部多符号/英文的并入基准同一 SKU
+    columns: [
+      {
+        field: '实际胚布用量',
+        fields: RETURNS_WEIGHT_FIELDS,
+        as: '累计回货',
+        toKilogram: true,
+        digits: 2,
+      },
+      // 周转入 = 数据最后一天往前 7 天（含当天）的回货公斤合计
+      {
+        field: '实际胚布用量',
+        fields: RETURNS_WEIGHT_FIELDS,
+        as: '周转入',
+        toKilogram: true,
+        digits: 2,
+        windowDays: 7,
+        windowDateField: '回货日期',
+      },
+    ],
   },
 ]
 
@@ -352,7 +354,8 @@ export function getSplitSourceRoles() {
     isBase: source.role === 'base',
     optional: source.optional,
     role: source.role,
-    keywords: source.match,
+    // 展示与网页按文件名认领用 keywords；match 只给命令行按文件名定位用
+    keywords: source.keywords ?? source.match,
   }))
 }
 
@@ -408,9 +411,28 @@ function makeKey(row, keyFields) {
   return parts.every((part) => part === '') ? '' : parts.join('|')
 }
 
-/** 匹配用的归一化：全角转半角 + 转小写（输出仍用源表原文） */
+/** 匹配用的归一化：全角转半角 + 转小写 + 去空白（输出仍用源表原文） */
 function normalizeKeyText(key) {
-  return key.normalize('NFKC').toLowerCase()
+  return key.normalize('NFKC').replace(/[\s\u3000]+/g, '').toLowerCase()
+}
+
+/** Excel 日期序列号（1900 体系）或文本日期 → 天序号，用于「最近 N 天」窗口 */
+function toDaySerial(value) {
+  if (value instanceof Date) {
+    return Math.round(
+      (Date.UTC(value.getFullYear(), value.getMonth(), value.getDate()) - Date.UTC(1899, 11, 30)) / 86400000,
+    )
+  }
+  if (typeof value === 'number' && Number.isFinite(value) && value > 20000) {
+    return Math.floor(value)
+  }
+  const text = cellText(value)
+  if (!text) return null
+  const matched = text.match(/(\d{4})\s*[-/.年]\s*(\d{1,2})\s*[-/.月]\s*(\d{1,2})/)
+  if (!matched) return null
+  return Math.round(
+    (Date.UTC(Number(matched[1]), Number(matched[2]) - 1, Number(matched[3])) - Date.UTC(1899, 11, 30)) / 86400000,
+  )
 }
 
 const NUMERIC_AGGS = new Set([
@@ -516,12 +538,23 @@ function resolveDivisor(divideBy, context) {
   return Number.isFinite(divideBy.default) && divideBy.default !== 0 ? divideBy.default : null
 }
 
-/** 把一行出库数量换算成公斤：码 ÷ 出码率；公斤取原值；其他单位无换算关系记 0 */
+/** 列取值：`fields` 里第一个非空的值（如回货表 入仓重量 > 进仓重量 > 实际胚布用量） */
+function readFieldValue(row, column) {
+  if (column.fields?.length) {
+    for (const name of column.fields) {
+      if (textValue(row[name]) !== '') return row[name]
+    }
+    return ''
+  }
+  return row[column.field]
+}
+
+/** 把一行出库数量换算成公斤：码 ÷ 出码率；公斤取原值；没有单位列的源（回货表）按公斤；其他单位记 0 */
 function toKilogram(row, column) {
-  const amount = toNumber(row[column.field])
+  const amount = toNumber(readFieldValue(row, column))
   if (!amount) return 0
   const unit = textValue(row['单位'])
-  if (unit === '公斤') return amount
+  if (!unit || unit === '公斤') return amount
   if (unit === '码') {
     const rate = toNumber(row['出码率'])
     return rate > 0 ? amount / rate : 0
@@ -547,7 +580,7 @@ function initState(column) {  switch (column.agg || 'sum') {
 
 function updateState(column, state, row) {
   const agg = column.agg || 'sum'
-  const value = row[column.field]
+  const value = readFieldValue(row, column)
   switch (agg) {
     case 'sum':
       // 公斤口径：码 ÷ 出码率，公斤取原值，其他单位无换算关系记 0
@@ -646,10 +679,12 @@ function sourceFields(source) {
   }
   for (const column of source.columns) {
     if (column.sourceField) fields.add(column.sourceField)
+    for (const name of column.fields ?? []) fields.add(name)
     if (column.customerField) fields.add(column.customerField)
     if (column.divideBy?.field) fields.add(column.divideBy.field)
     if (column.onlyUnits?.field) fields.add(column.onlyUnits.field)
     if (column.monthDateField) fields.add(column.monthDateField)
+    if (column.windowDateField) fields.add(column.windowDateField)
     for (const name of column.whenFields ?? []) fields.add(name)
   }
   return [...fields]
@@ -666,8 +701,13 @@ export function assertSourceHeader(source, labels) {
     .filter((keyField) => ![keyField.field, ...keyField.aliases].some((name) => present.has(name)))
     .map((keyField) => keyField.field)
   const missingValueColumns = source.columns
-    .filter((column) => column.sourceField && !column.optional && !present.has(column.sourceField))
-    .map((column) => column.sourceField)
+    .filter((column) => {
+      if (column.optional) return false
+      // 配了 fields 的列：候选里至少有列就行（回货表只有「实际胚布用量」，演示数据用「入仓重量」）
+      if (column.fields?.length) return !column.fields.some((name) => present.has(name))
+      return Boolean(column.sourceField) && !present.has(column.sourceField)
+    })
+    .map((column) => (column.fields?.length ? column.fields.join(' / ') : column.sourceField))
   // 分组/去重依据列（如 客户）同样校验；标记 optional 的列缺失时按 0 处理，不报错
   const missingGroupColumns = source.columns
     .filter(
@@ -780,7 +820,11 @@ function createAggregator(source, base) {
   )
   const stateColumns = source.columns.filter(
     (column) =>
-      !column.divideFrom && !column.cumulativeCustomers && !isCumulativeValueColumn(column),
+      !column.divideFrom &&
+      !column.cumulativeCustomers &&
+      !isCumulativeValueColumn(column) &&
+      // 窗口列（近 N 天合计）单独按日分桶，不走普通汇总
+      !(column.windowDays > 0),
   )
   const divideFields = [
     ...new Set(source.columns.filter((column) => column.divideBy).map((column) => column.divideBy.field)),
@@ -795,6 +839,10 @@ function createAggregator(source, base) {
   const cumulativeTotals = new Map() // `${口径}|${key}` → 全历史值（逐行累加，末月与卡片同值）
   const cumulativeByMonth = new Map() // `${口径}|${key}` → Map(月索引 年*12+月 → 值)
   const contexts = new Map() // key → { 换算依据列名: 值 }，供 divideBy 使用
+  // 窗口列（近 N 天合计）：按日分桶，finish 时再按「数据里最后一天」取窗口
+  const windowColumns = source.columns.filter((column) => column.windowDays > 0)
+  const windowValues = new Map() // `${as}|${key}` → Map(天序号 → 值)
+  const seenDays = new Set()
   const monthlyDateField = source.monthlyColumns?.dateField ?? null
   const fixedMonthlyYear = source.monthlyColumns?.year ?? null
   const seenYears = new Set()
@@ -908,6 +956,25 @@ function createAggregator(source, base) {
         if (!context[name]) context[name] = textValue(row[name]) // 同一 SKU 取第一个非空单位
       }
     }
+
+    // 窗口列：按「这一行发生在哪天」分桶，finish 时按源表最后一天往前取 N 天
+    if (windowColumns.length) {
+      for (const column of windowColumns) {
+        const day = toDaySerial(row[column.windowDateField])
+        if (day === null) continue
+        seenDays.add(day)
+        if (!columnAllowed(column, row)) continue
+        const amount = toKilogram(row, column)
+        if (!amount) continue
+        const id = `${column.as}|${key}`
+        let buckets = windowValues.get(id)
+        if (!buckets) {
+          buckets = new Map()
+          windowValues.set(id, buckets)
+        }
+        buckets.set(day, (buckets.get(day) || 0) + amount)
+      }
+    }
   }
 
   // 实际采用的统计年份：配置里写死就用它，否则取数据里出现过的最新一年
@@ -923,6 +990,11 @@ function createAggregator(source, base) {
 
   const finish = () => {
     const monthlyYear = resolveMonthlyYear()
+    // 窗口截止日 = 该分表里出现过的最大日期（不用「今天」：导出是截止昨天，也可能是历史数据）
+    let windowEnd = null
+    for (const day of seenDays) {
+      if (windowEnd === null || day > windowEnd) windowEnd = day
+    }
     const summary = new Map()
     const keys = new Set(states.keys())
     for (const key of monthlyStates.keys()) keys.add(key)
@@ -982,13 +1054,25 @@ function createAggregator(source, base) {
             divisor === null ? 0 : round((total - future) / divisor, column.digits ?? 2)
         }
       }
-      // 由同表其它列换算出来的列（如 周消耗 = 月均条数 ÷ 4，月均条数 = 累积条数 ÷ 动销月份）
+      // 由同表其它列换算出来的列（如 月均销量 = 累积销量 ÷ 动销月份）
       for (const column of source.columns) {
         if (!column.divideFrom) continue
         const from = Number(values[column.divideFrom.column]) || 0
         const byColumn = column.divideFrom.byColumn
         const by = byColumn ? Number(values[byColumn]) || 0 : Number(column.divideFrom.by)
         values[column.as] = by ? round(from / by, column.digits ?? 6) : 0
+      }
+      // 窗口列（周销量 / 周转入）：数据最后一天往前 N 天（含当天）的合计
+      for (const column of windowColumns) {
+        const buckets = windowValues.get(`${column.as}|${key}`)
+        let total = 0
+        if (buckets && windowEnd !== null) {
+          const from = windowEnd - (column.windowDays - 1)
+          for (const [day, amount] of buckets) {
+            if (day >= from && day <= windowEnd) total += amount
+          }
+        }
+        values[column.as] = round(total, column.digits ?? 2)
       }
       summary.set(key, values)
     }
@@ -1016,7 +1100,7 @@ function joinSources(base, baseColumns, joins, columnOrder) {
       }
       const target = joinColumn.get(name)
       if (!target) {
-        line.push(0) // 该列暂时没有数据源（如 生产中 / 周转入）
+        line.push(0) // 该列暂时没有数据源
         continue
       }
       const values = lookup(target, name)

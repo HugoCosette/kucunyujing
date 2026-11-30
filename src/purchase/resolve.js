@@ -121,7 +121,7 @@ export function orderedTotalsOf(index) {
   return totals
 }
 
-// 手工登记的到货（公斤）：与导入的生产入库一样算「已到仓」，两者相加才是到仓累计。
+// 手工登记的到货（公斤）：与导入的回货入仓一样算「已到仓」，两者相加才是到仓累计。
 export function receivedTotalsOf(index) {
   const totals = new Map()
   for (const [skuId, entry] of index ?? []) {
