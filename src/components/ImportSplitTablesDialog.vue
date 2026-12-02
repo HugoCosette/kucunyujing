@@ -2,7 +2,7 @@
 import { computed, ref } from 'vue'
 import { ElButton, ElDialog, ElProgress } from 'element-plus'
 
-// 导入分表：一次选择 6 张分表（含回货明细），按文件名自动认领，清洗完成即写入。
+// 导入分表：一次选择分表（产品资料 / 出码率可走缓存），按文件名与表头自动认领，清洗完成即写入。
 const props = defineProps({
   modelValue: {
     type: Boolean,
@@ -26,8 +26,8 @@ const emit = defineEmits(['update:modelValue', 'select', 'clear', 'start', 'canc
 
 const inputRef = ref(null)
 
-// 可选组：产品资料 / 出码率有系统缓存兜底。
-// 必选组是 5 张（出入库明细 / 库存结存表 / 欠货 / 生产排单 / 回货明细）——
+// 可选组：产品资料 / 出码率有系统缓存兜底；欠货不导入则整列记 0。
+// 必选组是 3 张（出入库明细 / 库存结存表 / 生产排期）——
 // 回货明细是唯一的到仓信号（出入库明细里没有生产/加工入库单据），所以不再可选。
 const optionalRoles = computed(() => props.roles.filter((role) => role.cached || role.optional))
 const requiredRoles = computed(() => props.roles.filter((role) => !role.cached && !role.optional))
@@ -98,7 +98,7 @@ function closeDialog() {
       <header class="import-split__group-head">
         <span class="import-split__dot" />
         <span class="import-split__group-name">可选</span>
-        <span class="import-split__group-tail">{{ optionalRoles.length }} 张 · 缓存兜底</span>
+        <span class="import-split__group-tail">{{ optionalRoles.length }} 张 · 缓存 / 可缺省</span>
       </header>
       <ul class="import-split__list">
         <li

@@ -21,10 +21,6 @@ const HEADER_ALIASES = new Map([
   ['公斤系数', 'kgFactor'],
   ['出码率', 'unitRate'],
   ['单位', 'unit'],
-  // 到仓信号（公斤）：回货明细的入仓累计，用于冲抵在途（减基线后只用增量）
-  ['累计回货', 'arrivedIn'],
-  // 旧版总表仍用「在途库存」列名承载进仓重量：保留别名，兼容旧文件。
-  ['在途库存', 'inTransitStock'],
   // 以下列已不参与总表导入，只用于统计并提示。
   ['评分档', 'stockingType'],
   ['热度', 'stockingType'],
@@ -201,8 +197,6 @@ export function parseInventorySheet(rows) {
         readCell('unit'),
       ),
       unitRate: Number(String(readCell('unitRate') ?? '').trim().replace(/,/g, '')) || null,
-      // 到仓信号（公斤）：回货明细的入仓累计
-      arrivedIn: parseQuantity(readCell('arrivedIn'), '累计回货', row.rowNumber, rowErrors),
       ...quantities,
     })
   }

@@ -14,7 +14,9 @@ function createInventoryViewState() {
     selectedModeLabels: ref([]),
     // SPU 等级筛选：存档位 key（配置里改名不影响），'ungraded' 表示月均缺失、父行显示「—」的品名。
     selectedSpuGradeKeys: ref([]),
-    // 采购状态组单选：全部（三者都为 false）、下单中、已下单或已到仓。
+    // 采购状态组单选：全部（三者都为 false）、下单中、今日已下单、已下单或已到仓。
+    // 今日已下单 = 最近一次导入之后确认、还没进排期快照的分订单（下次导入后并入生产中）。
+    onlyTodayOrdered: ref(false),
     // 已下单 = 已确认下单、还没到仓（在途 > 0）；货到仓后转成「已到仓」，不再算已下单。
     // 不能拿「累积下单 > 0」当已下单：累积下单只增不减，货进仓以后会一直命中。
     onlyOrdered: ref(false),

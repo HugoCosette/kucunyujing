@@ -18,7 +18,7 @@
 | 规格 | 管什么（口径范围） | 唯一实现 | 人读版 |
 | --- | --- | --- | --- |
 | [滚动备货策略.md](./滚动备货策略.md) | **先读这篇**：四个位置、在途 / 理论 / 预计库存、建议需安排 | `src/purchase/inTransit.js`、`src/utils/inventory.js` | [01-备货与预警](../guides/01-备货与预警.md) |
-| [数据清洗规则.md](./数据清洗规则.md) | 5 张分表 → 总表 / 销售表，单位换算与汇总 | `tools/cleaning/engine.mjs` | [03-数据导入与清洗](../guides/03-数据导入与清洗.md) |
+| [数据清洗规则.md](./数据清洗规则.md) | 4 张必选分表（+ 欠货可选）→ 总表 / 销售表，单位换算与汇总 | `tools/cleaning/engine.mjs` | [03-数据导入与清洗](../guides/03-数据导入与清洗.md) |
 | [模式与系数设置.md](./模式与系数设置.md) | 模式判定、系数、预警、评分、补货风险、SPU 分级 | `src/stocking/engine.js`、`scoring.js` | [01-备货与预警](../guides/01-备货与预警.md) |
 | [采购下单流程.md](./采购下单流程.md) | 需安排 → 分订单 → 确认 → 到货，缸规则 | `src/purchase/vat.js`、`resolve.js` | [02-采购下单](../guides/02-采购下单.md) |
 | [数据持久化方案.md](./数据持久化方案.md) | 快照 / 计划层 / 订单 / 基线 / 备份恢复 | `src/data/repo.js`、`persistence.js` | [04-数据存储与恢复](../guides/04-数据存储与恢复.md) |

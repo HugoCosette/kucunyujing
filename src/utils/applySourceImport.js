@@ -1,18 +1,36 @@
 import { applyImportedInventory } from '@/utils/inventoryApply'
 import { findBaselineMonth } from '@/stocking'
-import { persistFactLayer, writeInTransitBaseline } from '@/data/persistence'
+import { persistFactLayer, writeImportState } from '@/data/persistence'
 import { buildImportDiff, captureImportBaseline, saveImportDiff } from '@/data/importDiff'
+import { pendingOrderTotalsOf } from '@/purchase/resolve'
+import { applyAutoVoid } from '@/purchase/autoVoid'
+import { businessDate } from '@/utils/businessClock'
+import { addDaysToDateKey, dayRangeOf } from '@/utils/dayRange'
 
 // 导入确认后的统一写回：总表整表替换主面板库存行，销售表的动销指标、客户CR5率与 1-12 月数据写入 store。
-// 回货明细是清洗的第 7 张分表，它的「累计回货」列已经在总表里，跟着整表一起替换 ——
-// 到仓信号没有独立的台账，全部由总表快照承载（回货表每次都导全量历史，天然幂等）。
+// 生产排期是「当日快照」，它的「生产中」列已经在总表里，跟着整表一起替换；
+// 在途的另一半「今日已下单」由订单流水按自然日现算，不需要任何累计台账。
 // 手动导入（useSourceImport）与分表清洗导入（useSplitImport）共用这一段。
-export function applySourceImport(inventoryStore, { inventory, sales }) {
-  // 「SKU 数据变动」只能在整表替换之前抓旧值：替换之后旧行就没了。
-  // 每行只留排单 / 回货两个订单信号（在仓库存不参与下单生命周期）。
-  const beforeSnapshot = captureImportBaseline(inventoryStore.inventoryItems)
-  // 演示种子不算「上一份导入」：第一次导入只记「建立基线」，不把整表铺成「新增」。
+export function applySourceImport(
+  inventoryStore,
+  { inventory, sales, dataDate: incomingDataDate = '' },
+  { purchaseStore } = {},
+) {
+  // 数据日来自清洗结果（排期「下单日期」最大 = 快照覆盖到的那天，缺列时退回明细「做账日期」最大）。
+  // 业务日 = 数据日 + 1；订单、待排期、结算全部按业务日，不再看系统时间。
+  const currentSettled = String(inventoryStore.settledDataDate ?? '')
+  const dataDate = String(incomingDataDate ?? '') || String(inventoryStore.dataDate ?? '')
+  const nextBusinessDate = dataDate ? addDaysToDateKey(dataDate, 1) : businessDate.value
   const firstImport = Boolean(inventoryStore.factIsDemo)
+  // 同一天（或更旧）的数据不再结算，避免把已经进排期的单再判一次作废。
+  const shouldSettle = Boolean(!firstImport && dataDate && dataDate > currentSettled)
+  const pendingRange = shouldSettle ? dayRangeOf(dataDate) : null
+  const yesterdayPending = pendingRange
+    ? pendingOrderTotalsOf(purchaseStore?.orderIndex, pendingRange)
+    : new Map()
+
+  // 「SKU 数据变动」只能在整表替换之前抓旧值：替换之后旧行就没了。
+  const beforeSnapshot = captureImportBaseline(inventoryStore.inventoryItems, yesterdayPending)
 
   const items = applyImportedInventory(inventoryStore, inventory.items, {
     salesBySku: sales.merge.bySku,
@@ -27,11 +45,6 @@ export function applySourceImport(inventoryStore, { inventory, sales }) {
     baselineMonth: findBaselineMonth(items),
   }
 
-  // 在途对账基线：第一次导入时按当次的排单 / 回货累计建一份并落盘，
-  // 之后每次导入只算增量（历史产量不进在途）。基线跨快照保留，与快照分开存。
-  const { baseline, created } = inventoryStore.ensureInTransitBaseline(items)
-  if (created) void writeInTransitBaseline(baseline)
-
   // 导入的终点从「只写内存」改成「内存 + 快照」：刷新或重开浏览器后不用再导入一次。
   // 快照落库在后台进行，不阻塞确认按钮；需安排按 skuId 单独存，不随快照回滚。
   // 返回 Promise<snapshotId|null>，null 表示没存住，调用方要提示用户刷新会丢数据。
@@ -45,7 +58,30 @@ export function applySourceImport(inventoryStore, { inventory, sales }) {
   const diff = buildImportDiff(beforeSnapshot, items, {
     initial: firstImport,
     files: { inventory: inventory.fileName, sales: sales.fileName },
+    dataDate,
+    businessDate: nextBusinessDate,
   })
+
+  // 记录数据日 / 业务日 / 已结算到哪一天；同一份数据再导入不会重复结算。
+  // 先切业务日，自动作废的取消时间才会落在“今天”这个业务日上。
+  const importState = {
+    dataDate: dataDate || String(inventoryStore.dataDate ?? ''),
+    businessDate: nextBusinessDate,
+    settledDataDate: dataDate > currentSettled ? dataDate : currentSettled,
+  }
+  inventoryStore.setImportState(importState)
+  void writeImportState(importState)
+
+  // 昨天登记、今天排期里没出现的分订单：自动整单作废（覆盖不上的零头留在流水里）。
+  if (shouldSettle && purchaseStore && diff.rows.length) {
+    applyAutoVoid(diff, {
+      orders: purchaseStore.orders?.orders ?? [],
+      from: pendingRange.from,
+      to: pendingRange.to,
+      cancelOrders: purchaseStore.cancelOrders,
+    })
+  }
+
   void saveImportDiff(diff)
 
   return { persisted, diff }

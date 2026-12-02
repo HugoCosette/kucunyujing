@@ -2,7 +2,7 @@
  * 分表清洗合并引擎（唯一事实来源）
  * ==================================================================
  * 以【产品资料】为 SKU 全集，按唯一标识左连接出入库明细、库存结存表、欠货、生产排单，
- * 产出「总表」与「销售表」两张表。
+ * 产出「总表」与「销售表」两张表。欠货分表可选：不导入时总表「欠货」整列记 0。
  *
  * ★ 改清洗逻辑就改这个文件，全项目只有这一份。
  * 这里只放「口径」：配置、唯一标识、汇总、关联、宽松合并。文件怎么读由调用方注入 readRecords：
@@ -29,11 +29,9 @@ const CONFIG = {
     '树形分类', // 产品资料里的唯一定位：采购下单按它决定分单人员名单
     '出码率', // 品名维度的「码/公斤」，来自可选的「出码率」表
     '公斤系数', // 每 1 个数量单位 = ? 公斤：码 → 1/出码率，公斤 → 1，其他留空
-    '欠货',
-    '周销量', // 月均销量（公斤）÷ 4
-    '周转入', // 暂无数据源（出入库明细无周转入单据）
-    '生产中', // 生产排单的「进仓重量」累计（公斤）
-    '累计回货', // 回货明细的入仓重量累计（公斤）：到仓信号，抵在途；出入库明细里没有生产入库单据
+    '欠货', // 欠货订单的未完成量（公斤）：KG 原值，Y / 码 ÷ 出码率
+    '周销量', // 数据最后一天往前 7 天的出库公斤
+    '生产中', // 生产排期快照里未回货的重量（公斤）：在途的存量部分
     '在仓库存',
     '总出库数量',
   ],
@@ -56,8 +54,17 @@ function isKilogramConvertible(row) {
 const OUTBOUND_FIELD = '出库数量'
 const DAY_FIELD = '做账日期'
 
-/** 回货明细的重量列，按优先级取第一个非空的（真实导出只有「实际胚布用量」） */
-const RETURNS_WEIGHT_FIELDS = ['入仓重量', '进仓重量', '实际胚布用量']
+/** 生产排期快照的重量列，按优先级取第一个非空的（新导出只有「实际胚布用量」） */
+const SCHEDULE_WEIGHT_FIELDS = ['进仓重量', '实际胚布用量']
+
+/** 排期表的回货日期列：非空 = 这批货已经进仓，不再是「在产」，导出时应已掉出快照；
+ *  某些导出会留到最后一行，这里兜底剔除，避免和「在仓库存」重复。 */
+const SCHEDULE_RETURNED_FIELD = '回货日期'
+const EMPTY_DATE_TEXTS = new Set(['', '-', '—', '/', '无'])
+
+function hasReturned(row) {
+  return !EMPTY_DATE_TEXTS.has(cellText(row[SCHEDULE_RETURNED_FIELD]))
+}
 
 /** 基准表：决定总表的行集合（左连接主表）。
  *  只保留能换算成公斤的 SKU：公斤单位直接用，码单位必须有出码率，其余（条/件/米/无单位）一律剔除。 */
@@ -106,6 +113,8 @@ const JOINS = [
     label: '出入库明细',
     // 只认「出库行」：入库行（销售退货）不计销量，也不进任何到仓口径（退货不是我们的采购货）。
     rowFilter: (row) => toNumber(row[OUTBOUND_FIELD]) > 0,
+    // 数据日候选：明细里最大的做账日期（真实发生日），排期没有「下单日期」时用它
+    dataDateField: DAY_FIELD,
     columns: [
       { field: '出库数量', as: '总出库数量' },
       // 累积条数 = 总出库数量 ÷ 单位换算系数（码→100、公斤→20；件/条等无规则的记 0），只用于判定模式与 SPU 展示
@@ -201,45 +210,47 @@ const JOINS = [
   },
   {
     label: '欠货',
+    // 可选分表：不导入时按 CONFIG.columnOrder 占位，整列记 0；明细/结存/排期仍必选。
+    optional: true,
+    skipIncompleteKey: true, // 品名/颜色为空的行归不到 SKU，忽略
     mergeSimilarKeys: true, // 颜色尾部多符号/英文的并入基准同一 SKU
     appendUnmatched: true, // 基准里完全没有的欠货 SKU 才追加成新行
-    columns: [{ field: '欠货总数量', as: '欠货' }],
+    // 欠货数量是「数字 + 单位」混排：130 KG 原值，380 Y / 380码 按出码率折公斤。
+    columns: [
+      {
+        field: '欠货总数量',
+        fields: ['欠货总数量', '欠货数量'],
+        as: '欠货',
+        toKilogram: true,
+        unitInValue: true,
+        digits: 2,
+      },
+    ],
   },
   {
+    // 生产排期快照：当前还压在染厂、没回货的重量。它不是在途的流水，
+    // 而是「在产」这一桶的余额 —— 回货当批当天就会从快照里消失，跟着出现在库存结存表里。
+    // 所以本列直接等于在途里「生产中」的部分，不需要再和回货流水相减。
     label: '生产排单',
     match: ['Scheduling'],
+    // 展示与网页按文件名认领用 keywords；排期表导出常见「排期 / 排单 / productionScheduling」三种命名
+    keywords: ['排期', '排单', 'Scheduling'],
+    // 同名文件靠表头区分：快照一定有「状态」或「进仓重量」；历史回货流水只有「回货日期 + 供应商」
+    headers: ['状态', '进仓重量'],
     skipIncompleteKey: true, // 颜色为空的行无法定位 SKU，忽略
     mergeSimilarKeys: true,
     appendUnmatched: true,
-    columns: [{ field: '进仓重量', as: '生产中' }],
-  },
-  {
-    // 回货明细：逐缸的回货流水。与生产排单同名（productionScheduling），
-    // 命令行按表头校验必填列区分，网页按表头「回货日期」认领。
-    // 它是唯一的到仓信号：`累计回货` 抵在途（出入库明细里没有生产入库单据）。
-    id: 'returns',
-    label: '回货明细',
-    match: ['Scheduling'], // 与生产排单同名：命令行按表头必填列区分，网页按表头「回货日期」认领
-    keywords: ['回货'], // 界面展示 / 按文件名认领用的关键字
-    skipIncompleteKey: true, // 品名/颜色为空的行无法定位 SKU
-    mergeSimilarKeys: true, // 颜色尾部多符号/英文的并入基准同一 SKU
+    filterFields: [SCHEDULE_RETURNED_FIELD],
+    rowFilter: (row) => !hasReturned(row),
+    // 数据日首选：排期里最大的「下单日期」= 这份快照覆盖到的那一天（进仓日期可能是未来计划日）
+    dataDateField: '下单日期',
     columns: [
       {
-        field: '实际胚布用量',
-        fields: RETURNS_WEIGHT_FIELDS,
-        as: '累计回货',
+        field: '进仓重量',
+        fields: SCHEDULE_WEIGHT_FIELDS,
+        as: '生产中',
         toKilogram: true,
         digits: 2,
-      },
-      // 周转入 = 数据最后一天往前 7 天（含当天）的回货公斤合计
-      {
-        field: '实际胚布用量',
-        fields: RETURNS_WEIGHT_FIELDS,
-        as: '周转入',
-        toKilogram: true,
-        digits: 2,
-        windowDays: 7,
-        windowDateField: '回货日期',
       },
     ],
   },
@@ -356,6 +367,8 @@ export function getSplitSourceRoles() {
     role: source.role,
     // 展示与网页按文件名认领用 keywords；match 只给命令行按文件名定位用
     keywords: source.keywords ?? source.match,
+    // 同名表的识别列：表头命中任意一个才算这张表（网页选择文件时预读表头判断）
+    headers: source.headers ?? [],
   }))
 }
 
@@ -433,6 +446,12 @@ function toDaySerial(value) {
   return Math.round(
     (Date.UTC(Number(matched[1]), Number(matched[2]) - 1, Number(matched[3])) - Date.UTC(1899, 11, 30)) / 86400000,
   )
+}
+
+/** 天序号 → YYYY-MM-DD（数据日只用于显示和业务日，不参与清洗计算） */
+function daySerialToDateText(serial) {
+  if (!Number.isFinite(serial)) return ''
+  return new Date(Date.UTC(1899, 11, 30) + serial * 86400000).toISOString().slice(0, 10)
 }
 
 const NUMERIC_AGGS = new Set([
@@ -549,13 +568,23 @@ function readFieldValue(row, column) {
   return row[column.field]
 }
 
-/** 把一行出库数量换算成公斤：码 ÷ 出码率；公斤取原值；没有单位列的源（回货表）按公斤；其他单位记 0 */
+/** 从「130 KG」「380 Y」这类单元格里取单位；返回 '' 表示没有单位（按公斤） */
+const UNIT_IN_VALUE_PATTERN = /(kg|公斤|y|码|m|米|件|条)\s*$/i
+const YARD_UNITS = new Set(['y', '码'])
+
+function unitOfValue(text) {
+  const matched = String(text ?? '').match(UNIT_IN_VALUE_PATTERN)
+  return matched ? matched[1].toLowerCase() : ''
+}
+
+/** 把一行数量换算成公斤：码 / Y ÷ 出码率；公斤（或没有单位）取原值；其他单位记 0 */
 function toKilogram(row, column) {
-  const amount = toNumber(readFieldValue(row, column))
+  const raw = readFieldValue(row, column)
+  const amount = toNumber(raw)
   if (!amount) return 0
-  const unit = textValue(row['单位'])
-  if (!unit || unit === '公斤') return amount
-  if (unit === '码') {
+  const unit = textValue(row['单位']) || (column.unitInValue ? unitOfValue(raw) : '')
+  if (!unit || unit === '公斤' || unit === 'kg') return amount
+  if (YARD_UNITS.has(unit)) {
     const rate = toNumber(row['出码率'])
     return rate > 0 ? amount / rate : 0
   }
@@ -687,6 +716,10 @@ function sourceFields(source) {
     if (column.windowDateField) fields.add(column.windowDateField)
     for (const name of column.whenFields ?? []) fields.add(name)
   }
+  // 行过滤要用到的列（如排期表的「回货日期」）：不参与汇总，但必须读进来
+  for (const name of source.filterFields ?? []) fields.add(name)
+  // 数据日判断列（排期「下单日期」/ 明细「做账日期」）：缺列时读到空值即可，不报错
+  if (source.dataDateField) fields.add(source.dataDateField)
   return [...fields]
 }
 
@@ -847,6 +880,8 @@ function createAggregator(source, base) {
   const fixedMonthlyYear = source.monthlyColumns?.year ?? null
   const seenYears = new Set()
   let incompleteRows = 0
+  // 这份分表里出现过的最大日期：排期优先用「下单日期」，明细用「做账日期」
+  let dataDay = null
 
   // 列级放行：列上有 when 就用它，否则用数据源的 defaultWhen。
   // 出入库明细靠这个把「入库行」挡在销量 / 订单 / 客户 / 月份之外，只让入库列通过。
@@ -856,6 +891,10 @@ function createAggregator(source, base) {
   }
 
   const add = (row) => {
+    if (source.dataDateField) {
+      const day = toDaySerial(row[source.dataDateField])
+      if (day !== null && (dataDay === null || day > dataDay)) dataDay = day
+    }
     if (source.rowFilter && !source.rowFilter(row)) return
     const parts = keyParts(row, source.keyFields)
     if (parts.every((part) => part === '')) return // 合计行 / 空行
@@ -1076,7 +1115,7 @@ function createAggregator(source, base) {
       }
       summary.set(key, values)
     }
-    return { summary, incompleteRows, monthlyYear }
+    return { summary, incompleteRows, monthlyYear, dataDay }
   }
 
   return { add, finish }
@@ -1220,7 +1259,7 @@ export async function runCleaning({ readRecords, onProgress } = {}) {
       source,
       fields,
       (row) => {
-        const name = normalizeKeyText(cellText(row['品名'] ?? row['产品名']))
+        const name = normalizeKeyText(cellText(row['品名']) || cellText(row['产品名']))
         row['出码率'] = ratesByProduct.get(name) ?? null
         handle(row)
       },
@@ -1242,6 +1281,7 @@ export async function runCleaning({ readRecords, onProgress } = {}) {
   // 2. 分表：逐张按唯一标识汇总（单次读取；按月列的统计年份在汇总完成时取最新一年）
   const joins = []
   const joinStats = []
+  const dataDays = new Map()
   for (const source of joinSourcesList) {
     const aggregator = createAggregator(source, base)
 
@@ -1252,6 +1292,7 @@ export async function runCleaning({ readRecords, onProgress } = {}) {
       (ratio) => report(source, ratio, `汇总 ${source.label}`),
     )
     const result = aggregator.finish()
+    dataDays.set(source.label, result.dataDay)
     let unmatchedKeys = 0
     for (const key of result.summary.keys()) {
       if (!base.index.has(key)) unmatchedKeys += 1
@@ -1317,8 +1358,15 @@ export async function runCleaning({ readRecords, onProgress } = {}) {
   // 被剔除的 SKU 都发生在基准阶段（追加行另有 appendedDropped 兜底）
   const missingRateSkuCount = base.skippedRows
 
+  // 数据日：排期「下单日期」优先（快照覆盖到的那天），没有就退回明细「做账日期」。
+  // 业务日 = 数据日 + 1，由导入流程计算，不再看系统时间。
+  const dataDate = daySerialToDateText(
+    dataDays.get('生产排单') ?? dataDays.get('出入库明细') ?? null,
+  )
+
   return {
     tables,
+    dataDate,
     stats: {
       rowCount: keptLines.length,
       base: {

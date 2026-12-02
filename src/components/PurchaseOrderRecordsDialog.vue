@@ -11,7 +11,7 @@ import {
 import { usePurchaseStore } from '@/stores/purchase'
 import { QUANTITY_MAX } from '@/utils/quantityInput'
 
-// 采购分订单明细（对账口径）。到仓事实以导入回货明细的「累计回货」为准，
+// 采购分订单明细（对账口径）。到仓事实以排期快照里那一行消失为准，
 // 所以这里不再按单登记到货：右侧只做到仓对账，手工到货降级成 ⋯ 里的「补登记到货」兜底。
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
@@ -32,9 +32,9 @@ const subtitleText = computed(() => String(props.item?.color ?? '').trim())
 const summary = computed(() => purchaseStore.orderSummary(skuId.value))
 const orders = computed(() => summary.value.orders)
 
-// 到仓对账取自主面板那一行：累计回货来自回货明细，
-// 在途来自订单 / 排单 / 累计回货的对账结果。在仓库存只是结存表的结果，不用来清账。
-const arrivedKg = computed(() => numberOrNull(props.item?.arrivedKg))
+// 到仓对账取自主面板那一行：生产中来自排期快照，
+// 在途 = 生产中 + 今日已下单。在仓库存只是结存表的结果，不用来清账。
+const producingKg = computed(() => numberOrNull(props.item?.producingKg))
 const inTransitKg = computed(() => numberOrNull(props.item?.inTransitKg))
 const allArrived = computed(() => inTransitKg.value !== null && !(inTransitKg.value > 0))
 // 手工补登记的合计（只在导入没跟上时用），有值才在行里提示一句。
@@ -141,7 +141,7 @@ async function handleEditQuantity(order) {
   ElMessage.success(`下单量已改为 ${formatNumber(amount)} 公斤${modeNotice}`)
 }
 
-// 补登记到货：官方到仓口径是导入的「累计回货」，这里只在导入还没跟上时兜底扣一次在途。
+// 补登记到货：官方到仓口径是排期快照里那一行消失，这里只在导入还没跟上时兜底扣一次在途。
 async function handleManualReceive(order) {
   const pending = pendingOf(order)
   if (!(pending > 0)) {
@@ -234,11 +234,11 @@ async function handleCancel(order) {
         </div>
         <div
           class="order-thead__cell order-thead__cell--right"
-          title="累计回货来自回货明细（必选分表）；在仓只是当天结存表，不参与清账"
+          title="生产中来自排期快照（回仓当天就从快照消失）；在仓只是当天结存表，不参与清账"
         >
           <span class="order-thead__name">到仓对账</span>
           <span class="order-thead__hint">
-            累计回货 <b class="is-received">{{ formatNumber(arrivedKg) }}</b> ·
+            生产中 <b class="is-received">{{ formatNumber(producingKg) }}</b> ·
             在途
             <b :class="allArrived ? 'is-received' : 'is-pending'">{{ formatNumber(inTransitKg) }}</b>
             公斤
@@ -331,9 +331,9 @@ async function handleCancel(order) {
 
       <div class="order-foot">
         <span>
-          到仓以导入回货明细的「累计回货」为准（累计回货抵满 → 在途归零，在仓由当天的库存结存表体现）；
-          回货明细是必选分表，出入库明细里没有生产入库单据。
-          导入还没跟上或回货行没匹配上时，用 ⋯ → 补登记到货 先把在途扣掉<template
+          到仓以排期快照里那一行消失为准（回仓当天从快照消失，在仓由当天的库存结存表体现）；
+          排期是必选分表，出入库明细里没有生产入库单据。
+          导入还没跟上时，用 ⋯ → 补登记到货 先把在途扣掉<template
             v-if="manualReceived > 0"
           >。当前已补登记 {{ formatNumber(manualReceived) }} 公斤</template
           >。

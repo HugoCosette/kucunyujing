@@ -1,7 +1,7 @@
 import { gzipSync, strToU8 } from 'fflate'
 import { hashText } from './textHash.js'
 import {
-  DOC_KEY_IN_TRANSIT,
+  DOC_KEY_IMPORT_STATE,
   META_KEY_WORKSPACE,
   deleteSnapshot as removeSnapshot,
   estimateStorage as readStorageEstimate,
@@ -285,49 +285,33 @@ async function pruneSnapshots() {
 }
 
 // ---------------------------------------------------------------------------
-// 在途对账基线：每 SKU 的排单 / 回货累计初值。单独一份文档，跨快照保留 ——
-// 它记录的是「从哪一天开始算增量」，跟着快照回滚就会把历史产量重新算进在途。
+// 导入状态：最后一次结算日期。只用来防「同一天第二次导入」把已进排期的单再判一次作废；
+// 「今日已下单」本身按自然日现算，不依赖这个日期。
 // ---------------------------------------------------------------------------
 
-export async function readInTransitBaseline() {
+export async function readImportState() {
   if (!isIndexedDbAvailable()) return null
   try {
-    const record = await readDocument(DOC_KEY_IN_TRANSIT)
-    return record?.version ? record : null
+    const record = await readDocument(DOC_KEY_IMPORT_STATE)
+    return record?.dataDate || record?.businessDate || record?.settledDataDate ? record : null
   } catch (error) {
-    console.warn('读取在途基线失败', error)
+    console.warn('读取导入状态失败', error)
     return null
   }
 }
 
-export async function writeInTransitBaseline(baseline) {
-  if (!isIndexedDbAvailable() || !baseline) return null
+export async function writeImportState(state) {
+  if (!isIndexedDbAvailable()) return null
   try {
-    await writeDocument(DOC_KEY_IN_TRANSIT, baseline)
-    return baseline
+    await writeDocument(DOC_KEY_IMPORT_STATE, state ?? null)
+    return state ?? null
   } catch (error) {
     lastError = error
-    console.warn('保存在途基线失败', error)
+    console.warn('保存导入状态失败', error)
     return null
   }
 }
 
-// 重置基线：下次导入从当天的排单 / 回货重新起算（换测试数据、或者发现口径跑偏时用）。
-export async function clearInTransitBaseline() {
-  if (!isIndexedDbAvailable()) return false
-  try {
-    await writeDocument(DOC_KEY_IN_TRANSIT, null)
-    return true
-  } catch (error) {
-    console.warn('重置在途基线失败', error)
-    return false
-  }
-}
-
-// ---------------------------------------------------------------------------
-// 入仓台账：已随「回货明细改成清洗的第 7 张分表」撤掉 —— 回货每次导全量历史，
-// 「累计回货」就在总表里，天然幂等。这里只保留一个清理入口给旧数据收尾。
-// ---------------------------------------------------------------------------
 // 启动水合 / 快照切换 / 存储概览
 // ---------------------------------------------------------------------------
 
@@ -340,25 +324,25 @@ export async function hydrateFromStorage() {
   workspace.undoHistory = record.undoHistory
   workspace.updatedAt = record.updatedAt
 
-  const inTransitBaseline = await readInTransitBaseline()
+  const importState = await readImportState()
   const hasPlans = Object.keys(record.plans).length > 0
   const prime = (extra = {}) =>
     primeInventoryState({
       planLayer: hasPlans ? getWorkspace() : null,
-      inTransitBaseline,
+      importState,
       ...extra,
     })
 
   const noSnapshot = { supported: true, restored: false }
   if (!record.activeSnapshotId) {
     // 没有导入过快照（例如只在演示数据上采纳过需安排）：事实层用种子数据，计划层照样要挂回来。
-    if (hasPlans || inTransitBaseline) prime()
+    if (hasPlans || importState) prime()
     return noSnapshot
   }
 
   const snapshot = await readSnapshot(record.activeSnapshotId)
   if (!snapshot?.bytes) {
-    if (hasPlans || inTransitBaseline) prime()
+    if (hasPlans || importState) prime()
     return noSnapshot
   }
 
@@ -368,7 +352,7 @@ export async function hydrateFromStorage() {
   } catch (error) {
     lastError = error
     console.error('快照解压失败，仍用种子数据启动', error)
-    if (hasPlans || inTransitBaseline) prime()
+    if (hasPlans || importState) prime()
     return { supported: true, restored: false, error }
   }
 

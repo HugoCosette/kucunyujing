@@ -41,13 +41,9 @@ export function applyImportedInventory(store, importedItems, { salesBySku = null
       treeCategory: entry.treeCategory ?? '',
       planned: previous?.planned ?? null,
       producing: entry.producing,
-      // 到仓信号（公斤）：回货明细的入仓累计，来自清洗后的总表
-      arrivedIn: entry.arrivedIn ?? 0,
       backorder: entry.backorder,
       weeklySales: entry.weeklySales,
       warehouseStock: entry.warehouseStock,
-      inTransitStock: entry.inTransitStock,
-      turnoverIn: entry.turnoverIn,
       totalOutbound: entry.totalOutbound,
       // 公斤系数：库存（码或公斤）× 该系数 = 公斤；缺失时该行不参与计算。
       kgFactor: entry.kgFactor ?? null,

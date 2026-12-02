@@ -147,7 +147,7 @@ export function readWorkbookRows(data, sheet = 0) {
   return { sheetName, rows }
 }
 
-// 只读表头：用于区分同名的「生产排单 / 回货明细」。只对几十 KB 的小表调用，
+// 只读表头：用于区分同名的「生产排期快照 / 历史回货流水」。只对几十 KB 的小表调用，
 // 不要拿它去探测 20MB 的出入库明细（streamSheetRows 会走完整张表）。
 export async function readSheetHeader(file, sheet = 0) {
   const data = await file.arrayBuffer()

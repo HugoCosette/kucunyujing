@@ -111,21 +111,25 @@ export function buildOrderIndex(orders) {
   return index
 }
 
-// 累计下单（公斤）：把订单聚合索引压成 skuId → 公斤，供在途对账使用。
-// 口径仍然只有 buildOrderIndex 一份，这里只做投影，不再另算一遍。
-export function orderedTotalsOf(index) {
+// 「今日已下单」= 当前业务日确认、且还没登记到货的公斤数。
+// 订单的 submittedAt 是 ISO；调用方传业务日的 [from, to)，不传边界就统计全部未到货订单。
+// 导入时用上一数据日的业务日窗口取「昨日已下单」，用来判断这批单有没有进排期。
+export function pendingOrderTotalsOf(index, { from = '', to = '' } = {}) {
+  const start = String(from ?? '')
+  const end = String(to ?? '')
   const totals = new Map()
   for (const [skuId, entry] of index ?? []) {
-    if (entry?.ordered > 0) totals.set(skuId, entry.ordered)
-  }
-  return totals
-}
-
-// 手工登记的到货（公斤）：与导入的回货入仓一样算「已到仓」，两者相加才是到仓累计。
-export function receivedTotalsOf(index) {
-  const totals = new Map()
-  for (const [skuId, entry] of index ?? []) {
-    if (entry?.received > 0) totals.set(skuId, entry.received)
+    let pending = 0
+    for (const order of entry?.orders ?? []) {
+      const at = String(order.submittedAt ?? '')
+      if (start && at < start) continue
+      if (end && at >= end) continue
+      pending += Math.max(
+        0,
+        (Number(order.quantity) || 0) - (Number(order.receivedQty) || 0),
+      )
+    }
+    if (pending > 0) totals.set(skuId, pending)
   }
   return totals
 }

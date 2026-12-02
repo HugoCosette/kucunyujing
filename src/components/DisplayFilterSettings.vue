@@ -127,7 +127,7 @@ function confirm() {
               <span class="num-field__unit">公斤</span>
             </div>
             <p class="form__row-hint">
-              按「建议需安排」判断：补到正常库存（绿区中位）的差额（已扣除累计下单），与「需安排」格的占位建议同一口径。
+              按「建议需安排」判断：补到正常库存（绿区中位）的差额（已扣除在途），与「需安排」格的占位建议同一口径。
               门槛设为 {{ draft.minKg || LOW_PLANNED_DEFAULT_KG }} 时，需安排 8 / 25 公斤的紧急行不列出，300 公斤的照常出现。
             </p>
           </div>

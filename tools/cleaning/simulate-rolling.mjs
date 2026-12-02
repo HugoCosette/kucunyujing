@@ -28,8 +28,8 @@ import { runCleaning } from './engine.mjs'
 import { createEvaluator, evaluateItem } from '../../src/stocking/engine.js'
 import { createDefaultConfig } from '../../src/stocking/defaults.js'
 import { calculateInventoryRow, getSuggestedPlanned } from '../../src/utils/inventory.js'
-import { buildInTransitIndex, createInTransitBaseline, reconcileSku } from '../../src/purchase/inTransit.js'
-import { buildOrderIndex, orderedTotalsOf } from '../../src/purchase/resolve.js'
+import { buildInTransitIndex, reconcileSku } from '../../src/purchase/inTransit.js'
+import { buildOrderIndex, pendingOrderTotalsOf } from '../../src/purchase/resolve.js'
 
 /* ---------------------------------------------------------------- */
 /* 一、参数                                                          */
@@ -264,14 +264,13 @@ const FILE_OF_ROLE = {
   出入库明细: '出入库明细（销售+加工）.xlsx',
   库存结存表: '库存结存表.xlsx',
   欠货: '欠货订单导出.xlsx',
-  生产排单: 'productionScheduling.xlsx',
-  回货明细: '回货明细.xlsx',
+  生产排单: '生产排期.xlsx',
 }
 
 const DETAIL_HEADER = ['做账日期', '单号', '来源单据', '品名', '颜色', '单位', '入库条数', '入库数量', '出库条数', '出库数量', '客户']
-const SCHEDULE_HEADER = ['缸号', '生产卡号', '下单日期', '进仓日期', '染厂名称', '品名', '天鸿颜色', '进仓重量', '时长', '货期程度']
-// 回货表与真实导出一致：只有「品名 + 天鸿颜色」，没有唯一标识；缸号 / 批次用于回溯
-const RETURNS_HEADER = ['品名', '颜色', '回货日期', '入仓重量', '缸号', '胚布进仓批次']
+// 生产排期是「当前还没回货」的快照：回货的行当天就从表里消失，跟着出现在库存结存表。
+// 「回货日期」列留着但平时为空，只有「回了货、导出还没刷新」的行会带上日期（清洗时剔除）。
+const SCHEDULE_HEADER = ['缸号', '生产卡号', '下单日期', '进仓日期', '回货日期', '染厂名称', '品名', '天鸿颜色', '进仓重量', '状态', '时长', '货期程度']
 
 function writeSheet(dir, fileName, header, rows) {
   mkdirSync(dir, { recursive: true })
@@ -293,9 +292,9 @@ function toUnits(kg, sku) {
 function buildTimeline({ catalog, events, days, outDir }) {
   const warehouse = new Map(catalog.skus.map((sku) => [sku.skuId, toUnits(sku.seedKg, sku)]))
   const detailRows = [] // { serial, day, cells }；day = 0 表示窗口期之前的历史
-  const scheduleRows = []
-  // 回货明细是累计流水：生产到仓只写这里（出入库明细里没有生产/加工入库单据）。
-  const returnRows = []
+  // 生产排期是快照：在产的行留在表里，回货当天移除。
+  const activeProductions = [] // { sku, kg, serial }
+  let scheduleSeq = 0
   const timeline = []
   let detailSeq = 0
 
@@ -376,37 +375,25 @@ function buildTimeline({ catalog, events, days, outDir }) {
       warehouse.set(entry.sku.skuId, warehouse.get(entry.sku.skuId) - entry.units)
     }
 
-    // 2) 当天的排单 / 入库事件（写入的是累计流水）
+    // 2) 当天的排单 / 入库事件（排期写的是当天快照，不是累计流水）
     for (const event of events) {
       if (event.day !== day) continue
       const sku = catalog.bySkuId.get(event.skuId)
       if (!sku) throw new Error(`未知 SKU：${event.skuId}`)
       if (event.type === 'schedule') {
-        scheduleRows.push([
-          `GH-${String(scheduleRows.length + 1).padStart(4, '0')}`,
-          '',
-          serial,
-          serial + 20,
-          '连江治建霞',
-          sku.product,
-          event.color ?? sku.color,
-          event.kg,
-          '30天',
-          '',
-        ])
+        scheduleSeq += 1
+        activeProductions.push({ sku, kg: event.kg, serial, seq: scheduleSeq, color: event.color })
       } else if (event.type === 'inbound') {
         warehouse.set(sku.skuId, warehouse.get(sku.skuId) + toUnits(event.kg, sku))
         if (event.doc === '生产入库') {
-          // 生产到仓只写回货明细：真实出入库明细里没有生产/加工入库单据，
-          // 到仓信号统一走「回货明细 → 总表累计回货 → 在途归零」这条链路。
-          returnRows.push([
-            sku.product,
-            sku.color,
-            serial,
-            event.kg,
-            `GH-R-${String(returnRows.length + 1).padStart(4, '0')}`,
-            `B-${String(day).padStart(2, '0')}-${String(returnRows.length + 1).padStart(3, '0')}`,
-          ])
+          // 货回仓 = 从排期快照里消失：同一 SKU 先排单的那行移除（部分到货按公斤拆）
+          const index = activeProductions.findIndex((entry) => entry.sku.skuId === sku.skuId)
+          if (index >= 0) {
+            const entry = activeProductions[index]
+            const rest = entry.kg - event.kg
+            if (rest > 0.01) activeProductions[index] = { ...entry, kg: rest }
+            else activeProductions.splice(index, 1)
+          }
         } else {
           // 销售退货入库留在出入库明细（只用于展示原表，不进任何到仓口径）。
           detailSeq += 1
@@ -448,9 +435,22 @@ function buildTimeline({ catalog, events, days, outDir }) {
       .sort((a, b) => a.serial - b.serial)
       .map((row) => row.cells)
     writeSheet(dir, FILE_OF_ROLE['出入库明细'], DETAIL_HEADER, detailOfDay)
-    writeSheet(dir, FILE_OF_ROLE['生产排单'], SCHEDULE_HEADER, scheduleRows)
-    // 回货明细：累计流水，空表也写（表头齐全，导入时可选）
-    writeSheet(dir, FILE_OF_ROLE['回货明细'], RETURNS_HEADER, returnRows)
+    // 排期快照：只留当前还没回货的行（回货的行在上面已经从 activeProductions 移除）
+    const scheduleOfDay = activeProductions.map((entry) => [
+      `GH-${String(entry.seq).padStart(4, '0')}`,
+      '',
+      entry.serial,
+      entry.serial + 20,
+      '',
+      '连江治建霞',
+      entry.sku.product,
+      entry.color ?? entry.sku.color,
+      Math.round(entry.kg * 100) / 100,
+      '染色',
+      '30天',
+      '',
+    ])
+    writeSheet(dir, FILE_OF_ROLE['生产排单'], SCHEDULE_HEADER, scheduleOfDay)
 
     const stockRows = catalog.skus
       .filter((sku) => warehouse.has(sku.skuId))
@@ -458,7 +458,7 @@ function buildTimeline({ catalog, events, days, outDir }) {
     writeSheet(dir, FILE_OF_ROLE['库存结存表'], ['品名', '颜色', '数量'], stockRows)
 
     const backorderRows = catalog.skus
-      .filter((sku) => sku.index % 17 === 0)
+      .filter((sku) => !sku.scenario && sku.index % 17 === 0)
       .map((sku) => [sku.product, sku.color, 5 + (sku.index % 30)])
     writeSheet(dir, FILE_OF_ROLE['欠货'], ['品名', '颜色', '欠货总数量'], backorderRows)
 
@@ -514,7 +514,6 @@ function itemsFromTotalTable(table) {
     treeCategory: at('树形分类'),
     kgFactor: at('公斤系数'),
     producing: at('生产中'),
-    arrivedIn: at('累计回货'),
     warehouseStock: at('在仓库存'),
     backorder: at('欠货'),
     weeklySales: at('周销量'),
@@ -539,7 +538,6 @@ function itemsFromTotalTable(table) {
       treeCategory: String(cells[col.treeCategory] ?? '').trim(),
       kgFactor: Number.isFinite(kgFactor) && kgFactor > 0 ? kgFactor : null,
       producing: number('producing'),
-      arrivedIn: number('arrivedIn'),
       warehouseStock: number('warehouseStock'),
       backorder: number('backorder'),
       weeklySales: number('weeklySales'),
@@ -581,8 +579,8 @@ function salesRowOf(salesIndex, skuId) {
 async function replay(timeline, { skipDays = [], evaluator, idempotentDay = null } = {}) {
   const orders = []
   let orderSeq = 0
-  let baseline = null
   const records = []
+  const BASE_AT = Date.UTC(BASE_YEAR, BASE_MONTH - 1, WINDOW_FIRST_DAY)
 
   for (const day of timeline) {
     if (skipDays.includes(day.index)) continue
@@ -590,13 +588,14 @@ async function replay(timeline, { skipDays = [], evaluator, idempotentDay = null
     const cleaned = await cleanDay(day.dir)
     const items = itemsFromTotalTable(cleaned.total)
     const salesIndex = buildSalesIndex(cleaned.sales)
-    if (!baseline) baseline = createInTransitBaseline(items)
+    // 导入时刻 = 当天零点：这一刻之后确认的订单才算「今日已下单」
+    const importAt = new Date(BASE_AT + (day.index - 1) * 86400000).toISOString()
 
     if (idempotentDay === day.index) {
       const again = itemsFromTotalTable((await cleanDay(day.dir)).total)
       const digest = (list) =>
         list
-          .map((item) => `${item.skuId}|${item.warehouseStock}|${item.producing}|${item.arrivedIn}|${item.kgFactor}`)
+          .map((item) => `${item.skuId}|${item.warehouseStock}|${item.producing}|${item.kgFactor}`)
           .join('\n')
       check(
         `重复导入同一天（D${day.index}）的清洗结果完全一致`,
@@ -615,6 +614,8 @@ async function replay(timeline, { skipDays = [], evaluator, idempotentDay = null
           quantity: event.kg,
           receivedQty: 0,
           status: 'active',
+          // 导入之后 1 小时才确认，所以在当前这一天算「今日已下单」
+          submittedAt: new Date(Date.parse(importAt) + 3600000).toISOString(),
         })
       } else if (event.type === 'revoke') {
         for (let i = orders.length - 1; i >= 0; i -= 1) {
@@ -627,17 +628,10 @@ async function replay(timeline, { skipDays = [], evaluator, idempotentDay = null
     }
 
     const orderIndex = buildOrderIndex(orders)
-    const orderedTotals = orderedTotalsOf(orderIndex)
-    // 到仓累计与入仓台账同口径：≤ 当天的生产到仓事件按 SKU 累加
-    const arrivalTotals = new Map()
-    for (const entry of timeline) {
-      if (entry.index > day.index) break
-      for (const event of entry.events) {
-        if (event.type !== 'inbound' || event.doc !== '生产入库') continue
-        arrivalTotals.set(event.skuId, (arrivalTotals.get(event.skuId) ?? 0) + event.kg)
-      }
-    }
-    const inTransit = buildInTransitIndex({ items, orderedTotals, arrivalTotals, baseline })
+    const inTransit = buildInTransitIndex({
+      items,
+      pendingOrderTotals: pendingOrderTotalsOf(orderIndex, { from: importAt }),
+    })
 
     const rows = new Map()
     for (const item of items) {
@@ -693,22 +687,22 @@ function check(label, actual, expected, tolerance = 0.01) {
 const SCENARIO_STEPS = [
   // 主流程：下单 → 排单 → 入库，预计库存不动
   { key: 'A', skuId: '场景A品|1#黑', steps: [
-    { day: 1, warehouseKg: 1000, inTransitKg: 500, arrangedKg: 500, producingKg: 0, projectedStock: 1500 },
-    { day: 2, warehouseKg: 1000, inTransitKg: 500, arrangedKg: 0, producingKg: 500, projectedStock: 1500 },
-    { day: 3, warehouseKg: 1500, inTransitKg: 0, arrangedKg: 0, producingKg: 0, projectedStock: 1500 },
+    { day: 1, warehouseKg: 1000, inTransitKg: 500, pendingOrderKg: 500, producingKg: 0, projectedStock: 1500 },
+    { day: 2, warehouseKg: 1000, inTransitKg: 500, pendingOrderKg: 0, producingKg: 500, projectedStock: 1500 },
+    { day: 3, warehouseKg: 1500, inTransitKg: 0, pendingOrderKg: 0, producingKg: 0, projectedStock: 1500 },
   ] },
   // 部分到货：两批入库
   { key: 'B', skuId: '场景B品|1#黑', steps: [
-    { day: 1, warehouseKg: 1000, inTransitKg: 480, arrangedKg: 480, producingKg: 0, projectedStock: 1480 },
-    { day: 2, warehouseKg: 1000, inTransitKg: 480, arrangedKg: 0, producingKg: 480, projectedStock: 1480 },
-    { day: 3, warehouseKg: 1240, inTransitKg: 240, arrangedKg: 0, producingKg: 240, projectedStock: 1480 },
-    { day: 4, warehouseKg: 1480, inTransitKg: 0, arrangedKg: 0, producingKg: 0, projectedStock: 1480 },
+    { day: 1, warehouseKg: 1000, inTransitKg: 480, pendingOrderKg: 480, producingKg: 0, projectedStock: 1480 },
+    { day: 2, warehouseKg: 1000, inTransitKg: 480, pendingOrderKg: 0, producingKg: 480, projectedStock: 1480 },
+    { day: 3, warehouseKg: 1240, inTransitKg: 240, pendingOrderKg: 0, producingKg: 240, projectedStock: 1480 },
+    { day: 4, warehouseKg: 1480, inTransitKg: 0, pendingOrderKg: 0, producingKg: 0, projectedStock: 1480 },
   ] },
   // 超产：排单比下单多 100，预计库存随新发现的产量上调一次
   { key: 'C', skuId: '场景C品|1#黑', steps: [
-    { day: 1, warehouseKg: 1000, inTransitKg: 500, arrangedKg: 500, producingKg: 0, projectedStock: 1500 },
-    { day: 2, warehouseKg: 1000, inTransitKg: 600, arrangedKg: 0, producingKg: 600, projectedStock: 1600 },
-    { day: 3, warehouseKg: 1600, inTransitKg: 0, arrangedKg: 0, producingKg: 0, projectedStock: 1600 },
+    { day: 1, warehouseKg: 1000, inTransitKg: 500, pendingOrderKg: 500, producingKg: 0, projectedStock: 1500 },
+    { day: 2, warehouseKg: 1000, inTransitKg: 600, pendingOrderKg: 0, producingKg: 600, projectedStock: 1600 },
+    { day: 3, warehouseKg: 1600, inTransitKg: 0, pendingOrderKg: 0, producingKg: 0, projectedStock: 1600 },
   ] },
   // 退货入库：只增加到仓，不动在途
   { key: 'D', skuId: '场景D品|1#黑', steps: [
@@ -717,14 +711,14 @@ const SCENARIO_STEPS = [
   ] },
   // 下单后撤销：在途回退
   { key: 'E', skuId: '场景E品|1#黑', steps: [
-    { day: 1, warehouseKg: 1000, inTransitKg: 300, arrangedKg: 300, projectedStock: 1300 },
-    { day: 2, warehouseKg: 1000, inTransitKg: 0, arrangedKg: 0, projectedStock: 1000 },
+    { day: 1, warehouseKg: 1000, inTransitKg: 300, pendingOrderKg: 300, projectedStock: 1300 },
+    { day: 2, warehouseKg: 1000, inTransitKg: 0, pendingOrderKg: 0, projectedStock: 1000 },
   ] },
-  // 排单漏记，直接入库：base = max(下单, 排单) 兜住
+  // 排单漏记：下单当天还在「今日已下单」，次日导入快照里没有它就归零（按「没进排期就是没下」处理）
   { key: 'F', skuId: '场景F品|1#黑', steps: [
-    { day: 1, warehouseKg: 1000, inTransitKg: 500, arrangedKg: 500, projectedStock: 1500 },
-    { day: 2, warehouseKg: 1000, inTransitKg: 500, arrangedKg: 500, projectedStock: 1500 },
-    { day: 3, warehouseKg: 1500, inTransitKg: 0, arrangedKg: 0, projectedStock: 1500 },
+    { day: 1, warehouseKg: 1000, inTransitKg: 500, pendingOrderKg: 500, projectedStock: 1500 },
+    { day: 2, warehouseKg: 1000, inTransitKg: 0, pendingOrderKg: 0, projectedStock: 1000 },
+    { day: 3, warehouseKg: 1500, inTransitKg: 0, pendingOrderKg: 0, projectedStock: 1500 },
   ] },
 ]
 
@@ -754,16 +748,16 @@ function assertInvariants(records) {
     for (const [skuId, row] of record.rows) {
       if (!Number.isFinite(row.inTransitKg)) continue
       check(
-        `${skuId} · D${record.day} · 在途 = 已安排 + 生产中`,
-        Math.abs(row.arrangedKg + row.producingKg - row.inTransitKg) <= 0.01,
+        `${skuId} · D${record.day} · 在途 = 今日已下单 + 生产中`,
+        Math.abs(row.pendingOrderKg + row.producingKg - row.inTransitKg) <= 0.01,
         true,
       )
       check(
-        `${skuId} · D${record.day} · 预计库存 = 在仓 + 在途 + 需安排`,
-        Math.abs((row.warehouseKg ?? 0) + row.inTransitKg + (Number(row.planned) || 0) - row.projectedStock) <= 0.01,
+        `${skuId} · D${record.day} · 预计库存 = 理论库存 + 需安排`,
+        Math.abs((row.theoreticalStock ?? 0) + (Number(row.planned) || 0) - row.projectedStock) <= 0.01,
         true,
       )
-      // 理论库存 = 在仓 + 在途：不能再用生产排单的原始累计，否则入库后已到仓的货会被算两遍
+      // 理论库存 = 在仓 + 在途：排期是快照，回货当天就从表里消失，不会把已到仓的货算两遍
       check(
         `${skuId} · D${record.day} · 理论库存 = 在仓 + 在途`,
         Math.abs((row.warehouseKg ?? 0) + row.inTransitKg - row.theoreticalStock) <= 0.01,
@@ -771,7 +765,7 @@ function assertInvariants(records) {
       )
       check(
         `${skuId} · D${record.day} · 在途不为负`,
-        row.inTransitKg >= 0 && row.arrangedKg >= 0 && row.producingKg >= 0,
+        row.inTransitKg >= 0 && row.pendingOrderKg >= 0 && row.producingKg >= 0,
         true,
       )
     }
@@ -861,7 +855,7 @@ function printScenarioTable(records) {
           `D${record.day}`,
           scenario.key,
           Math.round(row.warehouseKg ?? 0),
-          Math.round(row.arrangedKg ?? 0),
+          Math.round(row.pendingOrderKg ?? 0),
           Math.round(row.producingKg ?? 0),
           Math.round(row.inTransitKg ?? 0),
           Math.round(row.projectedStock ?? 0),
@@ -951,7 +945,7 @@ async function main() {
     process.exitCode = 1
     return
   }
-  console.log('\n✓ 回放全部通过：状态迁移期间预计库存不跳动，在途 = 已安排 + 生产中')
+  console.log('\n✓ 回放全部通过：状态迁移期间预计库存不跳动，在途 = 今日已下单 + 生产中')
 }
 
 await main()

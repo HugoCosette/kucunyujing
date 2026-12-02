@@ -4,22 +4,16 @@ import { formatQuantity } from './inventory'
 export const PRODUCT_SUMMARY_FIELDS = [
   'planned',
   'producing',
-  'arrivedIn',
   'backorder',
   'weeklySales',
   'warehouseStock',
   // 主面板「在仓库存」列展示的是换算成公斤的 warehouseKg，父行必须一并汇总。
   'warehouseKg',
-  'turnoverIn',
-  'inTransitStock',
   'theoreticalStock',
   'projectedStock',
-  'ordered',
-  'received',
-  'pendingOrder',
-  // 在途对账三列：已安排 / 生产中 / 在途，父行按子行求和（缺省的子行跳过）
-  'arrangedKg',
+  // 在途三列：生产中 / 今日已下单 / 在途，父行按子行求和（缺省的子行跳过）
   'producingKg',
+  'pendingOrderKg',
   'inTransitKg',
 ]
 

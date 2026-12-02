@@ -1,6 +1,6 @@
 // 备货计算：库存与销量统一用「公斤」比较。
 // 库存里「在仓库存」是 SKU 自己的单位（码或公斤），乘以公斤系数换成公斤；
-// 生产中取生产排单的「进仓重量」，本来就是公斤；需安排由人工按公斤填写。
+// 生产中取生产排期快照的重量列（本来就是公斤）；需安排由人工按公斤填写。
 // 热销 / 常规按「够卖多少天」比较（日库销比），按量按库存公斤数直接比较。
 
 export function composeProductColorSkuId(product, color) {
@@ -58,41 +58,27 @@ export function calculateInventoryRow(item) {
     Number.isFinite(item.kgFactor) && item.kgFactor > 0 ? item.kgFactor : null
   // 需安排：人工按公斤填写（锁定态才算有效计划，未锁的草稿由页面另行展示）
   const planned = item.planned ?? 0
-  // 采购执行层：累计下单 / 到货来自订单流水（只统计 active），三列互为校验：累计下单 = 待收 + 到货。
+  // 采购执行层：累计下单来自订单流水（只统计 active），只做留痕与「已到仓」判据。
   const ordered = Number(item.ordered) > 0 ? Number(item.ordered) : 0
   const received = Number(item.received) > 0 ? Number(item.received) : 0
-  const pendingOrder = Math.max(0, ordered - received)
-  const turnoverIn = item.turnoverIn ?? 0
-  // 生产中（原始）= 生产排单的进仓重量（公斤，累计流水）：新导入写在 producing，旧数据写在 inTransitStock 时优先取它。
-  const inTransitStock = Number.isFinite(item.inTransitStock)
-    ? item.inTransitStock
-    : Number.isFinite(item.producing)
-      ? item.producing
-      : 0
+  // 欠货：客户还没拿到的量（公斤）。只展示，不参与库存、预警与建议需安排。
+  const backorder = Number(item.backorder) > 0 ? Number(item.backorder) : 0
   // 在仓库存是 SKU 自己的单位（码或公斤）→ 换算成公斤
   const warehouseKg = kgFactor ? item.warehouseStock * kgFactor : null
-  // 在途（新口径）：调用方按 skuId 对账后传入 inTransitKg 时，预计库存 = 在仓 + 在途 + 需安排。
-  // 排单（producing）与累计下单（ordered）已经算进在途，这里不再单独相加，避免同一批货算两遍。
-  // 没传 inTransitKg 时保持旧口径（理论库存 + 累积下单 + 需安排），确保旧调用方行为不变。
-  const inTransitKg = Number.isFinite(item.inTransitKg) ? Math.max(0, item.inTransitKg) : null
-  const producingKg = Number.isFinite(item.producingKg) ? Math.max(0, item.producingKg) : null
-  const arrangedKg = Number.isFinite(item.arrangedKg) ? Math.max(0, item.arrangedKg) : null
-  // 理论库存 = 在仓 + 在途（也就是「预计库存 − 需安排」），与「在途 = 已安排 + 生产中」同一套口径。
-  // 不能再用生产排单的原始累计：排单是只增不减的流水，滚动导入后已入库的那批货还留在表里，
-  // 理论库存会虚高（例：D3 到仓 500 之后 = 在仓 1500 + 排单 500 = 2000）。没有对账值时退回旧口径。
-  const theoreticalStock =
-    warehouseKg === null
-      ? null
-      : warehouseKg + (inTransitKg === null ? inTransitStock : inTransitKg)
-  // 预计库存 = 在仓kg + 在途 + 锁定需安排 = 理论库存 + 需安排。
-  // 旧口径写成「待收 + 到货」与「累计下单」等价（待收 = 累计下单 − 到货）：到货时一减一增，合计不变，
-  // 所以登记 / 撤销到货不会让预计库存跳动；超收（到货 > 累计下单）时也能把已到的货如实算进来。
+  // 在途 = 生产中（排期快照未回货） + 今日已下单（确认了、还没进排期），口径见 src/purchase/inTransit.js。
+  // 调用方按 skuId 传入 inTransitKg；没传时退回只取导入侧的生产中。
+  const producingKg =
+    Number.isFinite(item.producingKg) ? Math.max(0, item.producingKg) : Number(item.producing) || 0
+  const pendingOrderKg =
+    Number.isFinite(item.pendingOrderKg) ? Math.max(0, item.pendingOrderKg) : 0
+  const inTransitKg = Number.isFinite(item.inTransitKg)
+    ? Math.max(0, item.inTransitKg)
+    : producingKg + pendingOrderKg
+  // 理论库存 = 在仓 + 在途（此刻能指望的全部货，不含还没下单的需安排）
+  const theoreticalStock = warehouseKg === null ? null : warehouseKg + inTransitKg
+  // 预计库存 = 理论库存 + 锁定需安排，是决策看的那一列
   const projectedStock =
-    theoreticalStock === null
-      ? null
-      : inTransitKg === null
-        ? theoreticalStock + pendingOrder + received + planned
-        : theoreticalStock + planned
+    theoreticalStock === null ? null : theoreticalStock + planned
 
   const metric = item.modeMetric ?? 'none'
   const coefficients = item.stockingCoefficients ?? null
@@ -135,6 +121,7 @@ export function calculateInventoryRow(item) {
     dailySales,
     kgFactor,
     warehouseKg,
+    backorder,
     // 系数原样透出：天数模式是「天」，按量 / 手动自定是「公斤」。
     redLineFactor: strategyAvailable ? coefficients.redLine : null,
     normalFactor: strategyAvailable ? coefficients.normal : null,
@@ -142,15 +129,11 @@ export function calculateInventoryRow(item) {
     redLineStock,
     normalStock,
     peakStock,
-    turnoverIn,
-    inTransitStock,
     ordered,
     received,
-    pendingOrder,
-    // 新口径（调用方传了 inTransitKg 时才有值）：在途 = 已安排 + 生产中
     inTransitKg,
     producingKg,
-    arrangedKg,
+    pendingOrderKg,
     theoreticalStock,
     projectedStock,
     daysOfStock: indicator,
@@ -167,15 +150,10 @@ export function calculateInventoryRow(item) {
 }
 
 // 建议需安排（公斤）：补到「正常库存」（绿区中位）的差额。
-// 新口径：基于在仓 + 在途（在途已含累积下单与排单在产），不会把同一批货扣两遍。
-// 旧口径（没有 inTransitKg 时）：基于理论库存，累积下单算作即将到货先扣掉。
+// 基数用理论库存（在仓 + 在途）；欠货只展示，不参与计算。
 export function getSuggestedPlanned(row) {
   if (!row?.strategyAvailable) return 0
-  if (Number.isFinite(row.inTransitKg)) {
-    return Math.max(0, Math.ceil(row.normalStock - (Number(row.warehouseKg) || 0) - row.inTransitKg))
-  }
-  const incoming = Number(row.ordered) > 0 ? Number(row.ordered) : 0
-  return Math.max(0, Math.ceil(row.normalStock - row.theoreticalStock - incoming))
+  return Math.max(0, Math.ceil(row.normalStock - (Number(row.theoreticalStock) || 0)))
 }
 
 // 表格展示口径：数量一律取整到整数（不出现小数），缺省与无穷大保留文字。

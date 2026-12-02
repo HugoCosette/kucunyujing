@@ -138,7 +138,7 @@ const displayFilters = computed(() =>
 const lowPlannedThreshold = computed(() => resolveLowPlannedThreshold(displayFilters.value))
 const inventoryItems = inventoryStore.inventoryItems
 const plannedUndoHistory = inventoryStore.plannedUndoHistory
-// 在途对账：每行的已安排 / 生产中 / 在途都从这里取，口径只在 store 里算一份。
+// 在途：每行的生产中 / 今日已下单 / 在途都从这里取，口径只在 store 里算一份。
 const inTransitOf = inventoryStore.inTransitOf
 // 采购下单模块：分订单以唯一标识为键；哪些 SKU 要下、下多少完全由「需安排」决定。
 const purchaseStore = usePurchaseStore()
@@ -151,6 +151,7 @@ const {
   selectedWarningTones,
   selectedModeLabels,
   selectedSpuGradeKeys,
+  onlyTodayOrdered,
   onlyOrdered,
   onlyOrdering,
   onlyArrived,
@@ -371,7 +372,7 @@ const sourceImport = useSourceImport({
   onApplied: handleSourcesImported,
 })
 
-// 导入分表：选 6 张分表（含回货明细）→ 清洗出总表 + 销售表 → 直接写入。
+// 导入分表：3 张必选（出入库明细 / 库存结存表 / 生产排期）；产品资料 / 出码率可走缓存，欠货可选（不导则全 0）。
 const {
   dialogVisible: splitImportDialogVisible,
   roles: splitImportRoles,
@@ -617,19 +618,18 @@ function buildRowWithPlanned(item, planned) {
   })
 }
 
-// —— 在途三列（已安排 / 生产中 / 在途）——
-// 都来自对账结果；没有基线（还没导入过）时退回导入值 / 旧口径，不让列变空。
+// —— 在途三列（生产中 / 今日已下单 / 在途）——
+// 都来自对账结果；没有对账值（还没导入过 / 演示种子）时退回导入的生产中。
 function producingText(row) {
-  return formatQuantity(Number.isFinite(row.producingKg) ? row.producingKg : row.inTransitStock)
+  return formatQuantity(Number.isFinite(row.producingKg) ? row.producingKg : row.producing)
 }
 
-function arrangedText(row) {
-  return Number.isFinite(row.arrangedKg) ? formatQuantity(row.arrangedKg) : '—'
+function pendingOrderText(row) {
+  return Number.isFinite(row.pendingOrderKg) ? formatQuantity(row.pendingOrderKg) : '—'
 }
 
 function inTransitText(row) {
-  if (Number.isFinite(row.inTransitKg)) return formatQuantity(row.inTransitKg)
-  return row.isProductGroup && !row.ordered ? '—' : formatQuantity(row.ordered)
+  return formatQuantity(row.inTransitKg)
 }
 
 function previewOfLeaf(row) {
@@ -766,24 +766,22 @@ function openOrderDialog(row) {
   orderDialogVisible.value = true
 }
 
-function orderCellTitle(row) {
-  if (!row || row.isProductGroup) return ''
-  const ordered = Number(row.ordered) || 0
-  if (ordered <= 0) return '还没有下过单'
-  const inTransit = Number.isFinite(row.inTransitKg) ? row.inTransitKg : null
-  // 在途归零 = 这批货已经进仓，行尾图标转灰：它是「下过单」的记录，不再是待收。
-  const state = inTransit === null ? '' : inTransit > 0 ? `在途 ${formatQuantity(inTransit)} 公斤` : '已全部到仓'
-  return `下过单${state ? `（${state}）` : ''}：累计下单 ${formatQuantity(ordered)} 公斤，点行尾图标看分订单`
+// 在途库存：导入的生产中 + 今日已下单，两块都是还没进仓的货。
+function inTransitCellTitle(row) {
+  if (!row || row.isProductGroup) return '该品名下各 SKU 的在途之和（生产中 + 今日已下单）'
+  const producing = Number(row.producingKg) || 0
+  const pending = Number(row.pendingOrderKg) || 0
+  const total = Number(row.inTransitKg) || 0
+  if (total <= 0) return '没有任何在途：排期快照里没有未回货的货，也没有今天确认的待排订单'
+  return `在途 ${formatQuantity(total)} 公斤 = 生产中 ${formatQuantity(producing)}（排期快照未回货）+ 今日已下单 ${formatQuantity(pending)}（还没进排期）`
 }
 
-// 累计回货：回货明细的入仓累计（到仓的唯一信号）。父行是子行求和。
-function arrivedCellTitle(row) {
-  if (!row || row.isProductGroup) return '该品名下各 SKU 的累计回货之和'
-  const arrived = Number(row.arrivedIn) || 0
-  if (arrived <= 0) return '回货明细里还没有这个 SKU 的入仓记录'
-  const inTransit = Number.isFinite(row.inTransitKg) ? row.inTransitKg : null
-  const state = inTransit === null ? '' : inTransit > 0 ? `还在途 ${formatQuantity(inTransit)} 公斤` : '在途已归零（这批单结束了）'
-  return `回货明细累计入仓 ${formatQuantity(arrived)} 公斤${state ? `，${state}` : ''}；在仓库存只看库存结存表`
+// 「今日已下单」：今天（自然日）确认、还没进排期快照的分订单。父行是子行求和。
+function pendingOrderCellTitle(row) {
+  if (!row || row.isProductGroup) return '该品名下各 SKU 的今日已下单之和'
+  const pending = Number(row.pendingOrderKg) || 0
+  if (pending <= 0) return '今天没有新的确认订单'
+  return `今天确认 ${formatQuantity(pending)} 公斤，还没进排期快照；明天导入时要么并入「生产中」，要么作废`
 }
 
 // 撤销订单后把公斤数退回需安排：落在未锁的草稿层（显示但不计入预计库存），
@@ -856,6 +854,7 @@ const hasActiveFilters = computed(
   () =>
     productFilter.value.trim() !== '' ||
     colorFilter.value.trim() !== '' ||
+    onlyTodayOrdered.value ||
     onlyOrdered.value ||
     onlyOrdering.value ||
     onlyArrived.value ||
@@ -875,21 +874,27 @@ const hasScopeFilters = computed(
 )
 const isAllFilterSelected = computed(
   () =>
+    !onlyTodayOrdered.value &&
     !onlyOrdered.value &&
     !onlyOrdering.value &&
     !onlyArrived.value &&
     selectedWarningTones.value.length === 0,
 )
 
-// 采购状态三态（互斥）：下单中（已采纳、等确认下单）→ 已下单（确认了、还没到仓）→ 已到仓（下过单、货已全部进仓）。
-// 判据都看在途（已安排 + 生产中），不看只增不减的「累积下单」：累积下单到仓后还是原值，
-// 拿它当「已下单」会让货已经进仓的 SKU 一直挂在「已下单」里，跟预警的时间轴对不上。
+// 采购状态四态（互斥）：下单中（已采纳、等确认下单）→ 今日已下单（确认了、还没进排期）
+// → 已下单（有在途、还没到仓）→ 已到仓（下过单、货已全部进仓）。
+// 「在途」= 生产中 + 今日已下单，判据都看它，不看只增不减的「累积下单」：
+// 累积下单到仓后还是原值，拿它当「已下单」会让货已经进仓的 SKU 一直挂着。
 function hasOrderInTransit(row) {
   return (row.inTransitKg ?? 0) > 0
 }
 
+function isTodayOrdered(row) {
+  return (row.pendingOrderKg ?? 0) > 0
+}
+
 // 已下单 = 我们下过单（有有效订单流水）且货还没到仓。只看到途不够：
-// 第一次导入时排单表里可能本来就有产量（提前备货 / 外面下的单），那批货不是「我们已下单」。
+// 排期快照里可能本来就有产量（提前备货 / 外面下的单），那批货不是「我们已下单」。
 function isOrderWaitingArrival(row) {
   return (row.ordered ?? 0) > 0 && hasOrderInTransit(row)
 }
@@ -899,7 +904,10 @@ function isOrderSettled(row) {
   return (row.ordered ?? 0) > 0 && !hasOrderInTransit(row)
 }
 
-// 三个 chip 分别计数，与预警组同口径（按资料类筛选后的范围算）。
+// 四个 chip 分别计数，与预警组同口径（按资料类筛选后的范围算）。
+const todayOrderedCount = computed(
+  () => scopedInventoryLeafRows.value.filter(isTodayOrdered).length,
+)
 const orderedCount = computed(
   () => scopedInventoryLeafRows.value.filter(isOrderWaitingArrival).length,
 )
@@ -909,10 +917,20 @@ const arrivedCount = computed(
   () => scopedInventoryLeafRows.value.filter(isOrderSettled).length,
 )
 
+function toggleTodayOrderedFilter() {
+  const isSelected = onlyTodayOrdered.value
+  selectedWarningTones.value = []
+  onlyTodayOrdered.value = !isSelected
+  onlyOrdered.value = false
+  onlyOrdering.value = false
+  onlyArrived.value = false
+}
+
 function toggleOrderFilter() {
   const isSelected = onlyOrdered.value
   selectedWarningTones.value = []
   onlyOrdered.value = !isSelected
+  onlyTodayOrdered.value = false
   onlyOrdering.value = false
   onlyArrived.value = false
 }
@@ -921,6 +939,7 @@ function toggleArrivedFilter() {
   const isSelected = onlyArrived.value
   selectedWarningTones.value = []
   onlyArrived.value = !isSelected
+  onlyTodayOrdered.value = false
   onlyOrdered.value = false
   onlyOrdering.value = false
 }
@@ -933,6 +952,7 @@ const orderingCount = computed(
 function toggleOrderingFilter() {
   const isSelected = onlyOrdering.value
   selectedWarningTones.value = []
+  onlyTodayOrdered.value = false
   onlyOrdered.value = false
   onlyArrived.value = false
   onlyOrdering.value = !isSelected
@@ -988,15 +1008,19 @@ const scopedInventoryLeafRows = computed(() => {
 
 const filteredInventoryLeafRows = computed(() => {
   const tones = selectedWarningTones.value
+  const todayOrderedOnly = onlyTodayOrdered.value
   const orderedOnly = onlyOrdered.value
   const orderingOnly = onlyOrdering.value
   const arrivedOnly = onlyArrived.value
   const scoped = scopedInventoryLeafRows.value
-  if (tones.length === 0 && !orderedOnly && !orderingOnly && !arrivedOnly) return scoped
+  if (tones.length === 0 && !todayOrderedOnly && !orderedOnly && !orderingOnly && !arrivedOnly) {
+    return scoped
+  }
   const toneSet = tones.length > 0 ? new Set(tones) : null
   return scoped.filter(
     (row) =>
       (!toneSet || (toneSet.has(dataTone(row)) && !isLowPlanned(row))) &&
+      (!todayOrderedOnly || isTodayOrdered(row)) &&
       (!orderedOnly || isOrderWaitingArrival(row)) &&
       (!orderingOnly || isPlannedLocked(row)) &&
       (!arrivedOnly || isOrderSettled(row)),
@@ -1016,6 +1040,7 @@ const inventoryRows = computed(() => {
 function resetFilters() {
   productFilter.value = ''
   colorFilter.value = ''
+  onlyTodayOrdered.value = false
   onlyOrdered.value = false
   onlyOrdering.value = false
   onlyArrived.value = false
@@ -1032,6 +1057,7 @@ function clearAllFilters() {
 
 function toggleWarningFilter(key) {
   if (key === 'all') {
+    onlyTodayOrdered.value = false
     onlyOrdered.value = false
     onlyOrdering.value = false
     onlyArrived.value = false
@@ -1039,6 +1065,7 @@ function toggleWarningFilter(key) {
     return
   }
 
+  onlyTodayOrdered.value = false
   onlyOrdered.value = false
   onlyOrdering.value = false
   onlyArrived.value = false
@@ -1123,17 +1150,12 @@ const TABLE_COLUMNS = [
   { key: 'color', label: '颜色', width: 132, group: '商品' },
   { key: 'urgency', label: '预警', width: 44, group: '商品' },
   { key: 'planned', label: '需安排', width: 142, group: '入口' },
-  // 已安排 = 下了单但还没上排单的部分；生产中 + 已安排 = 在途（见 src/purchase/inTransit.js）
-  { key: 'arranged', label: '已安排', width: 84, group: '入口' },
-  { key: 'inTransitStock', label: '生产中', width: 84, group: '入口' },
-  // 下过单 = 订单流水的累计下单（只增不减，留痕用）。到没到仓看在途库存列。
-  { key: 'ordered', label: '下过单', width: 84, group: '入口' },
-  // 累计回货 = 回货明细的入仓累计（到仓的唯一信号）；排单 500 / 已回 500 / 在途 0 一眼可见。
-  { key: 'arrivedIn', label: '累计回货', width: 88, group: '入口' },
-  { key: 'backorder', label: '欠货', width: 68, group: '出口' },
+  // 今日已下单 = 今天（自然日）确认、还没进排期快照的分订单；生产中 = 排期快照里未回货的重量。
+  // 在途 = 两者之和（见 src/purchase/inTransit.js）。
+  { key: 'pendingOrder', label: '今日已下单', width: 92, group: '入口' },
+  { key: 'producing', label: '生产中', width: 84, group: '入口' },
+  { key: 'backorder', label: '欠货', width: 74, group: '出口' },
   { key: 'weeklySales', label: '周销量', width: 76, group: '出口' },
-  { key: 'turnoverIn', label: '周转入', width: 74, group: '库存(公斤)' },
-  // 在途库存与「累积下单」同源（订单流水，不来自导入）：显示该 SKU 累计下单公斤。
   { key: 'inTransitOrdered', label: '在途库存', width: 84, group: '库存(公斤)' },
   { key: 'warehouseStock', label: '在仓库存', width: 84, group: '库存(公斤)' },
   { key: 'theoreticalStock', label: '理论库存', width: 84, group: '库存(公斤)' },
@@ -1280,6 +1302,7 @@ watch(
     selectedWarningTones,
     selectedModeLabels,
     selectedSpuGradeKeys,
+    onlyTodayOrdered,
     onlyOrdered,
     onlyOrdering,
     onlyArrived,
@@ -1516,7 +1539,7 @@ function getPlannedPlaceholderTitle(row) {
   if (suggestion > 0) {
     return `建议填写 ${formatQuantity(suggestion)}，采纳后预计库存达到正常库存（绿色带中位）；要去拆单时点顶部「采购下单」，下单页会再按缸规则建议整缸数量`
   }
-  return `预计库存（已含累计下单 ${formatQuantity(row.ordered)} 公斤）不低于正常库存下限，无需再补；要加量可直接填写`
+  return '预计库存（已含在途与需安排）不低于正常库存下限，无需再补；要加量可直接填写'
 }
 
 function updatePlannedDraft(id, value) {
@@ -1957,6 +1980,9 @@ async function handleSourcesImported(summary, diff) {
       `销售表 ${merge.matched} 个SKU${skippedRows > 0 ? `，跳过 ${skippedRows} 行` : ''}`,
     )
   }
+  if (diff?.dataDate) {
+    messages.unshift(`数据截至 ${diff.dataDate} · 业务日 ${diff.businessDate}`)
+  }
   showImportToast(`成功导入：${messages.join('；')}`)
 
   // 导入完直接把「这次变了什么」摆出来：主面板是全量数据，不看这份看不出变化。
@@ -1998,7 +2024,7 @@ async function handleSourcesImported(summary, diff) {
         <ElButton
           class="import-split-button"
           size="small"
-          title="选择 6 张分表（含回货明细），先清洗出总表与销售表再导入"
+          title="选择分表（出入库明细 / 库存结存表 / 生产排期，产品资料与出码率可走缓存；欠货可选，不导则全 0），先清洗出总表与销售表再导入"
           @click="triggerSplitImport"
         >
           导入分表
@@ -2009,7 +2035,7 @@ async function handleSourcesImported(summary, diff) {
           :disabled="importDiffs.length === 0"
           :title="
             importDiffs.length === 0
-              ? '导入一次分表后，这里能看到每个 SKU 的库存 / 销量 / 排单 / 入库变化'
+              ? '导入一次分表后，这里能看到每个 SKU 的库存 / 销量 / 生产中 / 欠货变化'
               : `看最近一次导入的 SKU 数据变动（共保留 ${importDiffs.length} 份）`
           "
           @click="openImportDiffDialog"
@@ -2139,6 +2165,17 @@ async function handleSourcesImported(summary, diff) {
             >
               下单中
               <span class="warning-filter-count">{{ orderingCount }}</span>
+            </button>
+            <button
+              type="button"
+              class="warning-filter warning-filter--today"
+              :class="{ 'warning-filter--active': onlyTodayOrdered }"
+              :aria-pressed="onlyTodayOrdered"
+              :title="`只看今天已确认下单、还没进排期快照的 SKU（下次导入后自动并入生产中），当前筛选内共 ${todayOrderedCount} 个`"
+              @click="toggleTodayOrderedFilter"
+            >
+              今日已下单
+              <span class="warning-filter-count">{{ todayOrderedCount }}</span>
             </button>
             <button
               type="button"
@@ -2463,22 +2500,11 @@ async function handleSourcesImported(summary, diff) {
                   </ElButton>
                 </div>
               </div>
-              <div class="inventory-vtable__cell">
-                {{ arrangedText(row) }}
+              <div class="inventory-vtable__cell" :title="pendingOrderCellTitle(row)">
+                {{ pendingOrderText(row) }}
               </div>
               <div class="inventory-vtable__cell">
                 {{ producingText(row) }}
-              </div>
-              <div
-                class="inventory-vtable__cell inventory-vtable__cell--ordered"
-                :title="orderCellTitle(row)"
-              >
-                <span class="ordered-value">
-                  {{ row.isProductGroup && !row.ordered ? '—' : formatQuantity(row.ordered) }}
-                </span>
-              </div>
-              <div class="inventory-vtable__cell" :title="arrivedCellTitle(row)">
-                {{ row.isProductGroup && !row.arrivedIn ? '—' : formatQuantity(row.arrivedIn) }}
               </div>
               <div class="inventory-vtable__cell">
                 {{ formatQuantity(row.backorder) }}
@@ -2486,12 +2512,9 @@ async function handleSourcesImported(summary, diff) {
               <div class="inventory-vtable__cell">
                 {{ formatQuantity(row.weeklySales) }}
               </div>
-              <div class="inventory-vtable__cell">
-                {{ formatQuantity(row.turnoverIn) }}
-              </div>
               <div
                 class="inventory-vtable__cell inventory-vtable__cell--in-transit-ordered"
-                :title="orderCellTitle(row)"
+                :title="inTransitCellTitle(row)"
               >
                 <span class="in-transit-ordered-value">
                   {{ inTransitText(row) }}

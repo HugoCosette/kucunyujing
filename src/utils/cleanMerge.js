@@ -58,7 +58,8 @@ function feedCachedRows(rows, fields, handle) {
 
 /**
  * 执行一次分表清洗，返回总表与销售表（含表头的数据行）。
- * 产品资料 / 出码率不选文件时自动使用 tools/cleaning/cache/ 下的缓存。
+ * 产品资料 / 出码率不选文件时自动使用 tools/cleaning/cache/ 下的缓存；
+ * 欠货可选，不选文件时跳过该分表，总表「欠货」整列记 0。
  * @param {object} options
  * @param {Record<string, File|Blob>} options.files 按数据源 label 传入的分表文件
  * @param {(progress: {percent: number, sourceId: string, sourcePercent: number, message: string}) => void} [options.onProgress]
@@ -82,6 +83,11 @@ export async function cleanSplitTables({ files, onProgress } = {}) {
             : null
       if (cachedRows?.length) {
         feedCachedRows(cachedRows, fields, handle)
+        onProgressOfSource?.(1)
+        return
+      }
+      // 欠货可选：没有文件、也没有缓存时直接跳过，总表按列顺序填 0。
+      if (source.optional && source.role === 'join') {
         onProgressOfSource?.(1)
         return
       }

@@ -26,8 +26,8 @@ import { runCleaning } from './engine.mjs'
 import { createEvaluator, evaluateItem } from '../../src/stocking/engine.js'
 import { createDefaultConfig } from '../../src/stocking/defaults.js'
 import { calculateInventoryRow, getSuggestedPlanned } from '../../src/utils/inventory.js'
-import { buildInTransitIndex, createInTransitBaseline } from '../../src/purchase/inTransit.js'
-import { buildOrderIndex, orderedTotalsOf } from '../../src/purchase/resolve.js'
+import { buildInTransitIndex } from '../../src/purchase/inTransit.js'
+import { buildOrderIndex, pendingOrderTotalsOf } from '../../src/purchase/resolve.js'
 
 const HERE = fileURLToPath(new URL('.', import.meta.url))
 const DATA_DIR = join(HERE, 'data')
@@ -92,19 +92,16 @@ const OUTPUT_NAME = {
   出入库明细: '出入库明细（销售+加工）.xlsx',
   库存结存表: '库存结存表.xlsx',
   欠货: '欠货订单导出.xlsx',
-  生产排单: 'productionScheduling.xlsx',
-  回货明细: '回货明细.xlsx',
+  生产排单: '生产排期.xlsx',
 }
 
-// 回货表口径与真实导出一致：品名 + 颜色 + 回货日期 + 入仓重量（缸号 / 批次用于回溯）
-const RETURNS_HEADER = ['品名', '颜色', '回货日期', '入仓重量', '缸号', '胚布进仓批次']
-
-/** 表头是不是回货明细（同名 productionScheduling 靠表头区分） */
-function isReturnsFile(filePath) {
+/** 表头是不是生产排期快照（同名 productionScheduling 靠表头区分：快照有「进仓重量」或「状态」） */
+function isScheduleFile(filePath) {
   const book = XLSX.readFile(filePath, { sheetRows: 1 })
   const sheet = book.Sheets[book.SheetNames[0]]
   const grid = XLSX.utils.sheet_to_json(sheet, { header: 1, raw: true, defval: '', sheetRows: 1 })
-  return (grid[0] ?? []).some((cell) => String(cell ?? '').trim() === '回货日期')
+  const header = (grid[0] ?? []).map((cell) => String(cell ?? '').trim())
+  return header.includes('进仓重量') || header.includes('状态')
 }
 
 function resolveDataFiles() {
@@ -115,8 +112,8 @@ function resolveDataFiles() {
       .filter((name) => match.test(name))
       .sort((a, b) => b.length - a.length)
       .map((name) => join(DATA_DIR, name))
-    // 生产排单与回货明细同名：回货表没有「进仓重量」，按表头排掉
-    const hit = candidates.find((filePath) => candidates.length === 1 || !isReturnsFile(filePath))
+    // 生产排期与历史回货流水同名：只认带「进仓重量 / 状态」的快照
+    const hit = candidates.find(isScheduleFile)
     if (!hit) throw new Error(`data 目录里找不到「${role}」分表`)
     found.set(role, hit)
   }
@@ -244,16 +241,6 @@ function buildEvents() {
 /* ---------------------------------------------------------------- */
 /* 三、主流程                                                        */
 /* ---------------------------------------------------------------- */
-
-/** 到仓累计（公斤）：把 ≤ day 的生产到仓事件按 SKU 累加，口径与入仓台账一致 */
-function buildArrivalTotals(events, day) {
-  const totals = new Map()
-  for (const event of events) {
-    if (event.type !== 'inbound' || event.doc !== '生产入库' || event.day > day) continue
-    totals.set(event.skuId, (totals.get(event.skuId) ?? 0) + event.kg)
-  }
-  return totals
-}
 
 async function main() {
   const options = parseArgs(process.argv.slice(2))
@@ -460,11 +447,11 @@ async function main() {
   const events = buildEvents().filter((event) => event.day <= options.days)
   const scenarioHistory = new Map() // day 0 = 窗口前
   const scenarioInbound = new Map()
-  const returnRows = new Map() // day → 回货明细行（只放生产到仓）
+  const arrivedRows = new Map() // day → 生产到仓（只用来抬高在仓，排期快照里同时移除对应行）
   for (let day = 0; day <= options.days; day += 1) {
     scenarioHistory.set(day, [])
     scenarioInbound.set(day, [])
-    returnRows.set(day, [])
+    arrivedRows.set(day, [])
   }
   {
     // 8/1 … 10/21：正好横跨 3 个自然月（动销月份 = 3），countPerMonth 才是真正的月均条数。
@@ -500,19 +487,10 @@ async function main() {
   }
   for (const event of events) {
     if (event.type !== 'inbound') continue
-    // 生产到仓只写回货明细：真实出入库明细里没有生产/加工入库单据；
-    // 销售退货入库留在出入库明细（只进「退货入库」列，不冲抵在途）。
+    // 生产到仓 = 从排期快照里消失、在仓库存上涨；销售退货入库留在出入库明细。
     if (event.doc === '生产入库') {
-      const seq = returnRows.get(event.day).length + 1
       const [product, color] = event.skuId.split('|')
-      returnRows.get(event.day).push([
-        product,
-        color,
-        windowStart + event.day - 1,
-        event.kg,
-        `GH-R-${String(event.day).padStart(2, '0')}-${String(seq).padStart(3, '0')}`,
-        `B-${String(event.day).padStart(2, '0')}-${String(seq).padStart(3, '0')}`,
-      ])
+      arrivedRows.get(event.day).push([product, color, event.kg])
       continue
     }
     scenarioInbound.get(event.day).push(
@@ -612,16 +590,30 @@ async function main() {
 
   const cumOut = []
   const cumIn = []
-  const cumSchedule = []
-  const cumReturns = []
+  // 排期是快照：只在当日列表里增删，不累计
+  const activeSchedule = []
   const stockNow = new Map(stockOf)
   let totalBytes = 0
 
   for (let day = 1; day <= options.days; day += 1) {
     cumOut.push(...windowOut.get(day))
     cumIn.push(...scenarioInbound.get(day))
-    cumSchedule.push(...scheduleByDay.get(day))
-    cumReturns.push(...returnRows.get(day))
+    activeSchedule.push(...scheduleByDay.get(day))
+    for (const [product, color, kg] of arrivedRows.get(day)) {
+      const index = activeSchedule.findIndex(
+        (row) =>
+          keyOf(row[scheduleKey.p], row[scheduleKey.c]) === keyOf(product, color),
+      )
+      if (index >= 0) {
+        const rest = (Number(activeSchedule[index][indexOf(schedule.header, '进仓重量')]) || 0) - kg
+        if (rest > 0.01) {
+          activeSchedule[index] = activeSchedule[index].slice()
+          activeSchedule[index][indexOf(schedule.header, '进仓重量')] = Math.round(rest * 100) / 100
+        } else {
+          activeSchedule.splice(index, 1)
+        }
+      }
+    }
     for (const row of windowOut.get(day)) {
       const key = keyOf(row[detailKey.p], row[detailKey.c])
       const unit = String(row[indexOf(detail.header, '单位')] ?? '').trim()
@@ -634,11 +626,11 @@ async function main() {
       const units = Number(row[indexOf(detail.header, '入库数量')]) || 0
       stockNow.set(key, (stockNow.get(key) ?? 0) + units)
     }
-    // 生产到仓只写回货明细（不进出入库明细），所以结存表要单独按回货行加回来 ——
-    // 否则「回货 500、在仓不动」，在途归零后预警会掉回补货状态。
-    for (const row of returnRows.get(day)) {
-      const key = keyOf(row[0], row[1])
-      stockNow.set(key, (stockNow.get(key) ?? 0) + (Number(row[3]) || 0))
+    // 生产到仓不进出入库明细，结存表要单独加回来 —— 否则「回货 500、在仓不动」，
+    // 在途归零后预警会掉回补货状态。
+    for (const [product, color, kg] of arrivedRows.get(day)) {
+      const key = keyOf(product, color)
+      stockNow.set(key, (stockNow.get(key) ?? 0) + (Number(kg) || 0))
     }
 
     const dir = join(outDir, `day-${String(day).padStart(2, '0')}`)
@@ -662,8 +654,7 @@ async function main() {
       }),
     )
     writeSheet(dir, OUTPUT_NAME['欠货'], backorder.header, backorderRows)
-    writeSheet(dir, OUTPUT_NAME['生产排单'], schedule.header, [...scheduleRows, ...cumSchedule])
-    writeSheet(dir, OUTPUT_NAME['回货明细'], RETURNS_HEADER, cumReturns)
+    writeSheet(dir, OUTPUT_NAME['生产排单'], schedule.header, [...scheduleRows, ...activeSchedule])
 
     const dayBytes = readdirSync(dir).reduce((sum, name) => sum + statSync(join(dir, name)).size, 0)
     totalBytes += dayBytes
@@ -675,13 +666,11 @@ async function main() {
   if (options.check) {
     console.log('\n自检：拿 day-01 与最后一天跑一遍真实清洗 + 对账…')
     const evaluator = createEvaluator(createDefaultConfig(), { baselineMonth: null })
-    const snapshots = []
     for (const day of [1, options.days]) {
       const dir = join(outDir, `day-${String(day).padStart(2, '0')}`)
       const cleaned = await runCleaningSource(dir)
       const items = itemsFromTotalTable(cleaned.total)
       const salesIndex = buildSalesIndex(cleaned.sales)
-      if (!snapshots.length) snapshots.push({ baseline: createInTransitBaseline(items) })
       const orders = buildOrderIndex(
         events.filter((event) => event.type === 'order' && event.day <= day)
           .map((event, index) => ({
@@ -690,13 +679,14 @@ async function main() {
             quantity: event.kg,
             receivedQty: 0,
             status: 'active',
+            submittedAt: new Date(Date.UTC(2026, 7, 1) + (event.day - 1) * 86400000).toISOString(),
           })),
       )
+      // 导入时刻 = 当天零点；只有当天确认的订单才算「今日已下单」
+      const importAt = new Date(Date.UTC(2026, 7, 1) + (day - 1) * 86400000).toISOString()
       const inTransit = buildInTransitIndex({
         items,
-        orderedTotals: orderedTotalsOf(orders),
-        arrivalTotals: buildArrivalTotals(events, day),
-        baseline: snapshots[0].baseline,
+        pendingOrderTotals: pendingOrderTotalsOf(orders, { from: importAt }),
       })
       const rows = items.map((item) => {
         const sales = salesIndex.get(item.skuId) ?? null
@@ -778,7 +768,6 @@ function itemsFromTotalTable(table) {
     treeCategory: at('树形分类'),
     kgFactor: at('公斤系数'),
     producing: at('生产中'),
-    arrivedIn: at('累计回货'),
     warehouseStock: at('在仓库存'),
     backorder: at('欠货'),
     weeklySales: at('周销量'),
@@ -798,7 +787,6 @@ function itemsFromTotalTable(table) {
       treeCategory: String(cells[col.treeCategory] ?? '').trim(),
       kgFactor: Number.isFinite(kgFactor) && kgFactor > 0 ? kgFactor : null,
       producing: number('producing'),
-      arrivedIn: number('arrivedIn'),
       warehouseStock: number('warehouseStock'),
       backorder: number('backorder'),
       weeklySales: number('weeklySales'),

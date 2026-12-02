@@ -1,4 +1,5 @@
 import {
+  DOC_KEY_IMPORT_STATE,
   DOC_KEY_ORDERS,
   clearAll,
   isIndexedDbAvailable,
@@ -71,6 +72,7 @@ export async function exportAllData() {
     workspace,
     snapshot: snapshot ? { ...snapshot, bytes: toBase64(snapshot.bytes ?? new Uint8Array()) } : null,
     orders: await readDocument(DOC_KEY_ORDERS),
+    importState: await readDocument(DOC_KEY_IMPORT_STATE),
     purchaseSettings: getSettings(),
     stockingProfiles: getProfiles(),
     manualSkus: loadManualSkus(getConfig()),
@@ -90,6 +92,7 @@ export async function importAllData(text) {
   if (payload.manualSkus) await saveManualSkus(payload.manualSkus, getConfig())
   if (payload.hiddenSkus) await saveHiddenSkus(payload.hiddenSkus)
   if (payload.orders) await writeDocument(DOC_KEY_ORDERS, payload.orders)
+  if (payload.importState) await writeDocument(DOC_KEY_IMPORT_STATE, payload.importState)
   if (payload.snapshot?.id) {
     await writeSnapshot({ ...payload.snapshot, bytes: fromBase64(payload.snapshot.bytes) })
   }

@@ -5,8 +5,9 @@ import { parseInventorySheet } from './inventoryImport'
 import { attachSalesToInventory, parseSalesSheet } from './salesImport'
 
 // 需要用户提供的分表：产品资料（基准表）与出码率可由 tools/cleaning/cache/ 缓存兜底，
-// 其余 5 张（出入库明细 / 库存结存表 / 欠货 / 生产排单 / 回货明细）每次必选。
-// 回货明细与生产排单同名，按表头「回货日期」认领；它是唯一的到仓信号（出入库明细没有生产入库单据）。
+// 欠货可选（不导入则总表整列记 0）；其余 3 张（出入库明细 / 库存结存表 / 生产排期快照）每次必选。
+// 生产排期是「当前还没回货」的快照：回货当批当天就会从表里消失、出现在库存结存表里，
+// 所以不再需要导入回货流水。
 export const SPLIT_TABLE_ROLES = getSplitSourceRoles().map((role) => ({
   ...role,
   cached: CLEANING_CACHE_ROLE_IDS.includes(role.id),
@@ -17,33 +18,39 @@ export const SPLIT_CLEANED_FILES = {
   sales: '销售表.xlsx',
 }
 
-// 回货明细与生产排单同名（productionScheduling），只能用表头区分
-const RETURNS_ROLE_ID = 'returns'
-const RETURNS_HEADER_KEYWORD = '回货日期'
+// 已下线的分表：老测试数据里还带着它们，选中时提示一下即可，不当作无法识别。
+// 「回货明细」随着排期改成当日快照而下线 —— 货回仓当天就从快照消失，不需要流水相消。
+const RETIRED_FILE_KEYWORDS = ['回货明细']
 
-// 按文件名关键字（产品资料 / 出入库明细 / 库存结存表 / 欠货 / 回货 / Scheduling）自动认领文件；
-// 回货明细与生产排单同名，用表头「回货日期」区分，headers 由选择文件时预读。
+// 按文件名关键字（产品资料 / 出入库明细 / 库存结存表 / 欠货 / 排期）自动认领文件；
+// 排期表与历史上的回货流水同名（productionScheduling），所以要预读表头：
+// 只有表头带「状态」或「进仓重量」的才是排期快照。
 export function matchSplitTableFiles(fileList, headers = null) {
   const files = Array.from(fileList ?? [])
   const assigned = {}
   const unmatched = []
+  const retired = []
 
   const headerOf = (file) => (headers instanceof Map ? headers.get(file) ?? null : null)
 
   for (const file of files) {
-    const header = headerOf(file)
-    if (Array.isArray(header) && header.includes(RETURNS_HEADER_KEYWORD) && !assigned[RETURNS_ROLE_ID]) {
-      assigned[RETURNS_ROLE_ID] = file
+    const name = String(file.name ?? '').toLowerCase()
+    if (RETIRED_FILE_KEYWORDS.some((keyword) => name.includes(keyword))) {
+      retired.push(file)
       continue
     }
-
-    const name = String(file.name ?? '').toLowerCase()
-    const role = SPLIT_TABLE_ROLES.find(
-      (entry) =>
-        !assigned[entry.id] &&
-        entry.keywords.length > 0 &&
-        entry.keywords.every((keyword) => name.includes(keyword.toLowerCase())),
-    )
+    const role = SPLIT_TABLE_ROLES.find((entry) => {
+      if (assigned[entry.id]) return false
+      if (entry.headers?.length) {
+        // 表头读到了才按列判断；读不到（比如加密 / 异常文件）就退回按文件名认领，
+        // 让真正缺列的错误在清洗阶段报出来，而不是在这里卡成「无法识别」。
+        const header = headerOf(file)
+        if (Array.isArray(header) && !entry.headers.some((label) => header.includes(label))) {
+          return false
+        }
+      }
+      return entry.keywords.some((keyword) => name.includes(keyword.toLowerCase()))
+    })
     if (!role) {
       unmatched.push(file)
       continue
@@ -54,6 +61,7 @@ export function matchSplitTableFiles(fileList, headers = null) {
   return {
     assigned,
     unmatched,
+    retired,
     missing: SPLIT_TABLE_ROLES.filter(
       (role) => !role.cached && !role.optional && !assigned[role.id],
     ),
@@ -132,7 +140,7 @@ async function persistCleaningCacheDev(files, tables) {
  * @param {{onProgress?: (progress: {percent: number, message: string}) => void}} [options]
  */
 export async function runSplitTableImport(files, { onProgress } = {}) {
-  const { tables } = await cleanSplitTables({ files, onProgress })
+  const { tables, dataDate } = await cleanSplitTables({ files, onProgress })
   await persistCleaningCacheDev(files, tables)
 
   const totalRows = toSheetRows(tables.总表.columns, tables.总表.rows)
@@ -163,6 +171,7 @@ export async function runSplitTableImport(files, { onProgress } = {}) {
   return {
     inventory,
     sales,
+    dataDate: dataDate ?? '',
     problems: [],
     // 标记来源，确认弹窗据此提示“由分表清洗得到”
     cleaned: true,

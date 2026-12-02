@@ -86,12 +86,12 @@ function listExcelFiles(dir) {
 
 /**
  * 文件名是否属于该数据源：`keywords`（展示用、更贴近人的叫法）优先，再试 `match`
- * （同名表专用，如回货明细与生产排单都叫 productionScheduling）。
+ * （同名表专用，如生产排期与历史回货流水都叫 productionScheduling）。命中任意一个关键字即可。
  */
 function matchesSourceName(source, name) {
   const lower = name.toLowerCase();
   const groups = source.keywords?.length ? [source.keywords, source.match] : [source.match];
-  return groups.some((group) => group.every((keyword) => lower.includes(keyword.toLowerCase())));
+  return groups.some((group) => group.some((keyword) => lower.includes(keyword.toLowerCase())));
 }
 
 /**
@@ -245,7 +245,11 @@ function createRecordReader(entries, engine) {
 
   return async function readRecords(source, fields, handle) {
     const entry = entryById.get(source.id);
-    if (!entry) throw new Error(`[${source.label}] 未定位到文件`);
+    if (!entry) {
+      // 欠货可选：没有定位到文件时跳过，总表「欠货」整列由引擎按列顺序填 0。
+      if (source.optional && source.role === "join") return;
+      throw new Error(`[${source.label}] 未定位到文件`);
+    }
     if (entry.cacheFile) {
       const rows = JSON.parse(fs.readFileSync(entry.cacheFile, "utf8"));
       let valid = 0;

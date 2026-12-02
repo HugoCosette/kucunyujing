@@ -5,11 +5,13 @@ import { applyPlanLayer } from '@/data/serialize'
 import { HEAT_FACTOR_FIELDS } from '@/data/quantityFields'
 import { findBaselineMonth } from '@/stocking'
 import { composeProductColorSkuId } from '@/utils/inventory'
-import { buildInTransitIndex, createInTransitBaseline } from '@/purchase/inTransit'
-import { orderedTotalsOf, receivedTotalsOf } from '@/purchase/resolve'
+import { businessDate, setBusinessDate } from '@/utils/businessClock'
+import { dayRangeOf, localDateKey } from '@/utils/dayRange'
+import { buildInTransitIndex } from '@/purchase/inTransit'
+import { pendingOrderTotalsOf } from '@/purchase/resolve'
 import { usePurchaseStore } from './purchase'
 
-// 演示数据只有基础数量列（周销量与库存 / 欠货 / 周转入）：唯一标识、动销指标、累积条数 /
+// 演示数据只有基础数量列（周销量与库存 / 欠货 / 生产中）：唯一标识、动销指标、累积条数 /
 // 累积销量、客户CR5率、树形分类、1-12 月条数与销量都按周销量折算一组稳定数值，
 // 让模式判定、评分、销售表与 SKU 弹窗在未导入 Excel 时也能像导入数据一样使用；导入后一律以 Excel 为准。
 // 演示数据按「公斤」计量（公斤系数 = 1），销量与条数同值，且只落在最近 N 个动销月份。
@@ -219,6 +221,10 @@ function createInventoryState() {
   // 事实层还是演示种子（还没导入过总表）：导入报表据此把第一次导入记成「建立基线」，
   // 而不是把整表铺成「新增」。
   const factIsDemo = ref(!primedItems)
+  // 数据日 / 已结算数据日（YYYY-MM-DD）：由导入的数据决定，同一天重复导入不重复结算。
+  const dataDate = shallowRef(primed?.importState?.dataDate ?? '')
+  const settledDataDate = shallowRef(primed?.importState?.settledDataDate ?? '')
+  setBusinessDate(primed?.importState?.businessDate ?? '')
   const plannedUndoHistory = ref(plan.plannedUndoHistory)
   // 事实层版本号：整表替换后行数可能不变（每天导入同样的 SKU），
   // 视图靠它判断「数据集换了」而不是只比较长度。
@@ -234,34 +240,28 @@ function createInventoryState() {
     primed?.salesSheet ?? (primedItems ? null : createDemoSalesSheet(baseItems)),
   )
 
-  // 在途对账：基线记录「从哪天的排单 / 回货开始算增量」，跨快照保留；
-  // 全表的在途拆分每次渲染现算（口径只有 src/purchase/inTransit.js 一份）。
-  const inTransitBaseline = shallowRef(primed?.inTransitBaseline ?? null)
-  const inTransitIndex = computed(() =>
-    buildInTransitIndex({
+  // 在途 = 生产中（排期快照）+ 今日已下单（当前业务日确认的分订单）。
+  // 口径只有 src/purchase/inTransit.js 一份；「今天」按导入数据的业务日算，不看系统时间。
+  const inTransitIndex = computed(() => {
+    const orders = usePurchaseStore().orderIndex
+    return buildInTransitIndex({
       items: inventoryItems.value,
-      orderedTotals: orderedTotalsOf(usePurchaseStore().orderIndex),
-      receivedTotals: receivedTotalsOf(usePurchaseStore().orderIndex),
-      baseline: inTransitBaseline.value,
-    }),
-  )
-
-  function setInTransitBaseline(baseline) {
-    inTransitBaseline.value = baseline ?? null
-  }
-
-  // 第一次导入时建基线：之后的导入只算增量，历史产量（实测 21.7 万公斤）不会被算进在途。
-  // 返回 created 让调用方决定是否落盘，store 本身不做 I/O。
-  function ensureInTransitBaseline(items = inventoryItems.value) {
-    if (inTransitBaseline.value) return { baseline: inTransitBaseline.value, created: false }
-    const baseline = createInTransitBaseline(items)
-    inTransitBaseline.value = baseline
-    return { baseline, created: true }
-  }
+      pendingOrderTotals: pendingOrderTotalsOf(
+        orders,
+        dayRangeOf(businessDate.value || localDateKey()),
+      ),
+    })
+  })
 
   function inTransitOf(skuId) {
     const key = String(skuId ?? '').trim()
     return key ? inTransitIndex.value.get(key) ?? null : null
+  }
+
+  function setImportState(state) {
+    dataDate.value = String(state?.dataDate ?? '')
+    settledDataDate.value = String(state?.settledDataDate ?? '')
+    setBusinessDate(state?.businessDate ?? '')
   }
 
   // 模式与系数在视图计算时按当前配置现算，store 只保存导入的原始数据。
@@ -272,11 +272,11 @@ function createInventoryState() {
     salesSheet,
     factRevision,
     bumpFactRevision,
-    inTransitBaseline,
+    dataDate,
+    settledDataDate,
+    setImportState,
     inTransitIndex,
     inTransitOf,
-    setInTransitBaseline,
-    ensureInTransitBaseline,
   }
 }
 

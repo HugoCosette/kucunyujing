@@ -16,6 +16,8 @@ import {
 } from '../src/stocking/engine.js'
 import { getActiveProfile, normalizeProfileFile, validateConfig } from '../src/stocking/validate.js'
 import { calculateInventoryRow, getSuggestedPlanned } from '../src/utils/inventory.js'
+import { reconcileSku } from '../src/purchase/inTransit.js'
+import { buildOrderIndex, pendingOrderTotalsOf } from '../src/purchase/resolve.js'
 
 const CONFIG_PATH = fileURLToPath(new URL('../src/stocking/config.json', import.meta.url))
 
@@ -345,6 +347,51 @@ console.log('\n手动策略')
   same('订单货 · 行为', evaluated.manualBehavior, 'order')
   same('订单货 · 预警灯', row.urgencyTone, 'unavailable')
   same('订单货 · 建议需安排', getSuggestedPlanned(row), 0)
+}
+
+// —— 在途：生产中（排期快照）+ 今日已下单（导入后确认的订单）——
+// 两块都是「还没进仓的货」，不相减：排期表是当日快照，回仓的行当天就消失。
+console.log('\n在途口径')
+{
+  const empty = reconcileSku({})
+  same('空输入 · 在途', empty.inTransitKg, 0)
+
+  const snapshot = reconcileSku({ producingKg: 1200 })
+  same('只有排期快照 · 在途', snapshot.inTransitKg, 1200)
+  same('只有排期快照 · 生产中', snapshot.producingKg, 1200)
+
+  const today = reconcileSku({ producingKg: 1200, pendingOrderKg: 800 })
+  same('快照 + 今日已下单 · 在途', today.inTransitKg, 2000)
+  same('快照 + 今日已下单 · 今日已下单', today.pendingOrderKg, 800)
+
+  const negative = reconcileSku({ producingKg: -50, pendingOrderKg: Number.NaN })
+  same('负数与 NaN 按 0', negative.inTransitKg, 0)
+
+  // 今日已下单只认「导入之后确认」的订单：导入前确认的已经在快照里，不能再算一遍
+  const orderIndex = buildOrderIndex([
+    { skuId: 'sku-a', quantity: 500, receivedQty: 0, status: 'active', submittedAt: '2026-11-01T09:00:00.000Z' },
+    { skuId: 'sku-a', quantity: 300, receivedQty: 100, status: 'active', submittedAt: '2026-11-02T09:00:00.000Z' },
+    { skuId: 'sku-b', quantity: 400, receivedQty: 0, status: 'cancelled', submittedAt: '2026-11-02T09:00:00.000Z' },
+  ])
+  const pending = pendingOrderTotalsOf(orderIndex, { from: '2026-11-02T00:00:00.000Z' })
+  same('今日已下单 · 只算导入之后确认的单', pending.get('sku-a'), 200)
+  same('今日已下单 · 作废单不算', pending.get('sku-b') ?? 0, 0)
+  const allPending = pendingOrderTotalsOf(orderIndex, {})
+  same('没有导入标记时 · 全部未到货都算', allPending.get('sku-a'), 700)
+}
+
+// —— 欠货：只展示，不参与理论 / 预计 / 建议需安排 ——
+console.log('\n欠货（只展示）')
+{
+  const base = makeSku({ skuId: 'owe', monthlyAvg: 15, monthlyKg: 15, stock: 5 })
+  const without = calculateInventoryRow(evaluateItem({ ...base }, evaluator))
+  const withBackorder = { ...base, backorder: 20 }
+  const row = calculateInventoryRow(evaluateItem(withBackorder, evaluator))
+  same('欠货原值展示', row.backorder, 20)
+  near('欠货不影响理论库存', row.theoreticalStock, without.theoreticalStock)
+  near('欠货不影响预计库存', row.projectedStock, without.projectedStock)
+  same('欠货不影响建议需安排', getSuggestedPlanned(row), getSuggestedPlanned(without))
+  record(row.availableStock === undefined, '行数据不再包含 availableStock')
 }
 
 // —— 汇总 ——

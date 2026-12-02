@@ -1,6 +1,7 @@
 import { computed, shallowRef } from 'vue'
 import { defineStore } from 'pinia'
 import { ElMessage } from 'element-plus'
+import { businessMonthKey, businessNowIso } from '@/utils/businessClock'
 import {
   buildOrderIndex,
   loadOrders,
@@ -15,7 +16,7 @@ import {
 const ORDER_STATUS = { ACTIVE: 'active', CANCELLED: 'cancelled' }
 
 function nowIso() {
-  return new Date().toISOString()
+  return businessNowIso()
 }
 
 function snapshotOf(order) {
@@ -164,7 +165,7 @@ export const usePurchaseStore = defineStore('purchase', () => {
           status: ORDER_STATUS.ACTIVE,
           submittedAt: at,
           updatedAt: at,
-          month: at.slice(0, 7),
+          month: businessMonthKey(),
           receivedQty: 0,
           receipts: [],
           revisions: [],
@@ -182,18 +183,30 @@ export const usePurchaseStore = defineStore('purchase', () => {
     return { batchId, at, items: created, skipped }
   }
 
-  // 撤销整张分订单：保留流水（status=cancelled），返回被撤公斤数，调用处据此回补需安排。
-  function cancelOrder(orderId) {
+  // 批量撤销：保留流水（status=cancelled），一次提交；导入后自动作废也复用这里。
+  function cancelOrders(orderIds) {
+    const ids = new Set(
+      (orderIds ?? []).map((id) => String(id ?? '').trim()).filter(Boolean),
+    )
+    if (!ids.size) return []
+
     const at = nowIso()
-    let cancelled = null
+    const cancelled = []
     const nextOrders = orders.value.orders.map((order) => {
-      if (order.id !== orderId || order.status !== ORDER_STATUS.ACTIVE) return order
-      cancelled = order
+      if (!ids.has(String(order.id ?? '')) || order.status !== ORDER_STATUS.ACTIVE) return order
+      cancelled.push(order)
       return { ...order, status: ORDER_STATUS.CANCELLED, cancelledAt: at, updatedAt: at }
     })
-    if (!cancelled) return null
+    if (!cancelled.length) return []
     commitOrders({ ...orders.value, orders: nextOrders })
-    return { order: cancelled, quantity: cancelled.quantity }
+    return cancelled
+  }
+
+  // 撤销整张分订单：保留流水（status=cancelled），返回被撤公斤数，调用处据此回补需安排。
+  function cancelOrder(orderId) {
+    const cancelled = cancelOrders([orderId])
+    if (!cancelled.length) return null
+    return { order: cancelled[0], quantity: cancelled[0].quantity }
   }
 
   // 下单历史的物理删除：整张订单连同 receipts / revisions 一起移除。
@@ -364,6 +377,7 @@ export const usePurchaseStore = defineStore('purchase', () => {
     clearOrderEntries,
     submitOrders,
     cancelOrder,
+    cancelOrders,
     removeOrder,
     removeBatchOrders,
     receiveOrder,
