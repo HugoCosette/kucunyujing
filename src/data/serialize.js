@@ -57,6 +57,10 @@ export function buildSnapshotText(store, meta = {}) {
       salesFileName: meta.salesFileName ?? '',
     },
     items: store.inventoryItems.map(plainItem),
+    // 生产排期明细：保留上一份快照的批次行，导入后按行比对「新进入 / 停留 / 退出」。
+    productionRows: Array.isArray(store.productionRows)
+      ? store.productionRows.map((row) => ({ ...row }))
+      : [],
     sales: serializeSalesSheet(store.salesSheet),
   }
   return JSON.stringify(payload)
@@ -66,6 +70,7 @@ export function parseSnapshotText(text) {
   const payload = JSON.parse(text)
   return {
     items: Array.isArray(payload.items) ? payload.items : [],
+    productionRows: Array.isArray(payload.productionRows) ? payload.productionRows : [],
     salesSheet: reviveSalesSheet(payload.sales),
     meta: payload.meta ?? {},
   }

@@ -239,6 +239,8 @@ function createInventoryState() {
   const salesSheet = shallowRef(
     primed?.salesSheet ?? (primedItems ? null : createDemoSalesSheet(baseItems)),
   )
+  // 生产排期明细：上一份快照的批次行，导入时与今天按行比对；随事实快照一起落盘 / 回滚。
+  const productionRows = shallowRef(primed?.productionRows ?? [])
 
   // 在途 = 生产中（排期快照）+ 今日已下单（当前业务日确认的分订单）。
   // 口径只有 src/purchase/inTransit.js 一份；「今天」按导入数据的业务日算，不看系统时间。
@@ -270,6 +272,7 @@ function createInventoryState() {
     factIsDemo,
     plannedUndoHistory,
     salesSheet,
+    productionRows,
     factRevision,
     bumpFactRevision,
     dataDate,

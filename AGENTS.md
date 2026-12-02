@@ -12,6 +12,7 @@
 | 构建（改完至少过这一步） | `npm run build` |
 | 预览构建产物 | `npm run preview` |
 | 备货口径自检（校验当前方案 + 跑样例断言，不符即非零退出） | `node tools/check-stocking.mjs` |
+| 生产中按行比对自检（停留 / 退出 / 新进 / 分批 / 重复行待核实） | `node tools/check-production-diff.mjs` |
 | 滚动导入回放（1000 SKU × 7 天，验在途口径） | `cd tools/cleaning; node simulate-rolling.mjs` |
 | 真实体量演示数据（2 万 SKU × 7 天，读 `tools/cleaning/data`） | `cd tools/cleaning; node --max-old-space-size=6144 simulate-real-rolling.mjs --skus 20000 --days 7` |
 | 离线跑清洗（读 `tools/cleaning/data/`，写 `output/`） | `cd tools/cleaning; npm install; npm run clean` |
@@ -37,11 +38,11 @@
    | 分单选项（染厂 / 分类 / 人员） | `src/purchase/resolve.js` | 同上 |
    | 品名父行聚合 | `src/utils/productGroups.js` | [前端视图与交互.md](./docs/specs/前端视图与交互.md) |
    | 在途（生产中 + 今日已下单） | `src/purchase/inTransit.js`（生产中来自排期快照；业务日来自导入数据） | [滚动备货策略.md](./docs/specs/滚动备货策略.md) 口径 1–4 |
-   | 导入后「SKU 数据变动」（生产中 → 进仓 / 昨日已下单 → 生产中 / →作废） | `src/data/importDiff.js` | [前端视图与交互.md](./docs/specs/前端视图与交互.md) 口径 11 |
+   | 导入后「SKU 数据变动」（生产中 → 进仓 / 昨日已下单 → 生产中 / →作废） | `src/data/importDiff.js`、`src/data/productionDiff.js` | [前端视图与交互.md](./docs/specs/前端视图与交互.md) 口径 11 |
 
 3. **主面板只有「需安排」可编辑**（另有采购下单页的分订单数量、紧急补货弹窗的数量）。品名 / 颜色 / 库存 / 销量这类导入值一律纯文本只读，不要改回 `ElInput` / `ElInputNumber`；要改数据就重新导入或改源表。
 4. **缸只在采购下单生效**：主面板「需安排」与批量 / 紧急补货的默认量始终是 `getSuggestedPlanned()` 的精准公斤数，不做缸取整；一张分订单只用一种缸型，不拼缸。分订单一律按缸规则**先带值再让人改**：进 SKU 面板（`/purchase` 选中行，含主面板采纳 / 确认补货跳转后自动选中的那条）若还没有分订单，自动带出一张按缸规则换算的建议单（同一 SKU 只自动带一次，删掉不再补；只有人点选的行才自动带，筛选导致的自动回落不预填，否则一开「未下单」筛选会把整张清单连锁填满），点「添加分订单」也带默认值。破坏性动作不在弹窗里问：左列表每行的「撤销」与分订单末列的「删除」都是**就地两段确认**（首点变「确认撤销」/「确认删除」，再点才执行，点别处自动取消），`⋯` 菜单里的入口才用 `ElMessageBox`。
-5. **同一批货只能算一次**：预计库存的「在途」只来自 `src/purchase/inTransit.js`（`在途 = 生产中（排期快照未回货） + 今日已下单（当前业务日确认、未登记到货）`）。排期表是当日快照，回仓当天就从导出里消失、同时进库存结存表，**不要再恢复回货明细分表或「排单累计 − 回货累计」的流水相消，也不要恢复切换日基线**。业务日 = 导入数据日 + 1（排期「下单日期」最大值，缺列退回明细「做账日期」），不读系统时间；累计下单只留在订单流水（已到仓判据 / 订单详情入口），主面板不展示；数据日确认的分订单没进下个数据日的排期即自动作废。
+5. **同一批货只能算一次**：预计库存的「在途」只来自 `src/purchase/inTransit.js`（`在途 = 生产中（排期快照未回货） + 今日已下单（当前业务日确认、未登记到货）`）。排期表是当日快照，回仓当天就从导出里消失、同时进库存结存表，**不要再恢复回货明细分表或「排单累计 − 回货累计」的流水相消，也不要恢复切换日基线**；但允许保留上一份排期明细（快照里的 `productionRows`）做按行比对，它不是回货流水。业务日 = 导入数据日 + 1（排期「下单日期」最大值，缺列退回明细「做账日期」），不读系统时间；累计下单只留在订单流水（已到仓判据 / 订单详情入口），主面板不展示；数据日确认的分订单没进下个数据日的排期即自动作废。
 6. **「删除」是屏蔽**：写 `src/stocking/hiddenSkus.json`，源表与销售数据不动，解除在 `/hidden`。
 7. **跨导入一律按 `skuId` 关联**：需安排 / 撤销快照存 `meta.workspace`，分订单以唯一标识为键；不要用行 `id`（导入后会重排）。
 8. **业务数据只经 `src/data/` 一层**：页面与 store 不直连 IndexedDB；设置类（下单设置 / 备货方案 / 手动清单 / 屏蔽清单）仍走 localStorage + 开发态写回 JSON，不要挪进 IndexedDB。
@@ -55,7 +56,7 @@
 | `src/views/` | 页面：`InventoryPanelView` 主面板、`SalesPanelView` 销售表、`PurchaseOrderView` 采购下单（含「下单面板 / 下单历史」两个子面板）、`ConfigView` 设置壳、`HiddenSkusView` 屏蔽列表 |
 | `src/components/` | 弹窗与设置块：导入（`ImportSplitTablesDialog`）、`SkuDetailDialog` + `SkuDetailTrigger`、补货与订单（`SkuOrderEditor` / `PurchaseOrderRecordsDialog`）、`OrderHistoryPanel`（下单历史子面板）、设置页各块（`PurchaseSettingsPanel` / `ScoringSettings` / `SpuGradeSettings` / `VatRuleSettings` / `HiddenSkusPanel` / `DataStoragePanel`） |
 | `src/stores/` | `inventory`（四页共用的库存与销售表状态）、`inventoryView`（主面板视图状态，只留内存）、`stocking`（方案配置）、`purchase`（设置、草稿与分订单） |
-| `src/data/` | 持久化唯一层：`repo.js` 契约、`indexedDbRepo.js` 实现、`db.js` 封装、`serialize.js` 序列化、`persistence.js` 快照与计划层、`importDiff.js` 导入变动报表、`bootstrap.js` 启动编排、`transfer.js` 全量导出导入、`panels.js` 导航、`inventoryItems.js` 种子 |
+| `src/data/` | 持久化唯一层：`repo.js` 契约、`indexedDbRepo.js` 实现、`db.js` 封装、`serialize.js` 序列化、`persistence.js` 快照与计划层、`importDiff.js` 导入变动报表、`productionDiff.js` 排期按行比对、`bootstrap.js` 启动编排、`transfer.js` 全量导出导入、`panels.js` 导航、`inventoryItems.js` 种子 |
 | `src/stocking/` | 备货自包含模块，`config.json` 是唯一配置来源（v4 多方案） |
 | `src/purchase/` | 下单自包含模块：`settings.json` / `orders.json` / `validate.js` / `resolve.js` / `vat.js` / `history.js` |
 | `src/cleaning/engine.js` | 一行转发到 `tools/cleaning/engine.mjs`（网页与命令行共用同一份清洗口径） |
@@ -65,7 +66,7 @@
 | `tools/cleaning/` | 清洗引擎 + 命令行 `clean-merge.js` + 造数脚本 `simulate-customers.js`；自包含目录，不参与网页构建但**不要删除或改名** |
 | `tools/check-stocking.mjs` | 备货口径自检脚本 |
 | `electron/` | 桌面外壳：`main.cjs`（`app://` 固定 origin + 窗口）、`dev.mjs`（开发态起 Vite 再拉 Electron）、`make-update.mjs`（生成前端热更新包），配置在 `electron-builder.json` |
-| `docs/` | `specs/` 是各域口径（**以它为准**）；`guides/` 是给人读的功能指南（业务与数据流，不含公式，**不是事实源**）；`需求文档/` 是需求原文；`prototype/` 是视觉原型；`测试数据/` 下四套演示：`滚动导入演示2.0/` 是**16 个纯模拟 SKU × 5 天**的快照教学数据（不合并真实 2 万 SKU，含分批回仓、欠货、外单、作废、少排与多排），`滚动导入演示1.5.9/` 是旧版快照剧本，`滚动导入演示/` 是 128 SKU × 7 天的混合模式数据，`滚动导入演示-2w/` 是基于 2026-10-21 真实导出的 2 万 SKU × 7 天（约 419 MB）。各自 README 有剧本 |
+| `docs/` | `specs/` 是各域口径（**以它为准**）；`guides/` 是给人读的功能指南（业务与数据流，不含公式，**不是事实源**）；`需求文档/` 是需求原文；`prototype/` 是视觉原型；`测试数据/` 下四套演示：`滚动导入演示2.0/` 是**17 个纯模拟 SKU × 5 天**的快照教学数据（不合并真实 2 万 SKU，含单 SKU 分批到账、欠货、外单、作废、少排与多排），`滚动导入演示1.5.9/` 是旧版快照剧本，`滚动导入演示/` 是 128 SKU × 7 天的混合模式数据，`滚动导入演示-2w/` 是基于 2026-10-21 真实导出的 2 万 SKU × 7 天（约 419 MB）。各自 README 有剧本 |
 
 ## 3. 最容易被改错的几件事
 

@@ -361,6 +361,7 @@ export async function hydrateFromStorage() {
   prime({
     inventoryItems: payload.items,
     salesSheet: payload.salesSheet,
+    productionRows: payload.productionRows,
   })
   return {
     supported: true,

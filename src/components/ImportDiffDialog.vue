@@ -170,7 +170,11 @@ function exportRows() {
       stateLabel(row.from),
       stateLabel(row.to),
       formatValue(row.amount),
-      row.manualKg > 0 ? `未匹配整单 ${formatValue(row.manualKg)} 公斤，请人工核对` : '',
+      row.review
+        ? '排期行匹配不唯一，待核实，未自动作废'
+        : row.manualKg > 0
+          ? `未匹配整单 ${formatValue(row.manualKg)} 公斤，请人工核对`
+          : '',
     ])
   }
   saveWorkbook(
@@ -272,6 +276,7 @@ function exportRows() {
                     <span class="diff-sku__color">{{ row.color || '—' }}</span>
                     <span v-if="row.kind === 'added'" class="diff-badge diff-badge--new">新增</span>
                     <span v-else-if="row.kind === 'removed'" class="diff-badge diff-badge--gone">消失</span>
+                    <span v-else-if="row.review" class="diff-badge diff-badge--review">待核实</span>
                   </span>
                 </td>
                 <td class="diff-from">{{ stateLabel(row.from) }}</td>
@@ -556,6 +561,11 @@ function exportRows() {
 .diff-badge--gone {
   background: rgba(184, 79, 72, 0.1);
   color: var(--industrial-danger);
+}
+
+.diff-badge--review {
+  background: rgba(191, 143, 0, 0.14);
+  color: #8a6d00;
 }
 
 .diff-empty {

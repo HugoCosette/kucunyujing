@@ -48,7 +48,7 @@ export function planVoidOrders(orders, { skuId, amount, from = '', to = '' }) {
 export function applyAutoVoid(diff, { orders, from, to, cancelOrders }) {
   if (!diff || typeof cancelOrders !== 'function') return
   for (const row of diff.rows ?? []) {
-    if (row.kind !== 'voided' || !(row.amount > 0)) continue
+    if (row.kind !== 'voided' || row.review || !(row.amount > 0)) continue
     const plan = planVoidOrders(orders, { skuId: row.skuId, amount: row.amount, from, to })
     if (plan.orderIds.length) cancelOrders(plan.orderIds)
     row.cancelledKg = plan.cancelledKg

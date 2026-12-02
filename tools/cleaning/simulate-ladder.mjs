@@ -304,11 +304,30 @@ function buildCatalog() {
     arriveDay: 4,
     arriveKg: 2640,
   }
-  return [...ladder, oweKg, oweYd, extra, autoVoid, underScheduled, overScheduled]
+  const batchSku = {
+    index: 16,
+    skuId: '场景E品|1#分批',
+    product: '场景E品',
+    color: '1#分批',
+    unit: '公斤',
+    rate: 0,
+    kgFactor: 1,
+    targetKg: 2400,
+    treeCategory: '分批演示类',
+    batches: [
+      { weightKg: 800, arriveDay: 3 },
+      { weightKg: 800, arriveDay: 4 },
+      { weightKg: 800, arriveDay: 5 },
+    ],
+  }
+  return [...ladder, oweKg, oweYd, extra, autoVoid, underScheduled, overScheduled, batchSku]
 }
 
 /** 某一天时，这个 SKU 的在仓（公斤）：回货已经发生过就是到货量，否则 0 */
 function warehouseOf(sku, day) {
+  if (sku.batches) {
+    return sku.batches.reduce((total, batch) => total + (day >= batch.arriveDay ? batch.weightKg : 0), 0)
+  }
   if (sku.neverScheduled) return 0
   if (sku.arriveDay) return day >= sku.arriveDay ? sku.arriveKg ?? sku.targetKg : 0
   if (sku.scheduleOnly || sku.index >= 10) return 0
@@ -320,6 +339,7 @@ function warehouseOf(sku, day) {
 
 /** 某一天时，这个 SKU 是否还压在排期快照里（回货当天就消失） */
 function pendingOf(sku, day) {
+  if (sku.batches) return day >= 2 && sku.batches.some((batch) => day < batch.arriveDay)
   if (sku.neverScheduled) return false
   if (sku.arriveDay) return day >= 2 && day < sku.arriveDay
   if (sku.scheduleOnly) return true
@@ -444,13 +464,21 @@ function oweRow(sku, at) {
   return row
 }
 
-function scheduleRow(sku, day, at, { returned = false, seq = 1, omitOrderDate = false } = {}) {
+function scheduleRow(
+  sku,
+  day,
+  at,
+  { returned = false, seq = 1, omitOrderDate = false, batchIndex = null, weightKg = null } = {},
+) {
   const serial = excelSerial(WINDOW_START.year, WINDOW_START.month, WINDOW_START.day) + day - 2
   const orderDate = dateTextFromSerial(serial)
   const inboundDate = dateTextFromSerial(serial + 3)
   const row = new Array(at.__width).fill(undefined)
-  row[at('缸号')] = `GH-${String(day).padStart(2, '0')}-${String(seq).padStart(3, '0')}`
-  if (at('生产卡号') !== undefined) row[at('生产卡号')] = `J${String(day).padStart(2, '0')}${String(seq).padStart(3, '0')}`
+  // 生产卡号 / 缸号按 SKU + 批次稳定生成：排期行停留多天时跨天仍是同一批，不能每天重新编号。
+  const stable = String(sku.index + 1).padStart(3, '0')
+  const suffix = batchIndex === null ? stable : `${stable}-${batchIndex + 1}`
+  row[at('缸号')] = `GH-${suffix}`
+  if (at('生产卡号') !== undefined) row[at('生产卡号')] = `J${suffix}`
   // 下单日期 = 数据截止日（这份快照覆盖到的那天），业务日 = 下单日期 + 1
   if (at('下单日期') !== undefined && !omitOrderDate) row[at('下单日期')] = orderDate
   if (at('进仓日期') !== undefined) row[at('进仓日期')] = inboundDate
@@ -460,8 +488,9 @@ function scheduleRow(sku, day, at, { returned = false, seq = 1, omitOrderDate = 
   if (at('天鸿颜色') !== undefined) row[at('天鸿颜色')] = sku.color
   else row[at('颜色')] = sku.color
   if (at('跟单人') !== undefined) row[at('跟单人')] = '生产-阿婷'
-  if (at('实际胚布用量') !== undefined) row[at('实际胚布用量')] = sku.scheduleKg ?? sku.scheduleOnly ?? sku.targetKg
-  if (at('进仓重量') !== undefined) row[at('进仓重量')] = sku.scheduleKg ?? sku.scheduleOnly ?? sku.targetKg
+  const kg = weightKg ?? sku.scheduleKg ?? sku.scheduleOnly ?? sku.targetKg
+  if (at('实际胚布用量') !== undefined) row[at('实际胚布用量')] = kg
+  if (at('进仓重量') !== undefined) row[at('进仓重量')] = kg
   if (at('状态') !== undefined) row[at('状态')] = returned ? '成品入库' : '染色'
   return row
 }
@@ -553,6 +582,20 @@ function buildDay({ catalog, history, day, outDir, first }) {
   let seq = 0
   for (const sku of catalog) {
     if (!pendingOf(sku, day)) continue
+    if (sku.batches) {
+      sku.batches.forEach((batch, batchIndex) => {
+        if (day >= batch.arriveDay) return
+        seq += 1
+        scheduleRows.push(
+          scheduleRow(sku, day, scheduleAt, {
+            omitOrderDate: day === 1,
+            batchIndex,
+            weightKg: batch.weightKg,
+          }),
+        )
+      })
+      continue
+    }
     seq += 1
     scheduleRows.push(
       scheduleRow(sku, day, scheduleAt, {
@@ -601,6 +644,7 @@ async function cleanDay(dir) {
     total: result.tables.总表,
     sales: result.tables.销售表,
     dataDate: result.dataDate,
+    productionRows: result.productionRows ?? [],
     stats: result.stats,
   }
 }
@@ -704,6 +748,7 @@ async function selfCheck(catalog, outDir) {
 
   const rowsByDay = new Map()
   const itemsByDay = new Map()
+  const productionByDay = new Map()
   const buildRows = (items, salesIndex, orderTotals) => {
     const inTransit = buildInTransitIndex({ items, pendingOrderTotals: orderTotals })
     const rows = new Map()
@@ -750,6 +795,7 @@ async function selfCheck(catalog, outDir) {
     const rows = buildRows(items, salesIndex, pendingOrderTotalsOf(dayOrders, businessRange))
     rowsByDay.set(day, rows)
     itemsByDay.set(day, items)
+    productionByDay.set(day, cleaned.productionRows)
     if (day === 1) {
       rowsByDay.set(
         '1-order',
@@ -769,6 +815,7 @@ async function selfCheck(catalog, outDir) {
   const firstOrdered = rowsByDay.get('1-order')
   const second = rowsByDay.get(2)
   const third = rowsByDay.get(3)
+  const fourth = rowsByDay.get(4)
   const fifth = rowsByDay.get(5)
   const vatRule = loadDefaultVatRule()
   catalog.forEach((sku, index) => {
@@ -792,6 +839,24 @@ async function selfCheck(catalog, outDir) {
   check('D3 · 已回货的旧排期行被剔除（生产中归零）', third.get('场景A品|1#深蓝')?.producingKg, 0)
   check('D3 · 回仓在在仓里', third.get('场景A品|1#深蓝')?.warehouseKg, 3600)
 
+  // —— 场景E品：同一 SKU 分批到账（D3 800 / D4 800 / D5 800） ——
+  const batchSku = catalog.find((sku) => sku.batches)
+  const batchD1 = first.get(batchSku.skuId)
+  const batchD2 = second.get(batchSku.skuId)
+  const batchD3 = third.get(batchSku.skuId)
+  const batchD4 = fourth.get(batchSku.skuId)
+  const batchD5 = fifth.get(batchSku.skuId)
+  check('分批 · D1 建议需安排', getSuggestedPlanned(batchD1), batchSku.targetKg)
+  check('分批 · D2 生产中 = 2400', batchD2?.producingKg, 2400)
+  check('分批 · D3 生产中 = 1600', batchD3?.producingKg, 1600)
+  check('分批 · D3 在仓 = 800', batchD3?.warehouseKg, 800)
+  check('分批 · D3 预计库存不跳', batchD3?.projectedStock, 2400)
+  check('分批 · D4 生产中 = 800', batchD4?.producingKg, 800)
+  check('分批 · D4 在仓 = 1600', batchD4?.warehouseKg, 1600)
+  check('分批 · D4 预计库存不跳', batchD4?.projectedStock, 2400)
+  check('分批 · D5 生产中归零', batchD5?.producingKg, 0)
+  check('分批 · D5 在仓 = 2400', batchD5?.warehouseKg, 2400)
+
   // —— 场景D品：下少 / 下多 / 没下成 ——
   const demoD = catalog.filter((sku) => sku.product === '场景D品')
   const voidSku = demoD.find((sku) => sku.neverScheduled)
@@ -812,7 +877,11 @@ async function selfCheck(catalog, outDir) {
   // D1 → D2 的迁移报表：作废 / 少排 / 多排三种结果都要算对
   const d1Range = firstBusinessRange
   const yesterdayPending = pendingOrderTotalsOf(orderIndex, d1Range)
-  const baseline = captureImportBaseline(itemsByDay.get(1), yesterdayPending)
+  const baseline = captureImportBaseline(
+    itemsByDay.get(1),
+    yesterdayPending,
+    productionByDay.get(1),
+  )
   const secondDataDate = dateTextFromSerial(
     excelSerial(WINDOW_START.year, WINDOW_START.month, WINDOW_START.day),
   )
@@ -823,6 +892,7 @@ async function selfCheck(catalog, outDir) {
     at: dayRangeOf(secondBusinessDate).from,
     dataDate: secondDataDate,
     businessDate: secondBusinessDate,
+    productionRows: productionByDay.get(2),
   })
   check('D2 · 迁移报表数据日', diff.dataDate, secondDataDate)
   check('D2 · 迁移报表业务日', diff.businessDate, secondBusinessDate)
@@ -877,6 +947,23 @@ async function selfCheck(catalog, outDir) {
   check('外单 · 在途 = 排期快照', extra?.inTransitKg, 3120)
   check('外单 · 下过单 = 0', extra?.ordered, 0)
   check('外单 · 建议 0', getSuggestedPlanned(extra), 0)
+
+  // D2 → D3：同一 SKU 停留多天不能被当成退出；分批首批只掉 800
+  const d3Baseline = {
+    items: new Map(itemsByDay.get(2).map((item) => [item.skuId, { ...item, pendingKg: 0 }])),
+    productionRows: productionByDay.get(2),
+  }
+  const d3Diff = buildImportDiff(d3Baseline, itemsByDay.get(3), {
+    productionRows: productionByDay.get(3),
+  })
+  check('D3 · 没有昨日已下单不作废', d3Diff.summary.voidedKg, 0)
+  check('D3 · 停留批次不误记进入生产', d3Diff.summary.toProducingKg, 0)
+  check(
+    'D3 · 进仓 = 4 个阶梯 + 分批首批 800',
+    d3Diff.summary.toStockKg,
+    3600 + 3360 + 3120 + 2880 + 800,
+  )
+  check('D3 · 有批次停留', d3Diff.summary.unchanged > 0, true)
 
   // —— 排序：两个阶梯 SPU 在模拟样本中排最前面 ——
   const monthlyByProduct = new Map()

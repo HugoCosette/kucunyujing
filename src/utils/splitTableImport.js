@@ -140,7 +140,7 @@ async function persistCleaningCacheDev(files, tables) {
  * @param {{onProgress?: (progress: {percent: number, message: string}) => void}} [options]
  */
 export async function runSplitTableImport(files, { onProgress } = {}) {
-  const { tables, dataDate } = await cleanSplitTables({ files, onProgress })
+  const { tables, dataDate, productionRows } = await cleanSplitTables({ files, onProgress })
   await persistCleaningCacheDev(files, tables)
 
   const totalRows = toSheetRows(tables.总表.columns, tables.总表.rows)
@@ -172,6 +172,7 @@ export async function runSplitTableImport(files, { onProgress } = {}) {
     inventory,
     sales,
     dataDate: dataDate ?? '',
+    productionRows: Array.isArray(productionRows) ? productionRows : [],
     problems: [],
     // 标记来源，确认弹窗据此提示“由分表清洗得到”
     cleaned: true,

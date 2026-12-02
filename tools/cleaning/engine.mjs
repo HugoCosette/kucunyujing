@@ -244,6 +244,16 @@ const JOINS = [
     rowFilter: (row) => !hasReturned(row),
     // 数据日首选：排期里最大的「下单日期」= 这份快照覆盖到的那一天（进仓日期可能是未来计划日）
     dataDateField: '下单日期',
+    // 排期明细：给「生产中 → 进仓」的按行比对用（不参与总表聚合，不展示）。
+    // 不读缸号；生产卡号为空时用下单日期 + 进仓日期 + 染厂 + 重量做复合键。
+    detail: {
+      cardNo: '生产卡号',
+      orderDate: '下单日期',
+      inboundDate: '进仓日期',
+      factory: '染厂名称',
+      weightAs: '生产中',
+    },
+    detailFields: ['生产卡号', '下单日期', '进仓日期', '染厂名称'],
     columns: [
       {
         field: '进仓重量',
@@ -720,6 +730,8 @@ function sourceFields(source) {
   for (const name of source.filterFields ?? []) fields.add(name)
   // 数据日判断列（排期「下单日期」/ 明细「做账日期」）：缺列时读到空值即可，不报错
   if (source.dataDateField) fields.add(source.dataDateField)
+  // 排期明细字段（生产卡号 / 下单日期 / 进仓日期 / 染厂）：只进明细，不参与聚合
+  for (const name of source.detailFields ?? []) fields.add(name)
   return [...fields]
 }
 
@@ -882,6 +894,12 @@ function createAggregator(source, base) {
   let incompleteRows = 0
   // 这份分表里出现过的最大日期：排期优先用「下单日期」，明细用「做账日期」
   let dataDay = null
+  // 排期明细：按行保留批次身份，供导入后的「生产中 → 进仓 / 进入生产」按行比对
+  const detailConfig = source.detail ?? null
+  const detailWeightColumn = detailConfig
+    ? source.columns.find((column) => column.as === detailConfig.weightAs)
+    : null
+  const details = []
 
   // 列级放行：列上有 when 就用它，否则用数据源的 defaultWhen。
   // 出入库明细靠这个把「入库行」挡在销量 / 订单 / 客户 / 月份之外，只让入库列通过。
@@ -905,6 +923,21 @@ function createAggregator(source, base) {
 
     const rawKey = parts.join('|')
     const key = resolver.resolve(rawKey) || rawKey // 已对上基准的用基准标识归集
+
+    if (detailConfig) {
+      const weightKg = detailWeightColumn ? round(toKilogram(row, detailWeightColumn), 2) : 0
+      if (weightKg > 0) {
+        details.push({
+          skuId: key,
+          cardNo: cellText(row[detailConfig.cardNo]),
+          orderDate: cellText(row[detailConfig.orderDate]),
+          inboundDate: cellText(row[detailConfig.inboundDate]),
+          factory: cellText(row[detailConfig.factory]),
+          weightKg,
+          seq: details.length,
+        })
+      }
+    }
 
     if (plainColumns.length) {
       let current = states.get(key)
@@ -1115,7 +1148,7 @@ function createAggregator(source, base) {
       }
       summary.set(key, values)
     }
-    return { summary, incompleteRows, monthlyYear, dataDay }
+    return { summary, incompleteRows, monthlyYear, dataDay, details }
   }
 
   return { add, finish }
@@ -1282,6 +1315,8 @@ export async function runCleaning({ readRecords, onProgress } = {}) {
   const joins = []
   const joinStats = []
   const dataDays = new Map()
+  // 排期明细：只由带 detail 配置的分表产出（当前是生产排单），用于导入后的按行比对
+  let productionRows = []
   for (const source of joinSourcesList) {
     const aggregator = createAggregator(source, base)
 
@@ -1292,6 +1327,7 @@ export async function runCleaning({ readRecords, onProgress } = {}) {
       (ratio) => report(source, ratio, `汇总 ${source.label}`),
     )
     const result = aggregator.finish()
+    if (source.detail) productionRows = result.details
     dataDays.set(source.label, result.dataDay)
     let unmatchedKeys = 0
     for (const key of result.summary.keys()) {
@@ -1367,6 +1403,7 @@ export async function runCleaning({ readRecords, onProgress } = {}) {
   return {
     tables,
     dataDate,
+    productionRows,
     stats: {
       rowCount: keptLines.length,
       base: {

@@ -486,7 +486,8 @@ function printStats(stats) {
  * @param {object} [options.files]      按源 id 覆盖文件路径，如 { 库存结存表: "D:/x.xlsx" }
  * @param {boolean} [options.listOnly]  只打印匹配结果，不读取数据
  * @param {boolean} [options.updateCache] 用本次结果覆盖 cache/ 下的产品资料与出码率字典
- * @returns {Promise<Array<Array>>} 总表数据行（不含表头）
+ * @param {boolean} [options.withDetails] 同时返回 productionRows（排期明细），供导入比对自检
+ * @returns {Promise<Array<Array>|{rows: Array<Array>, productionRows: object[]}>} 总表数据行（不含表头）
  */
 async function cleanMerge(options = {}) {
   const {
@@ -496,6 +497,7 @@ async function cleanMerge(options = {}) {
     files = {},
     listOnly = false,
     updateCache = false,
+    withDetails = false,
   } = options;
 
   const engine = await loadEngine();
@@ -518,14 +520,15 @@ async function cleanMerge(options = {}) {
   }));
   printColumnPlan(entries, resolvedOutputs);
 
-  const { tables, stats } = await engine.runCleaning({
+  const { tables, stats, productionRows } = await engine.runCleaning({
     readRecords: createRecordReader(entries, engine),
   });
   printStats(stats);
 
   if (updateCache) writeCacheFromTables(tables["总表"]);
   if (outputFile) writeOutputs(tables, engine.OUTPUTS, outputDir, outputFile);
-  return tables["总表"].rows;
+  const rows = tables["总表"].rows;
+  return withDetails ? { rows, productionRows } : rows;
 }
 
 /* ================================================================

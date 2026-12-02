@@ -13,7 +13,7 @@ import { addDaysToDateKey, dayRangeOf } from '@/utils/dayRange'
 // 手动导入（useSourceImport）与分表清洗导入（useSplitImport）共用这一段。
 export function applySourceImport(
   inventoryStore,
-  { inventory, sales, dataDate: incomingDataDate = '' },
+  { inventory, sales, dataDate: incomingDataDate = '', productionRows = [] },
   { purchaseStore } = {},
 ) {
   // 数据日来自清洗结果（排期「下单日期」最大 = 快照覆盖到的那天，缺列时退回明细「做账日期」最大）。
@@ -30,7 +30,12 @@ export function applySourceImport(
     : new Map()
 
   // 「SKU 数据变动」只能在整表替换之前抓旧值：替换之后旧行就没了。
-  const beforeSnapshot = captureImportBaseline(inventoryStore.inventoryItems, yesterdayPending)
+  // productionRows 是上一份排期明细；按行比对「停留 / 新进入 / 退出」时用。
+  const beforeSnapshot = captureImportBaseline(
+    inventoryStore.inventoryItems,
+    yesterdayPending,
+    inventoryStore.productionRows,
+  )
 
   const items = applyImportedInventory(inventoryStore, inventory.items, {
     salesBySku: sales.merge.bySku,
@@ -45,6 +50,20 @@ export function applySourceImport(
     baselineMonth: findBaselineMonth(items),
   }
 
+  // 「SKU 数据变动」：跟这次导入前的值比一次，落一份报表（丢了也不影响导入）。
+  // 排期明细按行比对：新出现的批次算进入生产，消失 / 变小的批次算进仓；
+  // 老批次退出不再污染「昨日已下单」的作废判定。
+  const diff = buildImportDiff(beforeSnapshot, items, {
+    initial: firstImport,
+    files: { inventory: inventory.fileName, sales: sales.fileName },
+    dataDate,
+    businessDate: nextBusinessDate,
+    productionRows,
+  })
+
+  // 把新一份排期明细写回 store，随下面的快照一起落盘；切历史快照时同步回滚。
+  inventoryStore.productionRows = Array.isArray(productionRows) ? productionRows : []
+
   // 导入的终点从「只写内存」改成「内存 + 快照」：刷新或重开浏览器后不用再导入一次。
   // 快照落库在后台进行，不阻塞确认按钮；需安排按 skuId 单独存，不随快照回滚。
   // 返回 Promise<snapshotId|null>，null 表示没存住，调用方要提示用户刷新会丢数据。
@@ -52,14 +71,6 @@ export function applySourceImport(
     createSnapshot: true,
     source: 'import',
     meta: { inventoryFileName: inventory.fileName, salesFileName: sales.fileName },
-  })
-
-  // 「SKU 数据变动」：跟这次导入前的值比一次，落一份报表（丢了也不影响导入）。
-  const diff = buildImportDiff(beforeSnapshot, items, {
-    initial: firstImport,
-    files: { inventory: inventory.fileName, sales: sales.fileName },
-    dataDate,
-    businessDate: nextBusinessDate,
   })
 
   // 记录数据日 / 业务日 / 已结算到哪一天；同一份数据再导入不会重复结算。
