@@ -170,7 +170,7 @@ async function handleDelete(entry) {
 async function handleClear() {
   try {
     await ElMessageBox.confirm(
-      '清空本机保存的导入数据、需安排与订单，配置方案保持不变。清空后无法恢复，确定继续？',
+      '清空本机保存的导入数据、需安排、订单与清洗字典覆盖，配置方案保持不变。清空后无法恢复，确定继续？',
       '清空本机数据',
       { type: 'warning', confirmButtonText: '清空', cancelButtonText: '取消' },
     )

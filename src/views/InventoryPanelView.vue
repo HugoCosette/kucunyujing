@@ -2268,7 +2268,8 @@ async function handleSourcesImported(summary, diff) {
               :key="column.key"
               class="inventory-vtable__head-cell"
               :class="{
-                'inventory-vtable__head-cell--deep-right': column.key === 'warehouseStock',
+                'inventory-vtable__head-cell--deep-right':
+                  column.key === 'warehouseStock' || column.key === 'planned',
               }"
             >
               <ElCheckbox
@@ -2417,7 +2418,7 @@ async function handleSourcesImported(summary, diff) {
                 />
               </div>
               <div
-                class="inventory-vtable__cell"
+                class="inventory-vtable__cell inventory-vtable__cell--deep-right"
                 :class="[
                   `planned-cell planned-cell--${getPlannedTone(row)}`,
                   { 'planned-cell--order': row.manualBehavior === 'order' },

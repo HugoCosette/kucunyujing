@@ -371,10 +371,12 @@ function writeCacheFromTables(table) {
     if (!product || !color) continue;
     if (factor === "" || factor === null || factor === undefined) continue;
     if (rate > 0 && !rates.has(product)) rates.set(product, rate);
+    // 总表没有「单位」列，用公斤系数反推：公斤 = 1，码 = 1/出码率。
+    // 不能再用 rate > 0 判断——公斤品名也可能出现在出码率表里。
     productMaster.push({
       品名: product,
       颜色: color,
-      单位: rate > 0 ? "码" : "公斤",
+      单位: Number(factor) === 1 ? "公斤" : "码",
       树形分类: String(row[iTree] ?? "").trim(),
     });
   }

@@ -1,4 +1,10 @@
-import { assertSourceHeader, cellText, runCleaning } from '@/cleaning/engine'
+import {
+  assertSourceHeader,
+  buildProductDictionary,
+  cellText,
+  readRatesDictionary,
+  runCleaning,
+} from '@/cleaning/engine'
 import { CLEANING_CACHE_ROLE_IDS, loadCleaningCache } from './cleaningCache'
 import { streamSheetRows } from './xlsxStream'
 
@@ -94,4 +100,63 @@ export async function cleanSplitTables({ files, onProgress } = {}) {
       throw new Error(`缺少「${source.label}」分表文件`)
     },
   })
+}
+
+function mergeDictionaryRows(baseRows, incomingRows, keyField) {
+  const merged = new Map()
+  for (const row of baseRows ?? []) {
+    const key = cellText(row?.[keyField])
+    if (key) merged.set(key, row)
+  }
+  for (const row of incomingRows ?? []) {
+    const key = cellText(row?.[keyField])
+    if (key) merged.set(key, row)
+  }
+  return [...merged.values()]
+}
+
+function mergeProductMasterRows(baseRows, incomingRows) {
+  const merged = new Map()
+  for (const row of baseRows ?? []) {
+    const key = `${cellText(row?.品名)}|${cellText(row?.颜色)}`
+    if (key !== '|') merged.set(key, row)
+  }
+  for (const row of incomingRows ?? []) {
+    const key = `${cellText(row?.品名)}|${cellText(row?.颜色)}`
+    if (key !== '|') merged.set(key, row)
+  }
+  return [...merged.values()]
+}
+
+/**
+ * 只导入「产品资料 / 出码率」更新清洗字典，不跑分表清洗。
+ * - 只选产品资料：用当前生效的出码率判断「码」单位能否换算；
+ * - 只选出码率：只更新出码率，产品资料保持不动；
+ * - 两个都选：产品资料按新出码率重新换算。
+ * @param {{productFile?: File|Blob, ratesFile?: File|Blob, mode?: 'merge'|'replace'}} options
+ * @returns {Promise<{productMaster: Array, rates: Array}>}
+ */
+export async function buildDictionaryFromFiles({ productFile, ratesFile, mode = 'merge' } = {}) {
+  const effective = await loadCleaningCache()
+  let rates = Array.isArray(effective.rates) ? effective.rates : []
+
+  if (ratesFile) {
+    const parsed = await readRatesDictionary({
+      readRecords: (source, fields, handle, onProgress) =>
+        readSourceRecords(ratesFile, source, fields, handle, onProgress),
+    })
+    rates = mode === 'replace' ? parsed : mergeDictionaryRows(rates, parsed, '品名')
+  }
+
+  let productMaster = Array.isArray(effective.productMaster) ? effective.productMaster : []
+  if (productFile) {
+    const built = await buildProductDictionary({
+      rates,
+      readRecords: (source, fields, handle, onProgress) =>
+        readSourceRecords(productFile, source, fields, handle, onProgress),
+    })
+    productMaster = mode === 'replace' ? built : mergeProductMasterRows(productMaster, built)
+  }
+
+  return { productMaster, rates }
 }

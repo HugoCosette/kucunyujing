@@ -9,6 +9,10 @@ import {
   writeSnapshot,
 } from './repo.js'
 import { flushWorkspace, getWorkspace, setWorkspaceRecord } from './persistence.js'
+import {
+  readCleaningDictionaryOverride,
+  writeCleaningDictionaryOverride,
+} from './cleaningDictionary.js'
 import { getSettings, saveSettings } from '@/purchase/persistence.js'
 import { getConfig, getProfiles, saveProfiles } from '@/stocking/persistence.js'
 import { loadManualSkus, saveManualSkus } from '@/stocking/manual.js'
@@ -77,6 +81,7 @@ export async function exportAllData() {
     stockingProfiles: getProfiles(),
     manualSkus: loadManualSkus(getConfig()),
     hiddenSkus: loadHiddenSkus(),
+    cleaningDictionary: await readCleaningDictionaryOverride(),
   }
   downloadJson(`库存系统-全量数据-${stamp()}.json`, payload)
   return payload
@@ -91,6 +96,9 @@ export async function importAllData(text) {
   if (payload.purchaseSettings) await saveSettings(payload.purchaseSettings)
   if (payload.manualSkus) await saveManualSkus(payload.manualSkus, getConfig())
   if (payload.hiddenSkus) await saveHiddenSkus(payload.hiddenSkus)
+  if (payload.cleaningDictionary) {
+    await writeCleaningDictionaryOverride(payload.cleaningDictionary)
+  }
   if (payload.orders) await writeDocument(DOC_KEY_ORDERS, payload.orders)
   if (payload.importState) await writeDocument(DOC_KEY_IMPORT_STATE, payload.importState)
   if (payload.snapshot?.id) {

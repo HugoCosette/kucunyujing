@@ -28,7 +28,7 @@ const STATE_LABELS = {
   pendingOrder: '昨日已下单',
   external: '外部',
   stock: '进仓',
-  voided: '作废',
+  voided: '未进排期，整单作废',
   new: '—',
   gone: '—',
 }
@@ -40,6 +40,9 @@ const KIND_LABELS = {
   toStock: '→进仓',
   voided: '→作废',
 }
+
+// 「外部」只有一个来源：本系统昨天没登记这张单，今天排期里却出现了这个 SKU 的量。
+const EXTERNAL_HINT = '该单未在本系统昨日下单登记，今天新增进排期表，来源未知'
 
 const visible = computed({
   get: () => props.modelValue,
@@ -66,10 +69,32 @@ const rows = computed(() => current.value?.rows ?? [])
 
 // 对比对象 = 列表里的下一份（更新的在前）；最老的一份被滚动丢弃时就没有对比数据日。
 const compareEntry = computed(() => props.entries[index.value + 1] ?? null)
-const compareText = computed(() => {
-  if (!current.value || current.value.initial) return ''
-  return compareEntry.value ? `对比 ${entryLabel(compareEntry.value)}` : ''
+
+// 页头只留两段：业务日 20261026 · 数据日 1024-1025（数据日 = 上一份 → 本次）。
+const headMeta = computed(() => {
+  const entry = current.value
+  if (!entry) return ''
+  const parts = []
+  if (entry.businessDate) parts.push(`业务日 ${digitsOf(entry.businessDate)}`)
+  const from = compareEntry.value?.dataDate
+  const to = entry.dataDate
+  if (to) {
+    parts.push(`数据日 ${from && from !== to ? `${monthDayOf(from)}-${monthDayOf(to)}` : monthDayOf(to)}`)
+  } else {
+    parts.push(formatFullMoment(entry.at))
+  }
+  return parts.join(' · ')
 })
+
+function digitsOf(dateKey) {
+  return String(dateKey ?? '').replace(/\D/g, '')
+}
+
+function monthDayOf(dateKey) {
+  const text = String(dateKey ?? '')
+  const match = text.match(/(\d{4})-(\d{2})-(\d{2})/)
+  return match ? `${match[2]}${match[3]}` : text
+}
 
 function entryLabel(entry) {
   return entry?.dataDate ? `数据截至 ${entry.dataDate}` : formatFullMoment(entry?.at)
@@ -150,11 +175,27 @@ function stateLabel(key) {
   return STATE_LABELS[key] ?? '—'
 }
 
+// 待核实的作废行不能写成「整单作废」：上一份没有排期明细时，无法断定是不是同天换了批。
+function rowLabel(row) {
+  if (row?.review && row.to === 'voided') return '待核实（缺少上一份排期明细）'
+  return stateLabel(row?.to)
+}
+
 function toClass(row) {
   if (row.to === 'stock') return 'is-stock'
   if (row.to === 'producing') return 'is-produce'
-  if (row.to === 'voided') return 'is-voided'
+  if (row.to === 'voided') return row.review ? 'is-review' : 'is-voided'
   return ''
+}
+
+// 少下 / 多下的悬停口径：昨日登记了多少、今天排期里实际多少、差多少。
+function flowHint(row) {
+  const actual = Number(row?.amount) || 0
+  const shortKg = Number(row?.shortKg) || 0
+  const extraKg = Number(row?.extraKg) || 0
+  const ordered = Math.round((actual - extraKg + shortKg) * 100) / 100
+  const delta = shortKg > 0 ? `少下了 ${formatValue(shortKg)}` : `多下了 ${formatValue(extraKg)}`
+  return `昨日登记下单 ${formatValue(ordered)}，今日生产中 ${formatValue(actual)}，${delta}`
 }
 
 function exportRows() {
@@ -168,13 +209,21 @@ function exportRows() {
       row.color,
       KIND_LABELS[row.kind] ?? '',
       stateLabel(row.from),
-      stateLabel(row.to),
+      rowLabel(row),
       formatValue(row.amount),
       row.review
-        ? '排期行匹配不唯一，待核实，未自动作废'
-        : row.manualKg > 0
-          ? `未匹配整单 ${formatValue(row.manualKg)} 公斤，请人工核对`
-          : '',
+        ? '排期行无法唯一匹配（重复行，或上一份快照没有排期明细），待核实，未自动作废'
+        : row.kind === 'voided'
+          ? `未进排期，整单作废${row.cancelledKg > 0 ? `（已取消 ${formatValue(row.cancelledKg)} 公斤）` : ''}`
+          : row.shortKg > 0
+            ? `少下 ${formatValue(row.shortKg)} 公斤，差额已回到需安排`
+            : row.extraKg > 0
+              ? `多下 ${formatValue(row.extraKg)} 公斤（工厂实际进排期多于下单），按实际量走`
+              : row.manualKg > 0
+                ? `未匹配整单 ${formatValue(row.manualKg)} 公斤，请人工核对`
+                : row.from === 'external'
+                  ? EXTERNAL_HINT
+                  : '',
     ])
   }
   saveWorkbook(
@@ -195,11 +244,7 @@ function exportRows() {
     <template #header>
       <div class="diff-head">
         <h2 class="diff-head__title">SKU 数据变动</h2>
-        <span v-if="summary" class="diff-head__meta">
-          {{ current.dataDate ? `数据截至 ${current.dataDate}` : formatFullMoment(current.at) }}
-          <template v-if="current.businessDate"> · 业务日 {{ current.businessDate }}</template>
-          <template v-if="compareText"> · {{ compareText }}</template>
-        </span>
+        <span v-if="summary" class="diff-head__meta">{{ headMeta }}</span>
         <select
           v-if="entryOptions.length > 1"
           v-model.number="index"
@@ -276,13 +321,33 @@ function exportRows() {
                     <span class="diff-sku__color">{{ row.color || '—' }}</span>
                     <span v-if="row.kind === 'added'" class="diff-badge diff-badge--new">新增</span>
                     <span v-else-if="row.kind === 'removed'" class="diff-badge diff-badge--gone">消失</span>
-                    <span v-else-if="row.review" class="diff-badge diff-badge--review">待核实</span>
+                    <span
+                      v-else-if="row.review"
+                      class="diff-badge diff-badge--review"
+                      title="排期行无法唯一匹配（重复行，或上一份快照还没有排期明细），未自动作废，请手工核对"
+                    >待核实</span>
                   </span>
                 </td>
-                <td class="diff-from">{{ stateLabel(row.from) }}</td>
-                <td class="diff-to" :class="toClass(row)">{{ stateLabel(row.to) }}</td>
+                <td
+                  class="diff-from"
+                  :class="{ 'is-external': row.from === 'external' }"
+                  :title="row.from === 'external' ? EXTERNAL_HINT : ''"
+                >{{ stateLabel(row.from) }}</td>
+                <td class="diff-to" :class="toClass(row)">{{ rowLabel(row) }}</td>
                 <td class="diff-amount">
                   {{ formatValue(row.amount) }}
+                  <span
+                    v-if="row.shortKg > 0"
+                    class="diff-short"
+                    :title="flowHint(row)"
+                    >少下 {{ formatValue(row.shortKg) }}</span
+                  >
+                  <span
+                    v-if="row.extraKg > 0"
+                    class="diff-over"
+                    :title="flowHint(row)"
+                    >多下 {{ formatValue(row.extraKg) }}</span
+                  >
                   <span
                     v-if="row.manualKg > 0"
                     class="diff-manual"
@@ -328,7 +393,8 @@ function exportRows() {
 
 :global(.diff-dialog .el-dialog__header) {
   margin: 0;
-  padding: 8px 12px;
+  /* 右侧预留关闭按钮的位置：时间选择器不再压在 × 上 */
+  padding: 8px 56px 8px 12px;
   border-bottom: 1px solid var(--industrial-grid);
   background: var(--industrial-header);
 }
@@ -519,6 +585,12 @@ function exportRows() {
   color: var(--industrial-muted);
 }
 
+.diff-from.is-external {
+  cursor: help;
+  text-decoration: underline dotted;
+  text-underline-offset: 2px;
+}
+
 .diff-to {
   font-weight: 600;
 }
@@ -535,6 +607,10 @@ function exportRows() {
   color: var(--industrial-danger);
 }
 
+.diff-to.is-review {
+  color: #8a6d00;
+}
+
 .diff-amount {
   font-weight: 600;
   font-variant-numeric: tabular-nums;
@@ -543,6 +619,26 @@ function exportRows() {
 .diff-manual {
   margin-left: 4px;
   color: #a5824a;
+  cursor: help;
+}
+
+.diff-short {
+  margin-left: 6px;
+  padding: 0 5px;
+  border-radius: 2px;
+  background: rgba(197, 154, 61, 0.16);
+  color: #8a6a24;
+  font-size: 10px;
+  cursor: help;
+}
+
+.diff-over {
+  margin-left: 6px;
+  padding: 0 5px;
+  border-radius: 2px;
+  background: rgba(49, 94, 119, 0.12);
+  color: #315e77;
+  font-size: 10px;
   cursor: help;
 }
 

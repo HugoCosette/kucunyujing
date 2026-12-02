@@ -26,6 +26,9 @@ export const DOC_KEY_IMPORT_STATE = 'importState'
 // 这是报表而不是事实层，独立一份文档，不进快照、不随快照回滚。
 export const DOC_KEY_IMPORT_DIFF = 'importDiff'
 
+// 清洗字典的本机覆盖：设置页单独导入产品资料 / 出码率后写入，优先于随代码发布的内置字典。
+export const DOC_KEY_CLEANING_DICTIONARY = 'cleaningDictionary'
+
 export { isIndexedDbAvailable }
 
 export async function readMeta(key) {
@@ -46,6 +49,10 @@ export async function readDocument(key) {
 export async function writeDocument(key, value) {
   await dbPut(STORE_DOCUMENTS, { key, value, updatedAt: new Date().toISOString() })
   return value
+}
+
+export async function deleteDocument(key) {
+  await dbDelete(STORE_DOCUMENTS, key)
 }
 
 function byCreatedAtDesc(left, right) {

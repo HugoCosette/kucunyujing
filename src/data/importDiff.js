@@ -15,8 +15,9 @@
 import { diffProductionRows } from './productionDiff.js'
 import { DOC_KEY_IMPORT_DIFF, isIndexedDbAvailable, readDocument, writeDocument } from './repo.js'
 
-// v7 起按排期明细行比对；v6 及更早的整表聚合口径读取时整份丢弃。
-export const IMPORT_DIFF_VERSION = 7
+// v7 起按排期明细行比对；v8 起「上一份没有明细」时用排期行的下单日期认领昨日订单。
+// v6 及更早的整表聚合口径读取时整份丢弃。
+export const IMPORT_DIFF_VERSION = 8
 // 留最近几份就够回看：每份只存变动的行，20 万级数据滚动导入时也不至于占满空间。
 const MAX_IMPORT_DIFFS = 6
 
@@ -107,6 +108,7 @@ function emptySummary(total) {
     toProducingKg: 0,
     toStockKg: 0,
     voidedKg: 0,
+    shortKg: 0,
   }
 }
 
@@ -150,6 +152,7 @@ function buildProductionImportDiff(previousItems, items, previousRows, currentRo
   let toProducingKg = 0
   let toStockKg = 0
   let voidedKg = 0
+  let shortTotalKg = 0
 
   for (const [skuId, result] of compared) {
     const beforeItem = previousItems.get(skuId)
@@ -179,31 +182,40 @@ function buildProductionImportDiff(previousItems, items, previousRows, currentRo
       toStockKg += result.exitedKg
     }
 
-    const entered = Math.min(pending, result.enteredKg)
-    const extra = Math.max(0, result.enteredKg - entered)
-    const voidedAmount = Math.max(0, pending - entered)
-    if (entered > EPSILON) {
+    // 昨日已下单只判定一次：进排期多少就是多少（少下 / 多下都不回写订单）。
+    // 多下的部分不再单列「外部」——那会让同一 SKU 出现两行、像是另一批货；
+    // 把实际进排期量写在本行，多出的量挂在 extraKg 上标注「多下 X」。
+    // 作废只留给「整单都没进排期」，由 applyAutoVoid 按整单取消后再单独成行。
+    const shortKg = Math.max(0, pending - result.enteredKg)
+    const extraKg = Math.max(0, result.enteredKg - pending)
+    if (pending > EPSILON && result.enteredKg > EPSILON) {
       rows.push(
-        rowOf(item, DIFF_KIND.TO_PRODUCING, DIFF_STATE.PENDING_ORDER, DIFF_STATE.PRODUCING, entered),
+        rowOf(item, DIFF_KIND.TO_PRODUCING, DIFF_STATE.PENDING_ORDER, DIFF_STATE.PRODUCING, result.enteredKg, {
+          shortKg: shortKg > EPSILON ? shortKg : 0,
+          extraKg: extraKg > EPSILON ? extraKg : 0,
+          review: Boolean(result.duplicate),
+        }),
       )
       toProducing += 1
-      toProducingKg += entered
-    }
-    if (extra > EPSILON) {
+      toProducingKg += result.enteredKg
+      shortTotalKg += shortKg
+    } else if (result.enteredKg > EPSILON) {
+      // 没有昨日订单、排期里却出现了：外单 / 提前备货，记「外部」。
       rows.push(
-        rowOf(item, DIFF_KIND.TO_PRODUCING, DIFF_STATE.EXTERNAL, DIFF_STATE.PRODUCING, extra),
+        rowOf(item, DIFF_KIND.TO_PRODUCING, DIFF_STATE.EXTERNAL, DIFF_STATE.PRODUCING, result.enteredKg),
       )
       toProducing += 1
-      toProducingKg += extra
+      toProducingKg += result.enteredKg
     }
-    if (voidedAmount > EPSILON) {
+    if (result.enteredKg <= EPSILON && pending > EPSILON) {
+      // 一根排期行都没进：可能是整单没下成，也可能是配不唯一 —— 标待核实时不自动取消。
       rows.push(
-        rowOf(item, DIFF_KIND.VOIDED, DIFF_STATE.PENDING_ORDER, DIFF_STATE.VOIDED, voidedAmount, {
+        rowOf(item, DIFF_KIND.VOIDED, DIFF_STATE.PENDING_ORDER, DIFF_STATE.VOIDED, pending, {
           review: Boolean(result.duplicate),
         }),
       )
       voided += 1
-      voidedKg += voidedAmount
+      voidedKg += pending
     }
     unchanged += result.unchangedRows.length
   }
@@ -240,6 +252,7 @@ function buildProductionImportDiff(previousItems, items, previousRows, currentRo
       toProducingKg: numberOrNull(toProducingKg) ?? 0,
       toStockKg: numberOrNull(toStockKg) ?? 0,
       voidedKg: numberOrNull(voidedKg) ?? 0,
+      shortKg: numberOrNull(shortTotalKg) ?? 0,
     },
     rows,
   }
@@ -300,6 +313,7 @@ export function buildImportDiff(baseline, items, options = {}) {
     initial,
     dataDate,
     businessDate,
+    currentRows,
   })
 }
 
@@ -315,6 +329,7 @@ function buildAggregateImportDiff(
     initial = false,
     dataDate = '',
     businessDate = '',
+    currentRows = [],
   } = {},
 ) {
   if (initial || previous.size === 0) {
@@ -340,6 +355,24 @@ function buildAggregateImportDiff(
   let toProducingKg = 0
   let toStockKg = 0
   let voidedKg = 0
+  let shortTotalKg = 0
+
+  // 没有上一份排期明细时，用本次排期行认领昨天下的单：
+  //   优先「下单日期 = 本次数据日（= 上一业务日）」的行；对不上就退回该 SKU 今天的排期总量。
+  // 口径：只要今天还能按 SKU 匹配到排期行，就算「进了排期」，量差标少下 / 多下；
+  // 只有整个 SKU 一根排期行都没有，才是「未进排期」。
+  const arrivedBySku = new Map()
+  const todayKgBySku = new Map()
+  for (const row of Array.isArray(currentRows) ? currentRows : []) {
+    const skuId = String(row?.skuId ?? '').trim()
+    if (!skuId) continue
+    const weightKg = Number(row?.weightKg)
+    if (!(weightKg > EPSILON)) continue
+    todayKgBySku.set(skuId, (todayKgBySku.get(skuId) ?? 0) + weightKg)
+    const orderDate = String(row?.orderDate ?? '').trim()
+    if (!dataDate || orderDate !== dataDate) continue
+    arrivedBySku.set(skuId, (arrivedBySku.get(skuId) ?? 0) + weightKg)
+  }
 
   for (const item of items ?? []) {
     const after = snapshotOf(item)
@@ -359,54 +392,56 @@ function buildAggregateImportDiff(
     }
 
     const delta = after.producing - before.producing
-    if (Math.abs(delta) < EPSILON) {
-      if (before.pendingKg > EPSILON) {
+    const pending = before.pendingKg
+    const arrived = arrivedBySku.get(after.skuId) ?? 0
+    const todayKg = todayKgBySku.get(after.skuId) ?? 0
+
+    if (pending > EPSILON) {
+      // 只要今天还能按 SKU 匹配到排期行，就算进了排期：实际进多少按排期行算，
+      // 与下单量的差额标「少下」或「多下」，订单不回写。
+      const enteredKg = arrived > EPSILON ? arrived : todayKg
+      if (enteredKg > EPSILON) {
+        const shortKg = Math.max(0, pending - enteredKg)
+        const extraKg = Math.max(0, enteredKg - pending)
         rows.push(
-          rowOf(before, DIFF_KIND.VOIDED, DIFF_STATE.PENDING_ORDER, DIFF_STATE.VOIDED, before.pendingKg),
+          rowOf(after, DIFF_KIND.TO_PRODUCING, DIFF_STATE.PENDING_ORDER, DIFF_STATE.PRODUCING, enteredKg, {
+            shortKg: shortKg > EPSILON ? shortKg : 0,
+            extraKg: extraKg > EPSILON ? extraKg : 0,
+          }),
         )
-        voidedKg += before.pendingKg
-      } else {
-        unchanged += 1
+        toProducingKg += enteredKg
+        shortTotalKg += shortKg
+        if (delta < -EPSILON) {
+          rows.push(rowOf(after, DIFF_KIND.TO_STOCK, DIFF_STATE.PRODUCING, DIFF_STATE.STOCK, -delta))
+          toStockKg += -delta
+        }
+        continue
       }
+      // 一根排期行都没有：整单没进排期。上一份还有在产（老快照）时只标待核实，不自动取消。
+      rows.push(
+        rowOf(before, DIFF_KIND.VOIDED, DIFF_STATE.PENDING_ORDER, DIFF_STATE.VOIDED, pending, {
+          review: before.producing > EPSILON,
+        }),
+      )
+      voidedKg += pending
+      continue
+    }
+
+    if (Math.abs(delta) < EPSILON) {
+      unchanged += 1
       continue
     }
 
     if (delta < 0) {
-      // 生产中的下降是回仓/进仓；昨天没进排期的订单同时作废，两件事都记。
-      const amount = -delta
-      rows.push(rowOf(after, DIFF_KIND.TO_STOCK, DIFF_STATE.PRODUCING, DIFF_STATE.STOCK, amount))
-      toStockKg += amount
-      if (before.pendingKg > EPSILON) {
-        rows.push(
-          rowOf(before, DIFF_KIND.VOIDED, DIFF_STATE.PENDING_ORDER, DIFF_STATE.VOIDED, before.pendingKg),
-        )
-        voidedKg += before.pendingKg
-      }
+      // 生产中的下降是回仓 / 进仓。
+      rows.push(rowOf(after, DIFF_KIND.TO_STOCK, DIFF_STATE.PRODUCING, DIFF_STATE.STOCK, -delta))
+      toStockKg += -delta
       continue
     }
 
-    // 生产中增加：先抵昨天的待排期，超出部分记「外部」（外单 / 提前备货）。
-    const entered = Math.min(before.pendingKg, delta)
-    const extra = delta - entered
-    if (entered > EPSILON) {
-      rows.push(
-        rowOf(after, DIFF_KIND.TO_PRODUCING, DIFF_STATE.PENDING_ORDER, DIFF_STATE.PRODUCING, entered),
-      )
-      toProducingKg += entered
-    }
-    if (extra > EPSILON) {
-      rows.push(
-        rowOf(after, DIFF_KIND.TO_PRODUCING, DIFF_STATE.EXTERNAL, DIFF_STATE.PRODUCING, extra),
-      )
-      toProducingKg += extra
-    }
-    const voided = before.pendingKg - entered
-    if (voided > EPSILON) {
-      rows.push(
-        rowOf(before, DIFF_KIND.VOIDED, DIFF_STATE.PENDING_ORDER, DIFF_STATE.VOIDED, voided),
-      )
-      voidedKg += voided
-    }
+    // 昨天没在本系统下单、今天排期里却冒出量：来源未知（外单 / 提前备货），记「外部」。
+    rows.push(rowOf(after, DIFF_KIND.TO_PRODUCING, DIFF_STATE.EXTERNAL, DIFF_STATE.PRODUCING, delta))
+    toProducingKg += delta
   }
 
   let removed = 0
@@ -440,6 +475,7 @@ function buildAggregateImportDiff(
       toProducingKg: numberOrNull(toProducingKg) ?? 0,
       toStockKg: numberOrNull(toStockKg) ?? 0,
       voidedKg: numberOrNull(voidedKg) ?? 0,
+      shortKg: numberOrNull(shortTotalKg) ?? 0,
     },
     rows,
   }

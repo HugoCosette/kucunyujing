@@ -18,6 +18,7 @@ import {
 import PanelNavigation from '@/components/PanelNavigation.vue'
 import PurchaseSettingsPanel from '@/components/PurchaseSettingsPanel.vue'
 import DataStoragePanel from '@/components/DataStoragePanel.vue'
+import CleaningDictionaryPanel from '@/components/CleaningDictionaryPanel.vue'
 import ScoringSettings from '@/components/ScoringSettings.vue'
 import SpuGradeSettings from '@/components/SpuGradeSettings.vue'
 import DisplayFilterSettings from '@/components/DisplayFilterSettings.vue'
@@ -651,11 +652,13 @@ function handleFileCommand(command) {
 
 const activePanel = ref('strategy')
 
-// 设置页一个壳两个域：左侧分区决定顶部工具条用哪一套。
+// 设置页一个壳：左侧分区决定顶部工具条用哪一套（备货 / 下单 / 数据）。
 const STOCKING_PANELS = ['strategy', 'weights', 'scoring', 'spu', 'display']
 const isStockingPanel = computed(() => STOCKING_PANELS.includes(activePanel.value))
-// 数据存储分区独立成域：它不编辑配置草稿，工具条不显示保存 / 放弃。
-const isDataPanel = computed(() => activePanel.value === 'data')
+// 数据域（字典 + 本机存储）不编辑配置草稿：工具条不显示保存 / 放弃。
+const isDictionaryPanel = computed(() => activePanel.value === 'dictionary')
+const isStoragePanel = computed(() => activePanel.value === 'data')
+const isDataPanel = computed(() => isDictionaryPanel.value || isStoragePanel.value)
 
 // 下单配置的草稿在子组件里；外壳只读它暴露的 dirty / meta，动作走 purchaseCall。
 const purchasePanelRef = ref(null)
@@ -679,7 +682,7 @@ function purchaseCall(method) {
 const route = useRoute()
 onMounted(() => {
   const panel = String(route.query.panel ?? '')
-  const known = [...STOCKING_PANELS, 'vat', 'factories', 'people', 'categories', 'sku-factories', 'data']
+  const known = [...STOCKING_PANELS, 'vat', 'factories', 'people', 'categories', 'sku-factories', 'dictionary', 'data']
   if (known.includes(panel)) activePanel.value = panel
 })
 
@@ -1277,7 +1280,16 @@ function handleProfileMenu(command) {
           <button
             type="button"
             class="rail__item"
-            :class="{ 'is-active': isDataPanel }"
+            :class="{ 'is-active': isDictionaryPanel }"
+            @click="activePanel = 'dictionary'"
+          >
+            <span class="rail__title">SKU 字典与出码率</span>
+            <span class="rail__meta">产品资料 + 出码率</span>
+          </button>
+          <button
+            type="button"
+            class="rail__item"
+            :class="{ 'is-active': isStoragePanel }"
             @click="activePanel = 'data'"
           >
             <span class="rail__title">本机数据存储</span>
@@ -1690,8 +1702,11 @@ function handleProfileMenu(command) {
             :active-panel="activePanel"
           />
 
+          <!-- SKU 字典：内置字典 + 本机覆盖 + 单独导入更新 -->
+          <CleaningDictionaryPanel v-show="isDictionaryPanel" />
+
           <!-- 本机数据存储：占用 / 快照 / 导出备份 -->
-          <DataStoragePanel v-show="isDataPanel" />
+          <DataStoragePanel v-show="isStoragePanel" />
         </div>
       </div>
     </div>

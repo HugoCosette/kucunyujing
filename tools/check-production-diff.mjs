@@ -1,6 +1,6 @@
 // 生产中按行比对自检：node tools/check-production-diff.mjs
 // 覆盖：停留 / 退出 / 新进入 / 部分到账 / 同日新进 + 老出 / 重复行待核实 / 少排 / 多排。
-import { buildImportDiff } from '../src/data/importDiff.js'
+import { buildImportDiff, captureImportBaseline } from '../src/data/importDiff.js'
 import { diffProductionRows } from '../src/data/productionDiff.js'
 import { applyAutoVoid } from '../src/purchase/autoVoid.js'
 import { ORDER_STATUS } from '../src/purchase/validate.js'
@@ -110,30 +110,101 @@ function kinds(diff) {
   check('重复行 · 不自动取消', cancelled.length, 0)
 }
 
-// 7. 少排：进入 2160，作废 240
+// 7. 少排：进入 2160，差额 240 只标「少下」，不生成作废行
 {
   const diff = diffRows([row('A', 'C1', 1000)], [row('A', 'C2', 2160)], 2400, 2400)
   near('少排 · 进入 2160', diff.summary.toProducingKg, 2160)
-  near('少排 · 作废 240', diff.summary.voidedKg, 240)
+  near('少排 · 少下 240', diff.summary.shortKg, 240)
+  near('少排 · 作废 0', diff.summary.voidedKg, 0)
   near('少排 · 进仓 1000', diff.summary.toStockKg, 1000)
-}
-
-// 8. 多排：进入 2400，外部 240
-{
-  const diff = diffRows([row('A', 'C1', 1000)], [row('A', 'C2', 2640)], 2400, 2400)
+  check('少排 · 没有作废行', diff.rows.some((entry) => entry.kind === 'voided'), false)
   check(
-    '多排 · 待排期进入 2400',
-    diff.rows.find((entry) => entry.from === 'pendingOrder')?.amount,
-    2400,
-  )
-  check(
-    '多排 · 外部 240',
-    diff.rows.find((entry) => entry.from === 'external')?.amount,
+    '少排 · 生产中行带少下 240',
+    diff.rows.find((entry) => entry.kind === 'toProducing')?.shortKg,
     240,
   )
+
+  const cancelled = []
+  applyAutoVoid(diff, {
+    orders: [
+      {
+        id: 'o1',
+        skuId: 'A',
+        status: ORDER_STATUS.ACTIVE,
+        quantity: 2400,
+        receivedQty: 0,
+        submittedAt: '2026-01-01T00:00:00.000Z',
+      },
+    ],
+    from: '2026-01-01T00:00:00.000Z',
+    to: '2026-01-02T00:00:00.000Z',
+    cancelOrders: (ids) => cancelled.push(...ids),
+  })
+  check('少排 · 整单不可拆，不取消订单', cancelled.length, 0)
+  check('少排 · 少下仍挂在生产中行', diff.rows.find((entry) => entry.kind === 'toProducing')?.shortKg, 240)
+}
+
+// 7.1 同 SKU 两张单：一张进排期、一张没进 → 只有没进的那张整单作废
+{
+  const diff = diffRows([row('A', 'C1', 1000)], [row('A', 'C2', 2400)], 4800, 4800)
+  near('两张单 · 进入 2400', diff.summary.toProducingKg, 2400)
+  near('两张单 · 少下 2400', diff.summary.shortKg, 2400)
+  near('两张单 · 作废 0（还没匹配到整单）', diff.summary.voidedKg, 0)
+
+  const cancelled = []
+  applyAutoVoid(diff, {
+    orders: [
+      {
+        id: 'o1',
+        skuId: 'A',
+        status: ORDER_STATUS.ACTIVE,
+        quantity: 2400,
+        receivedQty: 0,
+        submittedAt: '2026-01-01T00:00:00.000Z',
+      },
+      {
+        id: 'o2',
+        skuId: 'A',
+        status: ORDER_STATUS.ACTIVE,
+        quantity: 2400,
+        receivedQty: 0,
+        submittedAt: '2026-01-01T01:00:00.000Z',
+      },
+    ],
+    from: '2026-01-01T00:00:00.000Z',
+    to: '2026-01-02T00:00:00.000Z',
+    cancelOrders: (ids) => cancelled.push(...ids),
+  })
+  check('两张单 · 取消先提交的那张', cancelled.join(','), 'o1')
+  check('两张单 · 只剩一条作废行', diff.rows.filter((entry) => entry.kind === 'voided').length, 1)
+  check('两张单 · 作废 2400', diff.rows.find((entry) => entry.kind === 'voided')?.amount, 2400)
+  check('两张单 · 少下清零', diff.rows.find((entry) => entry.kind === 'toProducing')?.shortKg, 0)
+}
+
+// 8. 多排：实际进排期 2640，并成一行标「多下 240」（不再单列外部）
+{
+  const diff = diffRows([row('A', 'C1', 1000)], [row('A', 'C2', 2640)], 2400, 2400)
+  const producing = diff.rows.find((entry) => entry.from === 'pendingOrder')
+  check('多排 · 一行进排期 2640（实际量）', producing?.amount, 2640)
+  check('多排 · 标注多下 240', producing?.extraKg, 240)
+  check('多排 · 少下 0', producing?.shortKg, 0)
+  check('多排 · 没有单独的外部行', diff.rows.some((entry) => entry.from === 'external'), false)
   near('多排 · 进入生产合计 2640', diff.summary.toProducingKg, 2640)
   near('多排 · 作废 0', diff.summary.voidedKg, 0)
   near('多排 · 进仓 1000', diff.summary.toStockKg, 1000)
+}
+
+// 8.1 昨天没下单、今天排期里出现新批次：这才是「外部」（外单 / 提前备货）
+{
+  const baseline = {
+    items: new Map([['A', { skuId: 'A', producing: 0, pendingKg: 0 }]]),
+    productionRows: [],
+  }
+  const diff = buildImportDiff(baseline, [{ skuId: 'A', producing: 1200 }], {
+    productionRows: [row('A', 'C9', 1200)],
+  })
+  check('外部 · 一行 1200', diff.rows.find((entry) => entry.from === 'external')?.amount, 1200)
+  check('外部 · 没有多下标注', diff.rows.some((entry) => entry.extraKg > 0), false)
 }
 
 // 9. 新 SKU 无昨日已下单：记新增
@@ -150,7 +221,97 @@ function kinds(diff) {
   near('新增 SKU · 进仓 0', diff.summary.toStockKg, 0)
 }
 
-// 10. 清洗引擎输出排期明细（生产卡号 / 下单日期 / 进仓日期 / 染厂 / 重量）
+// 10. 上一份快照没有排期明细（升级前的旧快照）：聚合口径的作废不自动执行
+{
+  const baseline = captureImportBaseline(
+    [
+      { skuId: 'A', producing: 1200 },
+      { skuId: 'B', producing: 0 },
+    ],
+    new Map([
+      ['A', 1200],
+      ['B', 1200],
+    ]),
+    [],
+  )
+  const diff = buildImportDiff(baseline, [
+    { skuId: 'A', producing: 1200 },
+    { skuId: 'B', producing: 0 },
+  ])
+  const voidedA = diff.rows.find((entry) => entry.skuId === 'A' && entry.kind === 'voided')
+  const voidedB = diff.rows.find((entry) => entry.skuId === 'B' && entry.kind === 'voided')
+  check('旧快照 · 有在产的 SKU 作废标待核实', voidedA?.review, true)
+  check('旧快照 · 本来就没有在产的 SKU 仍可直接作废', voidedB?.review, false)
+
+  const orders = ['A', 'B'].map((skuId, index) => ({
+    id: `o${index + 1}`,
+    skuId,
+    status: ORDER_STATUS.ACTIVE,
+    quantity: 1200,
+    receivedQty: 0,
+    submittedAt: '2026-01-01T00:00:00.000Z',
+  }))
+  const cancelled = []
+  applyAutoVoid(diff, {
+    orders,
+    from: '2026-01-01T00:00:00.000Z',
+    to: '2026-01-02T00:00:00.000Z',
+    cancelOrders: (ids) => cancelled.push(...ids),
+  })
+  check('旧快照 · 只取消确定没进排期的单', cancelled.join(','), 'o2')
+}
+
+// 10.1 上一份没有排期明细，但本次排期行带「下单日期 = 数据日」：仍能认出昨天下的单进了排期
+{
+  const baseline = captureImportBaseline(
+    [{ skuId: 'A', producing: 1200 }],
+    new Map([['A', 1200]]),
+    [],
+  )
+  const diff = buildImportDiff(baseline, [{ skuId: 'A', producing: 1200 }], {
+    dataDate: '2026-01-02',
+    productionRows: [row('A', 'C2', 1200, { orderDate: '2026-01-02' })],
+  })
+  near('无上一份明细 · 进入生产 1200', diff.summary.toProducingKg, 1200)
+  near('无上一份明细 · 作废 0', diff.summary.voidedKg, 0)
+  check('无上一份明细 · 没有作废行', diff.rows.some((entry) => entry.kind === 'voided'), false)
+  check('无上一份明细 · 没有待核实行', diff.rows.some((entry) => entry.review), false)
+}
+
+// 10.2 上一份没有排期明细、本次排期有行但下单日期对不上：仍然算进了排期（按该 SKU 今天的排期总量）
+{
+  const baseline = captureImportBaseline(
+    [{ skuId: 'A', producing: 1200 }],
+    new Map([['A', 1200]]),
+    [],
+  )
+  const diff = buildImportDiff(baseline, [{ skuId: 'A', producing: 1200 }], {
+    dataDate: '2026-01-02',
+    productionRows: [row('A', 'C2', 1200, { orderDate: '2025-12-30' })],
+  })
+  const producing = diff.rows.find((entry) => entry.kind === 'toProducing')
+  check('无明细 · 匹配到 SKU 就算进排期', producing?.amount, 1200)
+  check('无明细 · 没有作废行', diff.rows.some((entry) => entry.kind === 'voided'), false)
+}
+
+// 10.3 上一份没有排期明细时，多下同样并进一行标注
+{
+  const baseline = captureImportBaseline(
+    [{ skuId: 'A', producing: 0 }],
+    new Map([['A', 2400]]),
+    [],
+  )
+  const diff = buildImportDiff(baseline, [{ skuId: 'A', producing: 2880 }], {
+    dataDate: '2026-01-02',
+    productionRows: [row('A', 'C2', 2880, { orderDate: '2026-01-02' })],
+  })
+  const producing = diff.rows.find((entry) => entry.kind === 'toProducing')
+  check('无明细多下 · 实际 2880', producing?.amount, 2880)
+  check('无明细多下 · 多下 480', producing?.extraKg, 480)
+  check('无明细多下 · 没有外部行', diff.rows.some((entry) => entry.from === 'external'), false)
+}
+
+// 11. 清洗引擎输出排期明细（生产卡号 / 下单日期 / 进仓日期 / 染厂 / 重量）
 {
   const { productionRows } = await runCleaning({
     readRecords: (source, fields, handle) => {

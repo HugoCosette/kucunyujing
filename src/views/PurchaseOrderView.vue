@@ -25,11 +25,9 @@ import {
   categoryForSku,
   FILL_LOW_RATIO,
   fillTone,
-  findFactoryById,
   planOrderQuantity,
   resolveVatRule,
 } from '@/purchase'
-import { saveWorkbook } from '@/utils/xlsxWrite'
 
 // 采购下单页 = 两个子面板：下单面板（拆单 + 确认）与下单历史（查询 / 删除流水）。
 // 列表直接由主面板的「需安排 > 0」派生：需安排就是"哪些 SKU 要下、下多少"的唯一来源。
@@ -341,73 +339,6 @@ async function confirmAllDrafts() {
 
 // 待下单清单导出（原来挂主面板「本次采购清单」弹窗，清单删掉后搬到这里）：
 // 第一张表给采购看需安排与缸数建议，第二张表给染厂 / 跟单看已填的分单明细。
-function exportPurchaseRows() {
-  if (rows.value.length === 0) {
-    ElMessage.warning('还没有待下单的 SKU')
-    return
-  }
-
-  const summaryRows = [
-    ['品名', '颜色', '树形分类', '需安排', '缸数', '每缸公斤', '建议下单', '累积下单', '到货', '待收', '分单数量'],
-  ]
-  const detailRows = [
-    ['品名', '颜色', '树形分类', '染厂', '分单人员', '下单方式', '缸数', '缸型（公斤）', '下单量（公斤）', '到货', '待收', '备注'],
-  ]
-
-  for (const row of rows.value) {
-    const orders = purchaseStore.orderSummary(row.skuId)
-    const plan = row.suggestion ?? {}
-    summaryRows.push([
-      row.product,
-      row.color,
-      row.treeCategory,
-      row.planned,
-      plan.vatCount ?? '',
-      plan.kgPerVat ?? '',
-      Number(plan.rounded) || 0,
-      orders.total,
-      orders.received,
-      orders.pending,
-      orders.count,
-    ])
-
-    for (const entry of orders.orders) {
-      const factoryName =
-        entry.factoryName || findFactoryById(purchaseStore.settings, entry.factoryId)?.name || ''
-      detailRows.push([
-        row.product,
-        row.color,
-        row.treeCategory,
-        factoryName,
-        entry.assignee,
-        entry.quantityMode === 'kg' ? '按公斤' : '按缸',
-        entry.vatCount ?? '',
-        entry.kgPerVat ?? '',
-        entry.quantity,
-        entry.receivedQty ?? 0,
-        Math.max(0, (Number(entry.quantity) || 0) - (Number(entry.receivedQty) || 0)),
-        entry.note,
-      ])
-    }
-  }
-
-  const sheets = [
-    { name: '待下单清单', rows: summaryRows, widths: [24, 14, 18, 12, 10, 12, 12, 12, 10, 10, 10] },
-  ]
-  if (detailRows.length > 1) {
-    sheets.push({ name: '分单明细', rows: detailRows, widths: [24, 14, 18, 16, 12, 12, 8, 12, 14, 10, 10, 24] })
-  }
-
-  const timestamp = new Date().toLocaleString('sv-SE').replace(/[: ]/g, '-')
-  try {
-    saveWorkbook(sheets, `待下单清单-${timestamp}.xlsx`)
-    ElMessage.success('待下单清单已导出')
-  } catch (error) {
-    console.error('Failed to export purchase rows', error)
-    ElMessage.error(`导出失败：${error instanceof Error ? error.message : '未知错误'}`)
-  }
-}
-
 // 已确认订单导出（三档：本次确认批次 / 今日 / 自定义日期范围）。
 // 取数与筛选都和下单历史页同一份（history + historyExport），导出的表格结构完全一致。
 function exportConfirmedOrders({ from = '', to = '', status = 'active', batchId = '', scopeLabel = '' } = {}) {
@@ -713,14 +644,6 @@ const progressTitle = computed(() => {
             >
               未下单
               <b>{{ progress.pending }}</b>
-            </button>
-            <button
-              type="button"
-              class="po-filter po-export"
-              title="导出待下单清单（需安排 / 缸数建议 + 已填分单明细）"
-              @click="exportPurchaseRows"
-            >
-              导出待下单
             </button>
           </div>
           <div class="po-list__scroll" @scroll="syncPoLink">
@@ -1294,11 +1217,6 @@ const progressTitle = computed(() => {
   border-color: var(--industrial-replenish);
   background: #fbf3e4;
   color: #8a6a2f;
-}
-
-.po-export:hover {
-  border-color: var(--industrial-primary);
-  color: var(--industrial-primary);
 }
 
 /* ---------- 「导出已确认订单」日期范围弹窗 ---------- */

@@ -383,7 +383,79 @@ export function getSplitSourceRoles() {
 }
 
 /* ================================================================
- * 三、通用工具
+ * 三、字典：只读产品资料 / 出码率，供设置页单独维护清洗缓存
+ * ================================================================ */
+
+/**
+ * 只读「出码率」一张表，按清洗口径产出字典行（品名 → 码/公斤）。
+ * 品名为空或出码率 <= 0 的行丢掉；品名按清洗口径归一化后去重，输出仍用原文。
+ * @param {{readRecords: (source: object, fields: string[], handle: Function) => Promise<void>}} options
+ * @returns {Promise<Array<{品名: string, 出码率: number}>>}
+ */
+export async function readRatesDictionary({ readRecords } = {}) {
+  if (typeof readRecords !== 'function') throw new Error('readRatesDictionary 需要传入 readRecords')
+  const source = normalizeSources().find((entry) => entry.role === 'lookup')
+  if (!source) return []
+
+  const rates = new Map()
+  await readRecords(source, sourceFields(source), (row) => {
+    const name = textValue(row['品名'])
+    const key = normalizeKeyText(name)
+    const rate = toNumber(row['出码率'])
+    if (key && rate > 0 && !rates.has(key)) rates.set(key, { 品名: name, 出码率: rate })
+  })
+
+  return [...rates.values()].sort((left, right) => left.品名.localeCompare(right.品名, 'zh-CN'))
+}
+
+/**
+ * 只读「产品资料」一张表，按清洗口径产出字典行（只保留能换算成公斤的 SKU）。
+ * rates 是品名维度的兜底出码率：产品资料没带出码率列时，用它判断「码」单位能否换算。
+ * @param {{readRecords: Function, rates?: Array<{品名: string, 出码率: number}>}} options
+ * @returns {Promise<Array<{品名: string, 颜色: string, 单位: string, 树形分类: string}>>}
+ */
+export async function buildProductDictionary({ readRecords, rates = [] } = {}) {
+  if (typeof readRecords !== 'function') throw new Error('buildProductDictionary 需要传入 readRecords')
+  const source = normalizeSources().find((entry) => entry.role === 'base')
+  if (!source) return []
+
+  const ratesByProduct = new Map()
+  for (const entry of rates ?? []) {
+    const key = normalizeKeyText(cellText(entry?.品名))
+    const rate = toNumber(entry?.出码率)
+    if (key && rate > 0) ratesByProduct.set(key, rate)
+  }
+
+  const builder = createBaseBuilder(source)
+  await readRecords(source, sourceFields(source), (row) => {
+    const key = normalizeKeyText(cellText(row['品名']) || cellText(row['产品名']))
+    row['出码率'] = ratesByProduct.get(key) ?? null
+    builder.add(row)
+  })
+  const base = builder.finish()
+
+  return base.keys
+    .map((key) => {
+      const values = base.index.get(key) ?? {}
+      const parts = key.split('|')
+      const product = parts[0]
+      const color = parts.slice(1).join('|')
+      return {
+        品名: product,
+        颜色: color,
+        单位: cellText(values['单位']) === '码' ? '码' : '公斤',
+        树形分类: cellText(values['树形分类']),
+      }
+    })
+    .sort((left, right) => {
+      if (left.品名 !== right.品名) return left.品名 < right.品名 ? -1 : 1
+      if (left.颜色 !== right.颜色) return left.颜色 < right.颜色 ? -1 : 1
+      return 0
+    })
+}
+
+/* ================================================================
+ * 四、通用工具
  * ================================================================ */
 
 /** 单元格文本：空值 → ""，其余转字符串并去除首尾空白（含全角空格） */
