@@ -1,4 +1,4 @@
-import { CUSTOMER_EXCLUSIVE, CUSTOMER_FLOW, SALES_WINDOW_DEFAULTS } from './constants.js'
+import { CUSTOMER_EXCLUSIVE, CUSTOMER_FLOW, SALES_WINDOW_DEFAULTS, SALES_WINDOW_MAX_MONTHS } from './constants.js'
 import { getAutoModes, getManualModes, getSalesWeights, normalizeConfig } from './validate.js'
 
 const DAYS_PER_MONTH = 30
@@ -9,37 +9,33 @@ function toOverrideMap(overrides) {
   return new Map()
 }
 
-// 基准月缺省时退化为「该 SKU 最后一个有销量的月份」，避免整行拿不到销量。
-function lastActiveMonth(counts) {
-  for (let index = counts.length - 1; index >= 0; index -= 1) {
-    if (Number(counts[index]) > 0) return index + 1
-  }
-  return 0
-}
-
-// 加权月销量 = Σ(最近 N 个月的月均 × 该档权重)；默认 1 / 3 / 12 三档即
+// 加权月销量 = Σ(基准月往前 N 个月的月均 × 该档权重)；默认 1 / 3 / 12 三档即
 // 近1个月 ×w1 + 近3个月月均 ×w3 + 近12个月月均 ×w12。
-// 缺失月份按 0 计入（与「12 个月全平均、含 0」的口径一致）。
-export function weightedMonthlySales(counts, baselineMonth, weights) {
+// counts 是「旧 → 新」的滚动月桶，baseIndex 是基准月（最近一个完整自然月）的下标；
+// 缺失月份按 0 计入（分母固定 N，与「12 个月全平均、含 0」的口径一致）。
+export function weightedMonthlySales(counts, baseIndex, weights) {
   if (!Array.isArray(counts) || counts.length === 0) return null
+  const lastIndex = counts.length - 1
   const base =
-    Number.isFinite(baselineMonth) && baselineMonth > 0
-      ? Math.min(Math.trunc(baselineMonth), counts.length)
-      : lastActiveMonth(counts)
-  if (!base) return 0
+    Number.isFinite(baseIndex) && baseIndex >= 0
+      ? Math.min(Math.trunc(baseIndex), lastIndex)
+      : lastIndex
 
   const entries = Array.isArray(weights) && weights.length > 0 ? weights : SALES_WINDOW_DEFAULTS
   let total = 0
   for (const entry of entries) {
-    const months = Math.min(Math.max(Math.trunc(Number(entry?.months)) || 0, 1), counts.length)
+    const months = Math.min(
+      Math.max(Math.trunc(Number(entry?.months)) || 0, 1),
+      SALES_WINDOW_MAX_MONTHS,
+    )
     const weight = Number(entry?.weight)
     if (!Number.isFinite(weight) || weight === 0) continue
 
     let sum = 0
     for (let offset = 0; offset < months; offset += 1) {
-      const month = base - offset
-      if (month < 1) break
-      const value = Number(counts[month - 1])
+      const index = base - offset
+      if (index < 0) break
+      const value = Number(counts[index])
       if (Number.isFinite(value)) sum += value
     }
     total += weight * (sum / months)
@@ -81,10 +77,10 @@ function createResult(overrides = {}) {
   }
 }
 
-function evaluateManual(item, mode, override, weights, baselineMonth) {
+function evaluateManual(item, mode, override, weights, baseIndex) {
   const behavior = mode.behavior
   const coefficients = behavior === 'custom' ? override.coefficients ?? mode.defaultCoefficients ?? null : null
-  const monthlySales = weightedMonthlySales(item?.monthSales, baselineMonth, weights)
+  const monthlySales = weightedMonthlySales(item?.monthSales, baseIndex, weights)
 
   return createResult({
     modeKey: mode.id,
@@ -106,13 +102,11 @@ function evaluateManual(item, mode, override, weights, baselineMonth) {
 
 // 建一次评估器跑全部 SKU：手动清单命中即短路，不参与自动判定。
 // options.manualOverrides 为手动清单（skuId → { modeId, coefficients }）。
-// options.baselineMonth 为「近 N 个月」的基准月（数据里最后一个有销量的月份）。
+// options.baseIndex 为「近 N 个月」基准月（最近一个完整自然月）在月桶数组里的下标。
 export function createEvaluator(config, options = {}) {
   const normalized = normalizeConfig(config)
   const weights = getSalesWeights(normalized)
-  const baselineMonth = Number.isFinite(options.baselineMonth)
-    ? options.baselineMonth
-    : null
+  const baseIndex = Number.isFinite(options.baseIndex) ? options.baseIndex : null
   const manualModesById = new Map(getManualModes(normalized).map((mode) => [mode.id, mode]))
   const autoModes = getAutoModes(normalized)
   const overrides = toOverrideMap(options.manualOverrides)
@@ -122,7 +116,7 @@ export function createEvaluator(config, options = {}) {
     const override = skuId ? overrides.get(skuId) : null
     if (override?.modeId) {
       const manualMode = manualModesById.get(override.modeId)
-      if (manualMode) return evaluateManual(item, manualMode, override, weights, baselineMonth)
+      if (manualMode) return evaluateManual(item, manualMode, override, weights, baseIndex)
     }
 
     const rawMonthlyAvg = Number(item?.monthlyAvgCount)
@@ -130,7 +124,7 @@ export function createEvaluator(config, options = {}) {
     const mode = matchMode(autoModes, monthlyAvg)
     if (!mode) return createResult()
 
-    const monthlySales = weightedMonthlySales(item?.monthSales, baselineMonth, weights)
+    const monthlySales = weightedMonthlySales(item?.monthSales, baseIndex, weights)
     const category = String(item?.category ?? '').trim()
     const exclusive = mode.splitByCustomer && Number(item?.activeCustomers) === 1
     const customerKind = exclusive ? CUSTOMER_EXCLUSIVE : CUSTOMER_FLOW
@@ -155,7 +149,7 @@ export function createEvaluator(config, options = {}) {
     })
   }
 
-  return { evaluate, modes: autoModes, config: normalized, baselineMonth }
+  return { evaluate, modes: autoModes, config: normalized, baseIndex }
 }
 
 // 计算时取值用：先抄一份再评估，绝不写回 store 里的原始行。
@@ -198,18 +192,25 @@ export function summarizeEvaluation(items, config, options = {}) {
   return { counts, flowCounts, exclusiveCounts, total: items.length }
 }
 
-// 数据里最后一个有销量的月份：作为「近 N 个月」的基准月。
-export function findBaselineMonth(rows) {
-  let baseline = 0
-  for (const row of rows ?? []) {
-    const counts = row?.monthSales
-    if (!Array.isArray(counts)) continue
-    for (let index = counts.length - 1; index >= 0; index -= 1) {
-      if (Number(counts[index]) > 0) {
-        baseline = Math.max(baseline, index + 1)
-        break
-      }
-    }
+// 基准月下标：最近一个完整自然月。数据截止日是月末 → 当月，否则上一个月；
+// 该月不在月桶里时退回「不晚于它的最近一个桶」。没有数据截止日时用最后一个桶。
+export function resolveBaseMonthIndex(monthKeys, dataDate) {
+  if (!Array.isArray(monthKeys) || monthKeys.length === 0) return -1
+  const matched = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dataDate ?? ''))
+  if (!matched) return monthKeys.length - 1
+
+  const year = Number(matched[1])
+  const month = Number(matched[2])
+  const day = Number(matched[3])
+  const lastDay = new Date(year, month, 0).getDate()
+  let key = `${year}-${String(month).padStart(2, '0')}`
+  if (day !== lastDay) {
+    const previous = new Date(year, month - 2, 1)
+    key = `${previous.getFullYear()}-${String(previous.getMonth() + 1).padStart(2, '0')}`
   }
-  return baseline
+
+  for (let index = monthKeys.length - 1; index >= 0; index -= 1) {
+    if (String(monthKeys[index]) <= key) return index
+  }
+  return 0
 }

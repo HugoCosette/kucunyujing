@@ -3,7 +3,6 @@ import { defineStore } from 'pinia'
 import { initialInventoryItems } from '@/data/inventoryItems'
 import { applyPlanLayer } from '@/data/serialize'
 import { HEAT_FACTOR_FIELDS } from '@/data/quantityFields'
-import { findBaselineMonth } from '@/stocking'
 import { composeProductColorSkuId } from '@/utils/inventory'
 import { businessDate, setBusinessDate } from '@/utils/businessClock'
 import { dayRangeOf, localDateKey } from '@/utils/dayRange'
@@ -16,9 +15,12 @@ import { usePurchaseStore } from './purchase'
 // 让模式判定、评分、销售表与 SKU 弹窗在未导入 Excel 时也能像导入数据一样使用；导入后一律以 Excel 为准。
 // 演示数据按「公斤」计量（公斤系数 = 1），销量与条数同值，且只落在最近 N 个动销月份。
 // 周销量按「周消耗 = 月均条数 ÷ 4」折算，月均条数覆盖 5 个模式：热销 / 常规 / 按量 / 尾货 / 滞销。
-// 演示数据只到 11 月（当前数据月）：12 月还没有发生，销售表与弹窗都不出 12 月的数据。
+// 演示数据只到 2026 年 11 月（当前数据月）：12 月还没有发生，销售表与弹窗都不出 12 月的数据。
 const DEMO_LAST_MONTH = 11
-const DEMO_MONTHS = Array.from({ length: DEMO_LAST_MONTH }, (_, index) => index + 1)
+const DEMO_MONTH_KEYS = Array.from(
+  { length: DEMO_LAST_MONTH },
+  (_, index) => `2026-${String(index + 1).padStart(2, '0')}`,
+)
 const DEMO_METRIC_FIELDS = HEAT_FACTOR_FIELDS.map(({ field }) => field)
 
 // 演示 SKU 的树形分类：与下单设置里的分类同名，采购下单按它取分单人员；
@@ -193,9 +195,9 @@ function createDemoSalesSheet(items) {
   return {
     fileName: '演示数据（模拟）',
     sheetName: '销售表',
-    months: [...DEMO_MONTHS],
+    monthKeys: [...DEMO_MONTH_KEYS],
     metricFields: [...DEMO_METRIC_FIELDS],
-    baselineMonth: findBaselineMonth(items),
+    baseIndex: DEMO_LAST_MONTH - 1,
     bySku,
   }
 }

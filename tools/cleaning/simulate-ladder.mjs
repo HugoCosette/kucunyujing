@@ -698,7 +698,7 @@ function checkVatAligned(label, suggested, rule) {
 
 async function selfCheck(catalog, outDir) {
   console.log('\n自检：按剧本逐日跑清洗引擎 + 在途口径…')
-  const evaluator = createEvaluator(createDefaultConfig(), { baselineMonth: null })
+  const evaluator = createEvaluator(createDefaultConfig(), { baseIndex: null })
   const firstBusinessDate = dateTextFromSerial(
     excelSerial(WINDOW_START.year, WINDOW_START.month, WINDOW_START.day),
   )

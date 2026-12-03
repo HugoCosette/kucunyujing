@@ -32,7 +32,6 @@ import {
   createDefaultManualMode,
   createDefaultSalesWeights,
   exportConfigFile,
-  findBaselineMonth,
   findDanglingSkuIds,
   importConfigFile,
   normalizeConfig,
@@ -293,10 +292,10 @@ function handleHistoryShortcut(event) {
 
 onMounted(() => document.addEventListener('keydown', handleHistoryShortcut))
 
-// 「近 N 个月」的基准月：数据里最后一个有销量的月份。
-const baselineMonth = computed(() => {
-  const month = inventoryStore.salesSheet?.baselineMonth
-  return Number.isFinite(month) && month > 0 ? month : findBaselineMonth(inventoryItems)
+// 「近 N 个月」的基准月：最近一个完整自然月（导入时算好存在 salesSheet 上）。
+const baseIndex = computed(() => {
+  const index = inventoryStore.salesSheet?.baseIndex
+  return Number.isFinite(index) && index >= 0 ? index : null
 })
 
 // 模式命中分布：配置改动后延迟重算，避免逐键全量评估。
@@ -309,7 +308,7 @@ function scheduleDistribution() {
     distributionTimer = 0
     distribution.value = summarizeEvaluation(inventoryItems, configDraft.value, {
       manualOverrides: stockingStore.manualOverrides,
-      baselineMonth: baselineMonth.value,
+      baseIndex: baseIndex.value,
     })
   }, 250)
 }

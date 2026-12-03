@@ -665,7 +665,7 @@ async function main() {
 
   if (options.check) {
     console.log('\n自检：拿 day-01 与最后一天跑一遍真实清洗 + 对账…')
-    const evaluator = createEvaluator(createDefaultConfig(), { baselineMonth: null })
+    const evaluator = createEvaluator(createDefaultConfig(), { baseIndex: null })
     for (const day of [1, options.days]) {
       const dir = join(outDir, `day-${String(day).padStart(2, '0')}`)
       const cleaned = await runCleaningSource(dir)

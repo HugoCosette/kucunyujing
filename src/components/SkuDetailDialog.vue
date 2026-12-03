@@ -24,6 +24,8 @@ import { orderSummaryOf } from '@/purchase/resolve'
 import { calculateInventoryRow, getSuggestedPlanned } from '@/utils/inventory'
 import { QUANTITY_MAX, vQuantityDigits } from '@/utils/quantityInput'
 import { evaluateRowHealth } from '@/utils/skuHealth'
+import { monthLabel } from '@/data/salesFields'
+import { businessTodayKey } from '@/utils/businessClock'
 
 const props = defineProps({
   // 传主面板行或原始 SKU 行都行：评估只读取因子字段，不依赖派生值。
@@ -70,9 +72,9 @@ const dialogVisible = computed({
 })
 
 // 模式 / 系数按当前配置现算，与主面板、配置页同一套口径。
-const baselineMonth = computed(() => {
-  const month = inventoryStore.salesSheet?.baselineMonth
-  return Number.isFinite(month) && month > 0 ? month : null
+const baseIndex = computed(() => {
+  const index = inventoryStore.salesSheet?.baseIndex
+  return Number.isFinite(index) && index >= 0 ? index : null
 })
 const evaluated = computed(() =>
   props.item
@@ -80,7 +82,7 @@ const evaluated = computed(() =>
         props.item,
         createEvaluator(stockingStore.config, {
           manualOverrides: stockingStore.manualOverrides,
-          baselineMonth: baselineMonth.value,
+          baseIndex: baseIndex.value,
         }),
       )
     : null,
@@ -269,7 +271,8 @@ const ChartIcon = () =>
   ])
 
 const salesSheet = computed(() => inventoryStore.salesSheet)
-const months = computed(() => salesSheet.value?.months ?? [])
+const monthKeys = computed(() => salesSheet.value?.monthKeys ?? [])
+const monthLabels = computed(() => monthKeys.value.map((key) => monthLabel(key)))
 const salesOfSku = computed(() => {
   const skuId = props.item?.skuId
   if (!skuId) return null
@@ -300,6 +303,8 @@ const scoring = computed(() => {
     salesEntry: salesOfSku.value,
     config: stockingStore.config.scoring,
     bulkHealthScoring: bulkHealthScoring.value,
+    monthKeys: monthKeys.value,
+    atKey: businessTodayKey(),
   })
 })
 // 按量模式没有「得分」，tooltip 里直接给出该项的判定规则。
@@ -325,10 +330,10 @@ const orderedDimensions = computed(() => {
   )
 })
 const salesData = computed(() =>
-  months.value.map((month) => salesOfSku.value?.sales?.[month - 1] ?? null),
+  monthKeys.value.map((_, index) => salesOfSku.value?.sales?.[index] ?? null),
 )
 const countData = computed(() =>
-  months.value.map((month) => salesOfSku.value?.counts?.[month - 1] ?? null),
+  monthKeys.value.map((_, index) => salesOfSku.value?.counts?.[index] ?? null),
 )
 // —— 需安排 + 采纳（弹窗里直接补货）——
 // 建议值与主面板「需安排」占位同一口径：补到正常库存（绿区中位）的差额（公斤，精准到个位）。
@@ -492,27 +497,27 @@ watch(
 )
 
 const hasSalesData = computed(
-  () => months.value.length > 0 && salesData.value.some((value) => value !== null),
+  () => monthKeys.value.length > 0 && salesData.value.some((value) => value !== null),
 )
 const orderData = computed(() =>
-  months.value.map((month) => salesOfSku.value?.orders?.[month - 1] ?? null),
+  monthKeys.value.map((_, index) => salesOfSku.value?.orders?.[index] ?? null),
 )
 const hasOrderData = computed(
-  () => months.value.length > 0 && orderData.value.some((value) => value !== null),
+  () => monthKeys.value.length > 0 && orderData.value.some((value) => value !== null),
 )
 // —— 月度客户数（当月客户数柱 / 累计客户数线 / 客户CR5率线） ——
-// 客户维度按月列由清洗引擎输出（销售表「N月客户数 / N月累计客户数 / N月客户CR5率」）。
+// 客户维度按月列由清洗引擎输出（销售表「YYYY-MM客户数 / YYYY-MM累计客户数 / YYYY-MM客户CR5率」）。
 const customerData = computed(() =>
-  months.value.map((month) => salesOfSku.value?.customers?.[month - 1] ?? null),
+  monthKeys.value.map((_, index) => salesOfSku.value?.customers?.[index] ?? null),
 )
 const cumulativeCustomerData = computed(() => {
-  const explicit = months.value.map(
-    (month) => salesOfSku.value?.cumulativeCustomers?.[month - 1] ?? null,
+  const explicit = monthKeys.value.map(
+    (_, index) => salesOfSku.value?.cumulativeCustomers?.[index] ?? null,
   )
   if (explicit.some((value) => value !== null)) return explicit
   // 旧销售表没有累计列时，用当月客户数做兜底累加（只覆盖当前月份范围，属近似值）
   let running = 0
-  return months.value.map((month, index) => {
+  return monthKeys.value.map((_, index) => {
     const value = customerData.value[index]
     if (value === null || value === undefined) return null
     running += value
@@ -520,11 +525,11 @@ const cumulativeCustomerData = computed(() => {
   })
 })
 const cr5MonthData = computed(() =>
-  months.value.map((month) => salesOfSku.value?.cr5ByMonth?.[month - 1] ?? null),
+  monthKeys.value.map((_, index) => salesOfSku.value?.cr5ByMonth?.[index] ?? null),
 )
 const hasCustomerData = computed(
   () =>
-    months.value.length > 0 &&
+    monthKeys.value.length > 0 &&
     [...customerData.value, ...cumulativeCustomerData.value, ...cr5MonthData.value].some(
       (value) => value !== null,
     ),
@@ -555,42 +560,42 @@ const orderTotalText = computed(() => {
   if (!Number.isFinite(value)) return '--'
   return `${Math.round(value).toLocaleString('zh-CN')} 单`
 })
-// 累计销量按月：优先用清洗出的「N月累计销量」（跨年累积）；旧销售表没有该列时按当月销量兜底累加。
+// 累计销量按月：优先用清洗出的「YYYY-MM累计销量」（跨年累积）；旧销售表没有该列时按当月销量兜底累加。
 const cumulativeSalesMonthData = computed(() => {
-  const explicit = months.value.map(
-    (month) => salesOfSku.value?.cumulativeSalesByMonth?.[month - 1] ?? null,
+  const explicit = monthKeys.value.map(
+    (_, index) => salesOfSku.value?.cumulativeSalesByMonth?.[index] ?? null,
   )
   if (explicit.some((value) => value !== null)) return explicit
   let running = 0
-  return months.value.map((month, index) => {
+  return monthKeys.value.map((_, index) => {
     const value = salesData.value[index]
     if (value === null || value === undefined) return null
     running += value
     return Number(running.toFixed(2))
   })
 })
-// 累计订单数按月：口径同累积销量（优先「N月累计订单数」，旧销售表按当月订单数兜底累加）。
+// 累计订单数按月：口径同累积销量（优先「YYYY-MM累计订单数」，旧销售表按当月订单数兜底累加）。
 const cumulativeOrdersMonthData = computed(() => {
-  const explicit = months.value.map(
-    (month) => salesOfSku.value?.cumulativeOrdersByMonth?.[month - 1] ?? null,
+  const explicit = monthKeys.value.map(
+    (_, index) => salesOfSku.value?.cumulativeOrdersByMonth?.[index] ?? null,
   )
   if (explicit.some((value) => value !== null)) return explicit
   let running = 0
-  return months.value.map((month, index) => {
+  return monthKeys.value.map((_, index) => {
     const value = orderData.value[index]
     if (value === null || value === undefined) return null
     running += value
     return Number(running.toFixed(2))
   })
 })
-// 累积条数按月：口径同累积销量（优先「N月累计条数」，旧销售表按当月条数兜底累加）。
+// 累积条数按月：口径同累积销量（优先「YYYY-MM累计条数」，旧销售表按当月条数兜底累加）。
 const cumulativeCountMonthData = computed(() => {
-  const explicit = months.value.map(
-    (month) => salesOfSku.value?.cumulativeCountByMonth?.[month - 1] ?? null,
+  const explicit = monthKeys.value.map(
+    (_, index) => salesOfSku.value?.cumulativeCountByMonth?.[index] ?? null,
   )
   if (explicit.some((value) => value !== null)) return explicit
   let running = 0
-  return months.value.map((month, index) => {
+  return monthKeys.value.map((_, index) => {
     const value = countData.value[index]
     if (value === null || value === undefined) return null
     running += value
@@ -922,7 +927,7 @@ function buildChartOption() {
     grid: { left: 4, right: 4, top: 14, bottom: 0, containLabel: true },
     xAxis: {
       type: 'category',
-      data: months.value.map((month) => `${month}月`),
+      data: monthLabels.value,
       axisTick: { show: false },
       axisLine: { lineStyle: { color: '#aab6be' } },
       axisLabel: { color: '#65737c', fontSize: 11 },

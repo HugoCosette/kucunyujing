@@ -464,12 +464,14 @@ function printStats(stats) {
   const { base, joins } = stats;
   console.log(`[${base.label}] 基准 SKU ${base.keyCount} 个（重复丢弃 ${base.duplicatedRows} 行）`);
   for (const join of joins) {
-    const yearText = join.monthlyYear ? `，按月列统计年份 ${join.monthlyYear}` : "";
+    const rangeText = join.salesRange
+      ? `，按月列 ${join.salesRange.from} ~ ${join.salesRange.to}（${join.salesRange.months} 个月）`
+      : "";
     const incompleteText = join.incompleteRows ? `，主键缺字段忽略 ${join.incompleteRows} 行` : "";
     const unmatchedText = join.unmatchedKeys
       ? `，基准里没有的 SKU ${join.unmatchedKeys} 个`
       : "";
-    console.log(`[${join.label}] 汇总后 SKU ${join.keyCount} 个${yearText}${incompleteText}${unmatchedText}`);
+    console.log(`[${join.label}] 汇总后 SKU ${join.keyCount} 个${rangeText}${incompleteText}${unmatchedText}`);
   }
   if (stats.appendedRows) console.log(`基准里没有的 SKU：追加 ${stats.appendedRows} 行`);
   console.log(`总表：${stats.rowCount} 行`);
@@ -508,23 +510,21 @@ async function cleanMerge(options = {}) {
   printConfig(entries);
   if (listOnly) return [];
 
-  const monthlyNames = entries.flatMap((entry) =>
-    entry.source.role === "base"
-      ? []
-      : entry.source.columns.filter((column) => column.month !== undefined).map((column) => column.as)
-  );
+  const { tables, stats, salesRange, productionRows } = await engine.runCleaning({
+    readRecords: createRecordReader(entries, engine),
+  });
+  // 月桶范围要读完数据才知道（以出入库明细的做账日期为准），所以列计划放在清洗之后打印
   const resolvedOutputs = engine.OUTPUTS.map((output) => ({
     sheet: output.sheet,
     file: output.file,
-    columns: output.columns.flatMap((name) =>
-      name === engine.MONTHLY_TOKEN ? monthlyNames : [name]
-    ),
+    columns: tables[output.sheet].columns,
   }));
   printColumnPlan(entries, resolvedOutputs);
-
-  const { tables, stats, productionRows } = await engine.runCleaning({
-    readRecords: createRecordReader(entries, engine),
-  });
+  if (salesRange) {
+    console.log(
+      `销售窗口：${salesRange.from} ~ ${salesRange.to}，共 ${salesRange.months} 个月`
+    );
+  }
   printStats(stats);
 
   if (updateCache) writeCacheFromTables(tables["总表"]);

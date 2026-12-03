@@ -142,7 +142,7 @@ async function persistCleaningCacheDev(files, tables) {
  * @param {{onProgress?: (progress: {percent: number, message: string}) => void}} [options]
  */
 export async function runSplitTableImport(files, { onProgress } = {}) {
-  const { tables, dataDate, productionRows } = await cleanSplitTables({ files, onProgress })
+  const { tables, dataDate, salesDataDate, salesRange, productionRows } = await cleanSplitTables({ files, onProgress })
   await persistCleaningCacheDev(files, tables)
 
   const totalRows = toSheetRows(tables.总表.columns, tables.总表.rows)
@@ -161,7 +161,8 @@ export async function runSplitTableImport(files, { onProgress } = {}) {
   const parsedSales = {
     fileName: SPLIT_CLEANED_FILES.sales,
     sheetName: '销售表',
-    ...parseSalesSheet(salesRows),
+    // 旧销售表没有年份，用本次数据日补；新表头自带 YYYY-MM，不受影响
+    ...parseSalesSheet(salesRows, { fallbackYear: String(dataDate ?? '') }),
   }
   const sales = {
     ...parsedSales,
@@ -174,6 +175,8 @@ export async function runSplitTableImport(files, { onProgress } = {}) {
     inventory,
     sales,
     dataDate: dataDate ?? '',
+    salesDataDate: salesDataDate ?? '',
+    salesRange: salesRange ?? null,
     productionRows: Array.isArray(productionRows) ? productionRows : [],
     problems: [],
     // 标记来源，确认弹窗据此提示“由分表清洗得到”

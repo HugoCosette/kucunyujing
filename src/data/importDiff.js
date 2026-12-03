@@ -134,7 +134,7 @@ function itemOf(item) {
  *   「昨日已下单」用新进入批次重量结算，老批次退出不参与，避免聚合 delta 互相抵消。
  */
 function buildProductionImportDiff(previousItems, items, previousRows, currentRows, options) {
-  const { at, files, dataDate, businessDate } = options
+  const { at, files, dataDate, businessDate, settlement = null } = options
   const currentItems = new Map()
   for (const item of items ?? []) {
     const snapshot = itemOf(item)
@@ -239,6 +239,7 @@ function buildProductionImportDiff(previousItems, items, previousRows, currentRo
     at,
     dataDate,
     businessDate,
+    settlement,
     files: { inventory: files.inventory ?? '', sales: files.sales ?? '' },
     initial: false,
     summary: {
@@ -275,6 +276,7 @@ export function buildImportDiff(baseline, items, options = {}) {
     dataDate = '',
     businessDate = '',
     productionRows = [],
+    settlement = null,
   } = options
   const normalized = normalizeBaseline(baseline)
   const previousItems = normalized.items
@@ -291,6 +293,7 @@ export function buildImportDiff(baseline, items, options = {}) {
       at,
       dataDate,
       businessDate,
+      settlement,
       files: { inventory: files.inventory ?? '', sales: files.sales ?? '' },
       initial: true,
       summary: emptySummary(total),
@@ -305,6 +308,7 @@ export function buildImportDiff(baseline, items, options = {}) {
       files,
       dataDate,
       businessDate,
+      settlement,
     })
   }
   return buildAggregateImportDiff(previousItems, items, {
@@ -314,6 +318,7 @@ export function buildImportDiff(baseline, items, options = {}) {
     dataDate,
     businessDate,
     currentRows,
+    settlement,
   })
 }
 
@@ -330,6 +335,7 @@ function buildAggregateImportDiff(
     dataDate = '',
     businessDate = '',
     currentRows = [],
+    settlement = null,
   } = {},
 ) {
   if (initial || previous.size === 0) {
@@ -342,6 +348,7 @@ function buildAggregateImportDiff(
       at,
       dataDate,
       businessDate,
+      settlement,
       files: { inventory: files.inventory ?? '', sales: files.sales ?? '' },
       initial: true,
       summary: emptySummary(total),
@@ -358,9 +365,11 @@ function buildAggregateImportDiff(
   let shortTotalKg = 0
 
   // 没有上一份排期明细时，用本次排期行认领昨天下的单：
-  //   优先「下单日期 = 本次数据日（= 上一业务日）」的行；对不上就退回该 SKU 今天的排期总量。
+  //   优先「下单日期落在本次结算区间内」的行；对不上就退回该 SKU 今天的排期总量。
   // 口径：只要今天还能按 SKU 匹配到排期行，就算「进了排期」，量差标少下 / 多下；
   // 只有整个 SKU 一根排期行都没有，才是「未进排期」。
+  const settleFrom = String(settlement?.from ?? dataDate ?? '')
+  const settleTo = String(settlement?.to ?? dataDate ?? '')
   const arrivedBySku = new Map()
   const todayKgBySku = new Map()
   for (const row of Array.isArray(currentRows) ? currentRows : []) {
@@ -370,7 +379,8 @@ function buildAggregateImportDiff(
     if (!(weightKg > EPSILON)) continue
     todayKgBySku.set(skuId, (todayKgBySku.get(skuId) ?? 0) + weightKg)
     const orderDate = String(row?.orderDate ?? '').trim()
-    if (!dataDate || orderDate !== dataDate) continue
+    if (!settleFrom || !settleTo) continue
+    if (orderDate < settleFrom || orderDate > settleTo) continue
     arrivedBySku.set(skuId, (arrivedBySku.get(skuId) ?? 0) + weightKg)
   }
 
@@ -462,6 +472,7 @@ function buildAggregateImportDiff(
     at,
     dataDate,
     businessDate,
+    settlement,
     files: { inventory: files.inventory ?? '', sales: files.sales ?? '' },
     initial: false,
     summary: {

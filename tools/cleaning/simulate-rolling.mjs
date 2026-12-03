@@ -911,7 +911,7 @@ async function main() {
   )
   console.log(`分表目录：${options.files ? outDir : '（临时目录，跑完删除）'}`)
 
-  const evaluator = createEvaluator(createDefaultConfig(), { baselineMonth: null })
+  const evaluator = createEvaluator(createDefaultConfig(), { baseIndex: null })
 
   const records = await replay(timeline, { evaluator, idempotentDay: 2 })
   printScenarioTable(records)

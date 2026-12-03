@@ -18,6 +18,7 @@ import SkuOrderEditor from '@/components/SkuOrderEditor.vue'
 import { useInventoryStore } from '@/stores/inventory'
 import { usePurchaseStore } from '@/stores/purchase'
 import { schedulePlanPersist } from '@/data/persistence'
+import { businessMonthKey, businessTodayKey } from '@/utils/businessClock'
 import { MAIN_PANEL } from '@/data/panels'
 import { buildOrderHistory, filterHistory } from '@/purchase/history'
 import { exportOrderWorkbook } from '@/purchase/historyExport'
@@ -54,7 +55,7 @@ const rangeExportEnd = ref('')
 const rangeExportStatus = ref('active')
 
 function todayKey() {
-  return new Date().toLocaleDateString('sv-SE')
+  return businessTodayKey()
 }
 
 // 公斤数统一带千分位：一屏里出现多个五位数时更容易对齐着读。
@@ -379,8 +380,8 @@ function exportTodayOrders() {
 
 function openRangeExport() {
   if (!rangeExportStart.value) {
-    const now = new Date()
-    rangeExportStart.value = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`
+    // 默认「本业务月 1 号 ~ 业务日」：按下单时间戳（业务日）筛，不看系统日期
+    rangeExportStart.value = `${businessMonthKey()}-01`
   }
   if (!rangeExportEnd.value) rangeExportEnd.value = todayKey()
   rangeExportVisible.value = true

@@ -348,7 +348,9 @@ export async function hydrateFromStorage() {
 
   let payload = null
   try {
-    payload = parseSnapshotText(gunzipText(snapshot.bytes))
+    payload = parseSnapshotText(gunzipText(snapshot.bytes), {
+      dataDate: importState?.dataDate ?? '',
+    })
   } catch (error) {
     lastError = error
     console.error('快照解压失败，仍用种子数据启动', error)

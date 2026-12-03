@@ -19,11 +19,19 @@ export function buildScoringMetrics(row, salesEntry = null) {
 }
 
 // 专属品 / 尾货 / 模式缺省一律按「不参与」；按量模式走 2 项专属判定，没有综合分。
-export function evaluateRowHealth({ row, salesEntry = null, config, bulkHealthScoring = null }) {
+// monthKeys 是销售表的滚动月桶（旧 → 新），atKey 是业务日（YYYY-MM-DD），环比按它取月。
+export function evaluateRowHealth({
+  row,
+  salesEntry = null,
+  config,
+  bulkHealthScoring = null,
+  monthKeys = [],
+  atKey = '',
+}) {
   const participates = Boolean(row?.strategyAvailable) && !row?.excluded
   const metrics = buildScoringMetrics(row, salesEntry)
   if (row?.modeKey === 'bulk') {
     return evaluateBulkScoring({ metrics, participates, healthScoring: bulkHealthScoring })
   }
-  return evaluateScoring({ config, participates, metrics })
+  return evaluateScoring({ config, participates, metrics, monthKeys, atKey })
 }

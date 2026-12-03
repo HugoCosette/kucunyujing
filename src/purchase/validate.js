@@ -2,6 +2,7 @@
 // 这里只保证结构稳定与去重，不做业务校验，页面可以放心地把任意脏数据丢进来。
 
 import { VAT_RULE_NONE, normalizeVatRules } from './vat.js'
+import { businessNowIso } from '@/utils/businessClock'
 
 export const SETTINGS_VERSION = 3
 export const ORDERS_VERSION = 2
@@ -206,7 +207,7 @@ function normalizeReceipt(receipt, index) {
   if (!(qty > 0)) return null
   return {
     id: text(receipt.id) || `rc-${index + 1}`,
-    at: text(receipt.at) || new Date().toISOString(),
+    at: text(receipt.at) || businessNowIso(),
     qty,
     by: text(receipt.by),
     // 撤回留痕：有 voidedAt 的记录留在列表里灰显，但不计入已到货（数量退回待收）。
@@ -234,7 +235,7 @@ function normalizeOrder(order, index) {
   const receipts = asArray(order.receipts)
     .map((receipt, receiptIndex) => normalizeReceipt(receipt, receiptIndex))
     .filter(Boolean)
-  const submittedAt = text(order.submittedAt) || text(order.createdAt) || new Date().toISOString()
+  const submittedAt = text(order.submittedAt) || text(order.createdAt) || businessNowIso()
 
   return {
     id: text(order.id) || `so-${index + 1}`,

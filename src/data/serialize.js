@@ -18,31 +18,53 @@ function plainItem(item) {
   return copy
 }
 
-function plainNumberArray(value) {
-  return Array.isArray(value) ? value.map((entry) => (Number.isFinite(entry) ? entry : null)) : []
-}
-
 export function serializeSalesSheet(sheet) {
   if (!sheet) return null
   return {
     fileName: sheet.fileName ?? '',
     sheetName: sheet.sheetName ?? '',
-    months: plainNumberArray(sheet.months),
+    // 滚动月桶（旧 → 新，YYYY-MM）：界面列头、环比取月和近 N 个月窗口都按它定位
+    monthKeys: Array.isArray(sheet.monthKeys) ? [...sheet.monthKeys] : [],
     metricFields: Array.isArray(sheet.metricFields) ? [...sheet.metricFields] : [],
-    baselineMonth: Number.isFinite(sheet.baselineMonth) ? sheet.baselineMonth : null,
+    baseIndex: Number.isFinite(sheet.baseIndex) ? sheet.baseIndex : null,
+    salesRange: sheet.salesRange ?? null,
     // Map 直接 JSON.stringify 会变成 {}，必须转成二维数组。
     bySku: sheet.bySku instanceof Map ? [...sheet.bySku.entries()] : [],
   }
 }
 
-export function reviveSalesSheet(raw) {
+// 旧快照（v1）只存了 12 个数字月份 + baselineMonth：有数据日时按它反推 YYYY-MM，
+// 反推不出来就留空（环比显示「未覆盖该月」，加权月销量退回按数组尾部取基准）。
+function migrateLegacyMonthKeys(raw, dataDate) {
+  const months = Array.isArray(raw?.months) ? raw.months : []
+  if (!months.length) return []
+  const matched = /^(\d{4})-\d{2}-\d{2}$/.exec(String(dataDate ?? ''))
+  if (!matched) return []
+  const dataYear = Number(matched[1])
+  const baseline = Number.isFinite(raw?.baselineMonth) ? Number(raw.baselineMonth) : 12
+  const dataMonth = Number(String(dataDate).slice(5, 7)) || 12
+  const anchorYear = dataMonth < baseline ? dataYear - 1 : dataYear
+  const keys = []
+  for (let month = 1; month <= 12; month += 1) {
+    if (!months.includes(month)) continue
+    const year = month > baseline ? anchorYear - 1 : anchorYear
+    keys.push(`${year}-${String(month).padStart(2, '0')}`)
+  }
+  return keys
+}
+
+export function reviveSalesSheet(raw, { dataDate = '' } = {}) {
   if (!raw) return null
+  const monthKeys = Array.isArray(raw.monthKeys) && raw.monthKeys.length
+    ? [...raw.monthKeys]
+    : migrateLegacyMonthKeys(raw, dataDate)
   return {
     fileName: raw.fileName ?? '',
     sheetName: raw.sheetName ?? '',
-    months: Array.isArray(raw.months) ? [...raw.months] : [],
+    monthKeys,
     metricFields: Array.isArray(raw.metricFields) ? [...raw.metricFields] : [],
-    baselineMonth: Number.isFinite(raw.baselineMonth) ? raw.baselineMonth : null,
+    baseIndex: Number.isFinite(raw.baseIndex) ? raw.baseIndex : null,
+    salesRange: raw.salesRange ?? null,
     bySku: new Map(Array.isArray(raw.bySku) ? raw.bySku : []),
   }
 }
@@ -66,12 +88,12 @@ export function buildSnapshotText(store, meta = {}) {
   return JSON.stringify(payload)
 }
 
-export function parseSnapshotText(text) {
+export function parseSnapshotText(text, options = {}) {
   const payload = JSON.parse(text)
   return {
     items: Array.isArray(payload.items) ? payload.items : [],
     productionRows: Array.isArray(payload.productionRows) ? payload.productionRows : [],
-    salesSheet: reviveSalesSheet(payload.sales),
+    salesSheet: reviveSalesSheet(payload.sales, options),
     meta: payload.meta ?? {},
   }
 }

@@ -316,24 +316,25 @@ function normalizeColumns(columns, role) {
   })
 }
 
-/** 按月展开列：模板 as 里的 {月} 依次替换成 1..12 */
+// 月桶上限：滚动过去一年只用得到 12~13 个，留一倍余量够跨年环比与以后做同比。
+const MONTH_BUCKET_LIMIT = 24
+
+/** 按月列：模板保留 {月} 占位，读完一遍后再按数据实际覆盖范围展开成连续月桶 */
 function expandMonthlyColumns(config, role) {
   if (!config) return []
-  const templates = normalizeColumns(config.columns, role)
-  const months = config.months ?? 12
-  const expanded = []
-  for (let month = 1; month <= months; month += 1) {
-    for (const template of templates) {
-      expanded.push({
-        ...template,
-        as: template.as.split('{月}').join(String(month)),
-        month,
-        monthYear: config.year ?? null,
-        monthDateField: config.dateField,
-      })
-    }
-  }
-  return expanded
+  return normalizeColumns(config.columns, role).map((template) => ({
+    ...template,
+    monthly: true,
+    monthYear: config.year ?? null,
+    monthDateField: config.dateField,
+  }))
+}
+
+/** 年*12+月 的连续月序号 → `YYYY-MM`（1 月是 年*12+1） */
+function monthKeyOf(monthIndex) {
+  const year = Math.floor((monthIndex - 1) / 12)
+  const month = monthIndex - year * 12
+  return `${year}-${String(month).padStart(2, '0')}`
 }
 
 function normalizeKeyFields(keyFields) {
@@ -946,12 +947,16 @@ function createAggregator(source, base) {
   const divideFields = [
     ...new Set(source.columns.filter((column) => column.divideBy).map((column) => column.divideBy.field)),
   ]
-  // 按月列与普通列分开累积：月份列按「年份」分桶，读完一遍再取最新年份，
+  // 按月列与普通列分开累积：月份列按「年*12+月」分桶，读完一遍再按数据覆盖范围展开，
   // 这样不必为了确定年份先把整表再扫一遍（出入库明细约 38 万行，省掉一半解析）。
-  const plainColumns = stateColumns.filter((column) => column.month === undefined)
-  const monthlyColumns = stateColumns.filter((column) => column.month !== undefined)
+  const plainColumns = stateColumns.filter((column) => !column.monthly)
+  const monthlyTemplates = stateColumns.filter((column) => column.monthly)
   const states = new Map() // key → 普通列状态
-  const monthlyStates = new Map() // key → Map(年份 → 按月列状态)
+  const monthlyStates = new Map() // key → Map(月序号 → 按月列状态)
+  // 数据实际覆盖的月份范围（由出入库明细的出库行决定），决定输出哪些月桶
+  const seenMonths = new Set()
+  let minMonth = null
+  let maxMonth = null
   const customerFirstMonths = new Map() // key → Map(客户 → 首见月索引 年*12+月)
   const cumulativeTotals = new Map() // `${口径}|${key}` → 全历史值（逐行累加，末月与卡片同值）
   const cumulativeByMonth = new Map() // `${口径}|${key}` → Map(月索引 年*12+月 → 值)
@@ -962,7 +967,6 @@ function createAggregator(source, base) {
   const seenDays = new Set()
   const monthlyDateField = source.monthlyColumns?.dateField ?? null
   const fixedMonthlyYear = source.monthlyColumns?.year ?? null
-  const seenYears = new Set()
   let incompleteRows = 0
   // 这份分表里出现过的最大日期：排期优先用「下单日期」，明细用「做账日期」
   let dataDay = null
@@ -1028,22 +1032,26 @@ function createAggregator(source, base) {
 
     const parsedMonth = monthlyDateField ? toYearMonth(row[monthlyDateField]) : null
 
-    // 按月列：只累计目标年份（未指定年份时按记录自身的年份分桶）
-    if (parsedMonth && (monthlyColumns.length || cumulativeCustomerColumns.length)) {
+    // 按月列：跨年按「年*12+月」分桶，finish 时再按数据覆盖范围展开成连续月桶
+    if (parsedMonth && (monthlyTemplates.length || cumulativeCustomerColumns.length)) {
       if (fixedMonthlyYear === null || parsedMonth.year === fixedMonthlyYear) {
-        seenYears.add(parsedMonth.year)
-        let perYear = monthlyStates.get(key)
-        if (!perYear) {
-          perYear = new Map()
-          monthlyStates.set(key, perYear)
+        const monthIndex = parsedMonth.year * 12 + parsedMonth.month
+        if (monthlyTemplates.length) {
+          seenMonths.add(monthIndex)
+          if (minMonth === null || monthIndex < minMonth) minMonth = monthIndex
+          if (maxMonth === null || monthIndex > maxMonth) maxMonth = monthIndex
         }
-        let current = perYear.get(parsedMonth.year)
+        let perKey = monthlyStates.get(key)
+        if (!perKey) {
+          perKey = new Map()
+          monthlyStates.set(key, perKey)
+        }
+        let current = perKey.get(monthIndex)
         if (!current) {
-          current = monthlyColumns.map((column) => initState(column))
-          perYear.set(parsedMonth.year, current)
+          current = monthlyTemplates.map((column) => initState(column))
+          perKey.set(monthIndex, current)
         }
-        monthlyColumns.forEach((column, i) => {
-          if (column.month !== parsedMonth.month) return
+        monthlyTemplates.forEach((column, i) => {
           if (column.onlyUnits && !column.onlyUnits.include.includes(textValue(row[column.onlyUnits.field]))) {
             return
           }
@@ -1121,19 +1129,47 @@ function createAggregator(source, base) {
     }
   }
 
-  // 实际采用的统计年份：配置里写死就用它，否则取数据里出现过的最新一年
-  const resolveMonthlyYear = () => {
-    if (!monthlyDateField) return null
-    if (fixedMonthlyYear !== null) return fixedMonthlyYear
-    let latest = null
-    for (const year of seenYears) {
-      if (latest === null || year > latest) latest = year
+  // 输出的月桶范围：从「数据覆盖的最早月」到「最晚月」，最多 24 个（超过按最晚月往前截）
+  const resolveMonthRange = () => {
+    if (!monthlyTemplates.length || maxMonth === null) return null
+    const earliest = minMonth ?? maxMonth
+    const from = Math.max(earliest, maxMonth - (MONTH_BUCKET_LIMIT - 1))
+    return { from, to: maxMonth }
+  }
+
+  // 把按月模板展开成「每月 × 每个模板」的输出列（as 里的 {月} 换成 YYYY-MM）
+  const expandMonthColumns = (templates, range) => {
+    if (!range) return []
+    const expanded = []
+    for (let monthIndex = range.from; monthIndex <= range.to; monthIndex += 1) {
+      const monthKey = monthKeyOf(monthIndex)
+      templates.forEach((template, templateIndex) => {
+        expanded.push({
+          ...template,
+          as: template.as.split('{月}').join(monthKey),
+          monthIndex,
+          templateIndex,
+        })
+      })
     }
-    return latest
+    return expanded
   }
 
   const finish = () => {
-    const monthlyYear = resolveMonthlyYear()
+    const monthRange = resolveMonthRange()
+    const monthlyColumns = expandMonthColumns(monthlyTemplates, monthRange)
+    const monthCumulativeColumns = expandMonthColumns(cumulativeColumns, monthRange)
+    const monthCumulativeCustomerColumns = expandMonthColumns(
+      cumulativeCustomerColumns,
+      monthRange,
+    )
+    const salesRange = monthRange
+      ? {
+          from: monthKeyOf(monthRange.from),
+          to: monthKeyOf(monthRange.to),
+          months: monthRange.to - monthRange.from + 1,
+        }
+      : null
     // 窗口截止日 = 该分表里出现过的最大日期（不用「今天」：导出是截止昨天，也可能是历史数据）
     let windowEnd = null
     for (const day of seenDays) {
@@ -1153,50 +1189,45 @@ function createAggregator(source, base) {
         )
       })
       if (monthlyColumns.length) {
-        const monthly = monthlyStates.get(key)?.get(monthlyYear)
-        monthlyColumns.forEach((column, i) => {
+        const monthly = monthlyStates.get(key)
+        for (const column of monthlyColumns) {
+          const monthlyState = monthly?.get(column.monthIndex)
           values[column.as] = finalizeState(
             column,
-            monthly ? monthly[i] : initState(column),
+            monthlyState ? monthlyState[column.templateIndex] : initState(column),
             contexts.get(key),
           )
-        })
+        }
       }
-      // 累计客户数：首见月 ≤ 当月即计入；往年客户在 1 月就已算进来，末月与「累计客户」一致
-      if (cumulativeCustomerColumns.length) {
+      // 累计客户数：首见月 ≤ 当月即计入；往年客户在最早的月桶就已算进来，末月与「累计客户」一致
+      for (const column of monthCumulativeCustomerColumns) {
         const firstMonths = customerFirstMonths.get(key)
-        for (const column of cumulativeCustomerColumns) {
-          let count = 0
-          if (firstMonths && Number.isFinite(monthlyYear)) {
-            const monthIndex = monthlyYear * 12 + column.month
-            for (const seen of firstMonths.values()) {
-              if (seen <= monthIndex) count += 1
-            }
+        let count = 0
+        if (firstMonths) {
+          for (const seen of firstMonths.values()) {
+            if (seen <= column.monthIndex) count += 1
           }
-          values[column.as] = count
         }
+        values[column.as] = count
       }
-      // 累计销量 / 条数 / 订单：全历史总量扣掉「本月之后」的月份，再按各自口径换算；
+      // 累计销量 / 条数 / 订单：全历史总量扣掉「当月之后」的月份，再按各自口径换算；
       // 末月扣不到任何月份，与卡片的全历史值（累积销量 / 累积条数 / 订单总数）必定一致
-      if (cumulativeColumns.length) {
-        for (const column of cumulativeColumns) {
-          const id = `${cumulativeKind(column)}|${key}`
-          const byMonth = cumulativeByMonth.get(id)
-          let future = 0
-          if (byMonth && Number.isFinite(monthlyYear)) {
-            const limit = monthlyYear * 12 + column.month
-            for (const [monthIndex, value] of byMonth) {
-              if (monthIndex > limit) future += value
-            }
+      for (const column of monthCumulativeColumns) {
+        const id = `${cumulativeKind(column)}|${key}`
+        const byMonth = cumulativeByMonth.get(id)
+        let future = 0
+        if (byMonth) {
+          for (const [monthIndex, value] of byMonth) {
+            if (monthIndex > column.monthIndex) future += value
           }
-          // 没有可解析的月份时（整表日期异常）沿用旧口径：按月列一律 0
-          const total = Number.isFinite(monthlyYear) ? (cumulativeTotals.get(id) ?? 0) : 0
-          const divisor = column.divideBy
-            ? resolveDivisor(column.divideBy, contexts.get(key))
-            : 1
-          values[column.as] =
-            divisor === null ? 0 : round((total - future) / divisor, column.digits ?? 2)
         }
+        // 没有可解析的月份时（整表日期异常）沿用旧口径：按月列一律 0
+        const total = monthRange ? (cumulativeTotals.get(id) ?? 0) : 0
+        const divisor = column.divideBy
+          ? resolveDivisor(column.divideBy, contexts.get(key))
+          : 1
+        values[column.as] =
+          divisor === null ? 0 : round((total - future) / divisor, column.digits ?? 2)
       }
       // 由同表其它列换算出来的列（如 月均销量 = 累积销量 ÷ 动销月份）
       for (const column of source.columns) {
@@ -1220,7 +1251,16 @@ function createAggregator(source, base) {
       }
       summary.set(key, values)
     }
-    return { summary, incompleteRows, monthlyYear, dataDay, details }
+    return {
+      summary,
+      incompleteRows,
+      monthlyColumns,
+      monthCumulativeColumns,
+      monthCumulativeCustomerColumns,
+      salesRange,
+      dataDay,
+      details,
+    }
   }
 
   return { add, finish }
@@ -1230,9 +1270,14 @@ function createAggregator(source, base) {
 function joinSources(base, baseColumns, joins, columnOrder) {
   const joinColumn = new Map() // 列名 → { entry, column }
   const summaryOf = new Map() // entry → 汇总结果
-  for (const { entry, summary } of joins) {
+  for (const { entry, summary, monthlyColumns } of joins) {
     summaryOf.set(entry, summary)
-    for (const column of entry.source.columns) joinColumn.set(column.as, { entry, column })
+    for (const column of entry.source.columns) {
+      // 按月模板的 as 还带 {月} 占位，真正的输出列在 monthlyColumns 里
+      if (column.monthly) continue
+      joinColumn.set(column.as, { entry, column })
+    }
+    for (const column of monthlyColumns ?? []) joinColumn.set(column.as, { entry, column })
   }
 
   const buildLine = (key, baseValues, lookup) => {
@@ -1387,6 +1432,8 @@ export async function runCleaning({ readRecords, onProgress } = {}) {
   const joins = []
   const joinStats = []
   const dataDays = new Map()
+  // 销售窗口（由出入库明细的出库行决定）：界面据此判断「不足一年」，计算据此取基准月
+  let salesRange = null
   // 排期明细：只由带 detail 配置的分表产出（当前是生产排单），用于导入后的按行比对
   let productionRows = []
   for (const source of joinSourcesList) {
@@ -1405,21 +1452,25 @@ export async function runCleaning({ readRecords, onProgress } = {}) {
     for (const key of result.summary.keys()) {
       if (!base.index.has(key)) unmatchedKeys += 1
     }
-    joins.push({ entry: { source }, summary: result.summary })
+    const expandedMonthlyColumns = [
+      ...result.monthlyColumns,
+      ...result.monthCumulativeColumns,
+      ...result.monthCumulativeCustomerColumns,
+    ]
+    joins.push({ entry: { source }, summary: result.summary, monthlyColumns: expandedMonthlyColumns })
+    if (result.salesRange) salesRange = result.salesRange
     joinStats.push({
       label: source.label,
       keyCount: result.summary.size,
       incompleteRows: result.incompleteRows,
       unmatchedKeys,
-      monthlyYear: result.monthlyYear,
+      salesRange: result.salesRange,
     })
     step += 1
   }
 
   // 3. 关联成一张宽表，再按输出配置拆成总表 / 销售表
-  const monthlyNames = joins.flatMap(({ entry }) =>
-    entry.source.columns.filter((column) => column.month !== undefined).map((column) => column.as),
-  )
+  const monthlyNames = joins.flatMap((join) => join.monthlyColumns.map((column) => column.as))
   const resolvedOutputs = OUTPUTS.map((output) => ({
     sheet: output.sheet,
     columns: output.columns.flatMap((name) => (name === MONTHLY_TOKEN ? monthlyNames : [name])),
@@ -1471,10 +1522,15 @@ export async function runCleaning({ readRecords, onProgress } = {}) {
   const dataDate = daySerialToDateText(
     dataDays.get('生产排单') ?? dataDays.get('出入库明细') ?? null,
   )
+  // 销售数据截止日（只看出入库明细的「做账日期」）：近 N 个月的基准月按它定，
+  // 不能用 dataDate——排期的「下单日期」可能比最后一笔销售晚。
+  const salesDataDate = daySerialToDateText(dataDays.get('出入库明细') ?? null)
 
   return {
     tables,
     dataDate,
+    salesDataDate,
+    salesRange,
     productionRows,
     stats: {
       rowCount: keptLines.length,

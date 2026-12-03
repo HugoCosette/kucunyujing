@@ -8,51 +8,68 @@ import TableHeaderHint from '@/components/TableHeaderHint.vue'
 import { checkSalesColumnHints, salesColumnHint } from '@/data/columnHints'
 import { HEAT_FACTOR_FIELDS } from '@/data/quantityFields'
 import { schedulePlanPersist } from '@/data/persistence'
-import { SALES_MONTH_FIELDS, SALES_RATIO_COLUMNS, SALES_TABLE_COLUMNS } from '@/data/salesFields'
+import { SALES_RATIO_COLUMNS, createSalesTableColumns, monthLabel, salesMonthFields } from '@/data/salesFields'
 import { useInventoryStore } from '@/stores/inventory'
 import { groupTableRowsByProduct } from '@/utils/productGroups'
+import { businessTodayKey } from '@/utils/businessClock'
 
-// 销售表：品名、颜色与 4 个动销指标取主面板数据，1-12 月条数与重量由“导入销售表”叠加进来。
+// 销售表：品名、颜色与 4 个动销指标取主面板数据，按月条数 / 销量由「导入销售表」叠加进来。
+// 月份是滚动月桶（YYYY-MM，旧 → 新），列头带年份，跨年不会出现两个「1月」。
 const inventoryStore = useInventoryStore()
 const inventoryItems = inventoryStore.inventoryItems
 const salesSheet = computed(() => inventoryStore.salesSheet)
+const monthKeys = computed(() => salesSheet.value?.monthKeys ?? [])
 const productCollator = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' })
 
 const PRODUCT_INDEX = 0
 const COLOR_INDEX = 1
-const MONTH_START_INDEX = SALES_TABLE_COLUMNS.findIndex((column) => column.month === 1)
 const MONTH_COLUMN_WIDTH = 92
-const tableColumns = SALES_TABLE_COLUMNS.map((column, index) => ({
-  ...column,
-  index,
-  hint: salesColumnHint(column),
-  width:
-    index === PRODUCT_INDEX
-      ? 170
-      : index === 1
-        ? 130
-        : column.month
-          ? MONTH_COLUMN_WIDTH
-          : 96,
-}))
+const tableColumns = computed(() =>
+  createSalesTableColumns(monthKeys.value).map((column, index) => ({
+    ...column,
+    index,
+    hint: salesColumnHint(column),
+    width:
+      index === PRODUCT_INDEX
+        ? 170
+        : index === 1
+          ? 130
+          : column.kind
+            ? MONTH_COLUMN_WIDTH
+            : 96,
+  })),
+)
+// 第一个月份列：表头在它左侧画分隔线。
+const MONTH_START_INDEX = computed(() => tableColumns.value.findIndex((column) => column.kind))
 // 开发态自检：列增删后忘了补 / 清表头说明时在控制台点名（生产构建不执行）。
 if (import.meta.env.DEV) {
-  checkSalesColumnHints(tableColumns)
+  watch(
+    tableColumns,
+    (columns) => checkSalesColumnHints(columns),
+    { immediate: true },
+  )
 }
 
 // 品名、颜色之后全部是数值列，参与品名父行求和；比例列（客户CR5率）单独按权重列加权平均。
-const ratioColumnIndexes = new Set(
-  SALES_RATIO_COLUMNS.map((entry) =>
-    tableColumns.find((column) => column.key === entry.key)?.index,
-  ).filter((index) => index !== undefined),
+const ratioColumnIndexes = computed(
+  () =>
+    new Set(
+      SALES_RATIO_COLUMNS.map((entry) =>
+        tableColumns.value.find((column) => column.key === entry.key)?.index,
+      ).filter((index) => index !== undefined),
+    ),
 )
-const quantityColumnIndexes = tableColumns
-  .map((column) => column.index)
-  .filter((index) => index > 1 && !ratioColumnIndexes.has(index))
-const ratioColumns = SALES_RATIO_COLUMNS.map((entry) => ({
-  index: tableColumns.find((column) => column.key === entry.key)?.index ?? -1,
-  weightIndex: tableColumns.find((column) => column.key === entry.weightKey)?.index ?? -1,
-}))
+const quantityColumnIndexes = computed(() =>
+  tableColumns.value
+    .map((column) => column.index)
+    .filter((index) => index > 1 && !ratioColumnIndexes.value.has(index)),
+)
+const ratioColumns = computed(() =>
+  SALES_RATIO_COLUMNS.map((entry) => ({
+    index: tableColumns.value.find((column) => column.key === entry.key)?.index ?? -1,
+    weightIndex: tableColumns.value.find((column) => column.key === entry.weightKey)?.index ?? -1,
+  })),
+)
 
 function toCellValue(value) {
   return value === null || value === undefined ? '' : value
@@ -82,12 +99,12 @@ function buildSalesCells(item, sales) {
     // 客户CR5率只来自销售表，不进主面板与评分。
     toCellValue(sales?.cr5 ?? null),
   ]
-  for (const { index } of SALES_MONTH_FIELDS) {
+  for (const { index } of salesMonthFields(monthKeys.value)) {
     // 每月三列：条数（换算值）+ 销量（公斤）+ 订单数
     cells.push(
-      toCellValue(sales?.counts[index] ?? null),
-      toCellValue(sales?.sales[index] ?? null),
-      toCellValue(sales?.orders[index] ?? null),
+      toCellValue(sales?.counts?.[index] ?? null),
+      toCellValue(sales?.sales?.[index] ?? null),
+      toCellValue(sales?.orders?.[index] ?? null),
     )
   }
   return cells
@@ -237,19 +254,19 @@ const TABLE_OVERSCAN = 8
 
 // 各列按自身宽度分摊剩余空间，宽屏铺满、窄屏横向滚动，右侧不留空白列。
 const tableGridTemplate = computed(() =>
-  tableColumns.map((column) => `minmax(${column.width}px, ${column.width}fr)`).join(' '),
+  tableColumns.value.map((column) => `minmax(${column.width}px, ${column.width}fr)`).join(' '),
 )
 const tableTotalWidth = computed(() =>
-  tableColumns.reduce((total, column) => total + column.width, 0),
+  tableColumns.value.reduce((total, column) => total + column.width, 0),
 )
 
 // 品名（SPU）汇总：父行在前，同品名的颜色行折叠在其下。
 const productGroups = computed(() =>
   groupTableRowsByProduct(filteredLeafRows.value, {
     productIndex: PRODUCT_INDEX,
-    quantityIndexes: quantityColumnIndexes,
-    ratioColumns,
-    columnCount: tableColumns.length,
+    quantityIndexes: quantityColumnIndexes.value,
+    ratioColumns: ratioColumns.value,
+    columnCount: tableColumns.value.length,
   }),
 )
 
@@ -330,10 +347,13 @@ const filteredProductCountText = computed(() =>
 )
 const totalRowCountText = computed(() => totalRowCount.value.toLocaleString('zh-CN'))
 const monthRangeText = computed(() => {
-  const months = salesSheet.value?.months ?? []
-  if (!months.length) return ''
-  return months.length > 1 ? `${months[0]}-${months[months.length - 1]}月` : `${months[0]}月`
+  const keys = monthKeys.value
+  if (!keys.length) return ''
+  const first = monthLabel(keys[0])
+  const last = monthLabel(keys[keys.length - 1])
+  return keys.length > 1 ? `${first} ~ ${last}（${keys.length} 个月）` : first
 })
+const businessDayText = computed(() => businessTodayKey())
 // 销售表带动销指标列时以它为准，否则沿用总表（或上一次）的值。
 const metricSourceText = computed(() =>
   salesSheet.value?.metricFields?.length ? '动销指标取自销售表' : '动销指标沿用总表',
@@ -367,6 +387,9 @@ onBeforeUnmount(() => {
         <div class="page-head__actions">
           <span v-if="salesSheet" class="meta" :title="salesSheet.fileName">
             {{ salesSheet.fileName }}
+          </span>
+          <span class="meta" title="业务日 = 数据日 + 1；筛选、环比与下单时间都按它，不看系统日期">
+            业务日 {{ businessDayText }}
           </span>
           <ElButton class="sales-toggle-groups" size="small" @click="toggleAllProductGroups">
             {{ collapsedProductIds.size > 0 ? '全部展开' : '全部收起' }}

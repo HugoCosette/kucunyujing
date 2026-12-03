@@ -11,6 +11,7 @@ import {
   vatTextOf,
 } from '@/purchase/history'
 import { exportOrderWorkbook } from '@/purchase/historyExport'
+import { businessMonthKey, businessTodayKey } from '@/utils/businessClock'
 
 // 下单历史：标准订单列表的形制——单一表头 + 批次分组带 + 分订单行。
 // 分组带是一整条横带（不重复表头），点它整组收放；子行只有一套列，不再套第二张表。
@@ -32,7 +33,7 @@ const expandedKeys = ref(new Set())
 const history = computed(() => buildOrderHistory(purchaseStore.orders?.orders ?? []))
 
 function todayKey() {
-  return new Date().toLocaleDateString('sv-SE')
+  return businessTodayKey()
 }
 
 // 日期筛选只认本地日：界面上的「确认时间」也是本地时间，两边必须是同一个口径。
@@ -72,8 +73,7 @@ watch(dateScope, (scope) => {
   }
   if (scope === 'day' && !dayFilter.value) dayFilter.value = todayKey()
   if (scope === 'range' && !rangeStart.value) {
-    const now = new Date()
-    rangeStart.value = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`
+    rangeStart.value = `${businessMonthKey()}-01`
     rangeEnd.value = todayKey()
   }
 })

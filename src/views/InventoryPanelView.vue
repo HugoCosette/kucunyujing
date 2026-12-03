@@ -43,6 +43,7 @@ import {
   getSuggestedPlanned,
 } from '@/utils/inventory'
 import { useStockingConfigStore } from '@/stores/stocking'
+import { businessTodayKey } from '@/utils/businessClock'
 import {
   createEvaluator,
   describeSpuGradeThresholds,
@@ -60,15 +61,15 @@ const inventoryStore = useInventoryStore()
 const router = useRouter()
 // 备货配置全应用唯一：模式判定与系数都按这份配置计算。
 const stockingStore = useStockingConfigStore()
-// 「近 N 个月」的基准月：数据里最后一个有销量的月份（导入时算好存在 salesSheet 上）。
-const baselineMonth = computed(() => {
-  const month = inventoryStore.salesSheet?.baselineMonth
-  return Number.isFinite(month) && month > 0 ? month : null
+// 「近 N 个月」的基准月：最近一个完整自然月（导入时算好存在 salesSheet 上）。
+const baseIndex = computed(() => {
+  const index = inventoryStore.salesSheet?.baseIndex
+  return Number.isFinite(index) && index >= 0 ? index : null
 })
 const stockingEvaluator = computed(() =>
   createEvaluator(stockingStore.config, {
     manualOverrides: stockingStore.manualOverrides,
-    baselineMonth: baselineMonth.value,
+    baseIndex: baseIndex.value,
   }),
 )
 // 「评分」列直接复用 SKU 弹窗的健康度评分口径：多维加权综合分；按量模式只做 2 项判定，没有综合分。
@@ -93,6 +94,8 @@ function getRowHealth(row) {
     salesEntry: row.skuId ? salesSheet?.bySku?.get(row.skuId) ?? null : null,
     config: scoringConfig,
     bulkHealthScoring: bulkHealthScoring.value,
+    monthKeys: salesSheet?.monthKeys ?? [],
+    atKey: businessTodayKey(),
   })
   rowHealthCache.set(row, { salesSheet, scoringConfig, health })
   return health

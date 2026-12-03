@@ -11,9 +11,10 @@ import { fileURLToPath } from 'node:url'
 import {
   createEvaluator,
   evaluateItem,
-  findBaselineMonth,
+  resolveBaseMonthIndex,
   weightedMonthlySales,
 } from '../src/stocking/engine.js'
+import { computeGrowthRate, resolveGrowthMonths } from '../src/stocking/scoring.js'
 import { getActiveProfile, normalizeProfileFile, validateConfig } from '../src/stocking/validate.js'
 import { calculateInventoryRow, getSuggestedPlanned } from '../src/utils/inventory.js'
 import { reconcileSku } from '../src/purchase/inTransit.js'
@@ -121,7 +122,57 @@ console.log(
     (sum, entry) => sum + entry.weight * monthlyMean(entry.months),
     0,
   )
-  near('加权月销量（基准月缺省 → 最后一个有销量的月）', weightedMonthlySales(counts, null, weights), expected)
+  near('加权月销量（基准月 = 最后一个完整月）', weightedMonthlySales(counts, 11, weights), expected)
+  near('加权月销量（基准月缺省 → 最后一个桶）', weightedMonthlySales(counts, null, weights), expected)
+}
+
+// —— 滚动月桶：跨年窗口不被截断，环比跨年也能取到数 ——
+{
+  const monthKeys = [
+    '2025-12',
+    '2026-01',
+    '2026-02',
+    '2026-03',
+    '2026-04',
+    '2026-05',
+    '2026-06',
+    '2026-07',
+    '2026-08',
+    '2026-09',
+    '2026-10',
+    '2026-11',
+  ]
+  same('基准月下标（数据截止 11-30 → 11 月）', resolveBaseMonthIndex(monthKeys, '2026-11-30'), 11)
+  same('基准月下标（数据截止 12-01 → 退回 11 月）', resolveBaseMonthIndex(monthKeys, '2026-12-01'), 11)
+
+  // 只在 2025-12 卖过 6 公斤：近 12 个月必须算进这 6 公斤，不能因为跨年丢掉
+  const counts = new Array(12).fill(0)
+  counts[0] = 6
+  const expected = weights.reduce(
+    (sum, entry) => sum + entry.weight * (entry.months >= 12 ? 6 / 12 : 0),
+    0,
+  )
+  near('加权月销量（12 个月前的销量计入近 12 个月）', weightedMonthlySales(counts, 11, weights), expected)
+
+  // 业务日 2027-01-05（< 26 号）→ 2026-12 vs 2026-11，跨年不能判「无数据」
+  const lastYearKeys = Array.from(
+    { length: 12 },
+    (_, index) => `2026-${String(index + 1).padStart(2, '0')}`,
+  )
+  same(
+    '环比取月（2027-01-05）',
+    JSON.stringify(resolveGrowthMonths('2027-01-05')),
+    JSON.stringify({ current: '2026-12', previous: '2026-11' }),
+  )
+  same(
+    '环比取月（2026-12-27）',
+    JSON.stringify(resolveGrowthMonths('2026-12-27')),
+    JSON.stringify({ current: '2026-12', previous: '2026-11' }),
+  )
+  const dec = new Array(12).fill(0)
+  dec[10] = 40
+  dec[11] = 50
+  near('环比（跨年 12 月 vs 11 月）', computeGrowthRate(lastYearKeys, dec, '2027-01-05'), 25)
 }
 
 // —— 样例 SKU ——
@@ -152,10 +203,11 @@ const manualCustomKg = makeSku({ skuId: 'manual-custom', monthlyAvg: 15, monthly
 const manualOrderKg = makeSku({ skuId: 'manual-order', monthlyAvg: 15, monthlyKg: 15, stock: 50 })
 
 const allSkus = [hotCode, normalKg, bulkKg, tailKg, slowKg, exclusiveKg, noFactorKg]
-const baselineMonth = findBaselineMonth(allSkus)
-same('基准月（最后一个有销量的月份）', baselineMonth, 12)
+// 样例都是 12 个满月（每月都有销量）：基准月 = 最后一个桶
+const baseIndex = 11
+same('基准月下标（12 个满月）', baseIndex, 11)
 
-const evaluator = createEvaluator(config, { baselineMonth })
+const evaluator = createEvaluator(config, { baseIndex })
 
 // 期望值按「当前启用的方案」手算；改模式区间 / 系数后这里的数字要一起更新，
 // 这正是自检要拦住的漂移：口径变了，预期却没跟着改就会被判失败。
@@ -316,7 +368,7 @@ for (const testCase of cases) {
 
 // —— 手动策略：自定系数按公斤比库存；订单货完全不参与 ——
 const manualEvaluator = createEvaluator(config, {
-  baselineMonth,
+  baseIndex,
   manualOverrides: new Map([
     [
       'manual-custom',

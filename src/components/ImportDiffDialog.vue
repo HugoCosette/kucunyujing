@@ -83,6 +83,14 @@ const headMeta = computed(() => {
   } else {
     parts.push(formatFullMoment(entry.at))
   }
+  // 漏导过：这次把中间几天的待排期订单一起补结算，报表上要说清楚
+  if (Number(entry.settlement?.skippedDays) > 0) {
+    parts.push(
+      `补结算 ${monthDayOf(entry.settlement.from)}~${monthDayOf(
+        entry.settlement.to,
+      )}（跳过 ${entry.settlement.skippedDays} 天）`,
+    )
+  }
   return parts.join(' · ')
 })
 

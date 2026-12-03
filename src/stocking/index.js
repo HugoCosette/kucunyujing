@@ -46,7 +46,7 @@ export {
 export {
   createEvaluator,
   evaluateItem,
-  findBaselineMonth,
+  resolveBaseMonthIndex,
   summarizeEvaluation,
   weightedMonthlySales,
 } from './engine.js'

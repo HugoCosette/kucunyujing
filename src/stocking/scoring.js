@@ -224,21 +224,28 @@ export function describeScoringRanges(entry, definition) {
   ).join(' · ')
 }
 
-// 「本期 / 上期」严格按打开系统的日期：≥26 号取「本月 vs 上月」，≤25 号取「上月 vs 前月」。
-// 1 月时上期会落到去年 12 月 / 11 月，销售表只含本年 1-12 月，按「无数据」处理。
-export function resolveGrowthMonths(now = new Date()) {
-  const month = now.getMonth() + 1
-  const current = now.getDate() >= 26 ? month : month - 1
-  return { current, previous: current - 1 }
+// 「本期 / 上期」按业务日（不读系统时间）：日号 ≥ 26 取「本月 vs 上月」，≤ 25 取「上月 vs 前月」。
+// 月份用 YYYY-MM 从滚动月桶里取，跨年天然支持（2027-01 比 2026-12 vs 2026-11）。
+export function resolveGrowthMonths(atKey = '') {
+  const matched = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(atKey ?? ''))
+  const base = matched
+    ? new Date(Number(matched[1]), Number(matched[2]) - 1, Number(matched[3]))
+    : new Date()
+  const offset = base.getDate() >= 26 ? 0 : -1
+  const current = new Date(base.getFullYear(), base.getMonth() + offset, 1)
+  const previous = new Date(current.getFullYear(), current.getMonth() - 1, 1)
+  return { current: monthKeyOf(current), previous: monthKeyOf(previous) }
 }
 
-function growthMonthLabel(month) {
-  return month >= 1 ? `${month} 月` : `去年 ${12 + month} 月`
+function monthKeyOf(date) {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`
 }
 
-function readMonthSales(counts, month) {
-  if (!Array.isArray(counts) || month < 1 || month > counts.length) return null
-  const raw = counts[month - 1]
+function readMonthSales(monthKeys, counts, monthKey) {
+  if (!Array.isArray(monthKeys) || !Array.isArray(counts)) return null
+  const index = monthKeys.indexOf(monthKey)
+  if (index < 0 || index >= counts.length) return null
+  const raw = counts[index]
   if (raw === null || raw === undefined || raw === '') return null
   const value = Number(raw)
   return Number.isFinite(value) ? value : null
@@ -247,51 +254,47 @@ function readMonthSales(counts, month) {
 // 环比增长率 = (本期 - 上期) ÷ 上期；一个月的数据缺失时返回 null。
 // 上期为 0、本期有销量按 +100% 处理（起量）；上期有销量、本期为 0 不特判，
 // 按公式得 -100%（跌到底，落高风险区间）；两期都为 0 时没有比较基础，按无数据处理。
-export function computeGrowthRate(counts, now = new Date()) {
-  const { current, previous } = resolveGrowthMonths(now)
-  const currentValue = readMonthSales(counts, current)
-  const previousValue = readMonthSales(counts, previous)
+export function computeGrowthRate(monthKeys, counts, atKey = '') {
+  const { current, previous } = resolveGrowthMonths(atKey)
+  const currentValue = readMonthSales(monthKeys, counts, current)
+  const previousValue = readMonthSales(monthKeys, counts, previous)
   if (currentValue === null || previousValue === null) return null
   if (previousValue === 0) return currentValue > 0 ? 100 : null
   return ((currentValue - previousValue) / previousValue) * 100
 }
 
 // 环比说明文案：有数据时写清比的是哪两个月，没数据时写清缺哪个月。
-function describeGrowth(counts, now) {
-  const { current, previous } = resolveGrowthMonths(now)
-  if (current < 1) {
-    return `缺${growthMonthLabel(current)}、${growthMonthLabel(previous)}销量（跨年数据不在本年 1-12 月内）`
+function describeGrowth(monthKeys, counts, atKey) {
+  const { current, previous } = resolveGrowthMonths(atKey)
+  if (!Array.isArray(monthKeys) || !monthKeys.length) {
+    return `缺 ${current}、${previous} 销量（未导入销售表）`
   }
-  if (previous < 1) {
-    return `缺${growthMonthLabel(previous)}销量（跨年数据不在本年 1-12 月内）`
-  }
-  if (!Array.isArray(counts)) return `缺 ${current} 月、${previous} 月销量（未导入销售表）`
 
-  const currentValue = readMonthSales(counts, current)
-  const previousValue = readMonthSales(counts, previous)
-  if (currentValue === null) return `缺 ${current} 月销量`
-  if (previousValue === null) return `缺 ${previous} 月销量`
+  const currentValue = readMonthSales(monthKeys, counts, current)
+  const previousValue = readMonthSales(monthKeys, counts, previous)
+  if (currentValue === null) return `缺 ${current} 销量（销售表未覆盖该月）`
+  if (previousValue === null) return `缺 ${previous} 销量（销售表未覆盖该月）`
   if (previousValue === 0 && currentValue === 0) {
-    return `${current} 月、${previous} 月销量都为 0，无法计算环比`
+    return `${current}、${previous} 销量都为 0，无法计算环比`
   }
   if (previousValue === 0) {
-    return `${current} 月 vs ${previous} 月：100%（${previous} 月销量为 0，按 100% 计；${current} 月 ${formatNumber(
+    return `${current} vs ${previous}：100%（${previous} 销量为 0，按 100% 计；${current} ${formatNumber(
       currentValue,
       0,
     )} 公斤）`
   }
   if (currentValue === 0) {
-    return `${current} 月 vs ${previous} 月：-100%（${current} 月销量为 0，按 -100% 计；${previous} 月 ${formatNumber(
+    return `${current} vs ${previous}：-100%（${current} 销量为 0，按 -100% 计；${previous} ${formatNumber(
       previousValue,
       0,
     )} 公斤）`
   }
 
   const rate = ((currentValue - previousValue) / previousValue) * 100
-  return `${current} 月 vs ${previous} 月：${formatNumber(rate, 0)}%（${current} 月 ${formatNumber(
+  return `${current} vs ${previous}：${formatNumber(rate, 0)}%（${current} ${formatNumber(
     currentValue,
     0,
-  )} 公斤 ÷ ${previous} 月 ${formatNumber(previousValue, 0)} 公斤）`
+  )} 公斤 ÷ ${previous} ${formatNumber(previousValue, 0)} 公斤）`
 }
 
 // 留空的端点按不限（-∞ / +∞）处理；三条区间都没命中时按中风险兜底。
@@ -306,7 +309,7 @@ export function matchScoringTier(value, entry) {
   return 'mid'
 }
 
-function readMetrics(metrics, now) {
+function readMetrics(metrics, monthKeys, atKey) {
   const monthlySales = Number(metrics.monthlySales) // 加权月销量（公斤）
   const suggestedQuantity = Number(metrics.suggestedQuantity) // 建议需安排（公斤）
   const theoreticalStock = Number(metrics.theoreticalStock) // 理论库存（公斤）
@@ -334,7 +337,7 @@ function readMetrics(metrics, now) {
       cr5: Number.isFinite(cr5) ? cr5 * 100 : null,
       customers: Number.isFinite(customers) ? customers : null,
       activeMonths: Number.isFinite(activeMonths) ? activeMonths : null,
-      growth: computeGrowthRate(metrics.sales, now),
+      growth: computeGrowthRate(monthKeys, metrics.sales, atKey),
       ratio:
         Number.isFinite(cumulativeSales) && cumulativeSales > 0 && Number.isFinite(suggestedKg)
           ? (suggestedKg / cumulativeSales) * 100
@@ -349,7 +352,7 @@ function readMetrics(metrics, now) {
       projectedKg,
       monthlySales: Number.isFinite(monthlySales) ? monthlySales : null,
       cumulativeSales: Number.isFinite(cumulativeSales) ? cumulativeSales : null,
-      growthText: describeGrowth(metrics.sales, now),
+      growthText: describeGrowth(monthKeys, metrics.sales, atKey),
     },
   }
 }
@@ -396,14 +399,15 @@ export function evaluateScoring({
   config,
   metrics = {},
   participates = true,
-  now = new Date(),
+  monthKeys = [],
+  atKey = '',
 }) {
   if (!participates) {
     return { participates: false, total: null, tone: 'unavailable', toneLabel: '不参与', dimensions: [] }
   }
 
   const scoring = normalizeScoring(config)
-  const { values, detail } = readMetrics(metrics, now)
+  const { values, detail } = readMetrics(metrics, monthKeys, atKey)
 
   const dimensions = SCORING_DIMENSIONS.map((definition) => {
     const entry = scoring.dimensions[definition.key]
