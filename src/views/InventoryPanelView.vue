@@ -156,9 +156,7 @@ const {
   selectedModeLabels,
   selectedSpuGradeKeys,
   onlyTodayOrdered,
-  onlyOrdered,
   onlyOrdering,
-  onlyArrived,
   expandedProductKeys,
   selectedSkuIds,
   selectedRowId,
@@ -867,9 +865,7 @@ const hasActiveFilters = computed(
     productFilter.value.trim() !== '' ||
     colorFilter.value.trim() !== '' ||
     onlyTodayOrdered.value ||
-    onlyOrdered.value ||
     onlyOrdering.value ||
-    onlyArrived.value ||
     selectedWarningTones.value.length > 0 ||
     selectedModeLabels.value.length > 0 ||
     selectedSpuGradeKeys.value.length > 0,
@@ -887,16 +883,12 @@ const hasScopeFilters = computed(
 const isAllFilterSelected = computed(
   () =>
     !onlyTodayOrdered.value &&
-    !onlyOrdered.value &&
     !onlyOrdering.value &&
-    !onlyArrived.value &&
     selectedWarningTones.value.length === 0,
 )
 
-// 采购状态四态（互斥）：下单中（已采纳、等确认下单）→ 今日已下单（确认了、还没进排期）
-// → 已下单（有在途、还没到仓）→ 已到仓（下过单、货已全部进仓）。
-// 「在途」= 生产中 + 今日已下单，判据都看它，不看只增不减的「累积下单」：
-// 累积下单到仓后还是原值，拿它当「已下单」会让货已经进仓的 SKU 一直挂着。
+// 采购状态（互斥）：下单中（已采纳、等确认下单）→ 今日已下单（确认了、还没进排期）。
+// 「在途」= 生产中 + 今日已下单，判据都看它，不看只增不减的「累积下单」。
 function hasOrderInTransit(row) {
   return (row.inTransitKg ?? 0) > 0
 }
@@ -905,54 +897,15 @@ function isTodayOrdered(row) {
   return (row.pendingOrderKg ?? 0) > 0
 }
 
-// 已下单 = 我们下过单（有有效订单流水）且货还没到仓。只看到途不够：
-// 排期快照里可能本来就有产量（提前备货 / 外面下的单），那批货不是「我们已下单」。
-function isOrderWaitingArrival(row) {
-  return (row.ordered ?? 0) > 0 && hasOrderInTransit(row)
-}
-
-// 已到仓 = 下过单，且那批货已经全部进仓（在途归零），回到普通 SKU 等下一次预警。
-function isOrderSettled(row) {
-  return (row.ordered ?? 0) > 0 && !hasOrderInTransit(row)
-}
-
-// 四个 chip 分别计数，与预警组同口径（按资料类筛选后的范围算）。
+// 两个 chip 分别计数，与预警组同口径（按资料类筛选后的范围算）。
 const todayOrderedCount = computed(
   () => scopedInventoryLeafRows.value.filter(isTodayOrdered).length,
-)
-const orderedCount = computed(
-  () => scopedInventoryLeafRows.value.filter(isOrderWaitingArrival).length,
-)
-
-// 已到仓 = 下过单但已经全部到仓：留个记录，方便回看「这个品上次那单到齐没有」。
-const arrivedCount = computed(
-  () => scopedInventoryLeafRows.value.filter(isOrderSettled).length,
 )
 
 function toggleTodayOrderedFilter() {
   const isSelected = onlyTodayOrdered.value
   selectedWarningTones.value = []
   onlyTodayOrdered.value = !isSelected
-  onlyOrdered.value = false
-  onlyOrdering.value = false
-  onlyArrived.value = false
-}
-
-function toggleOrderFilter() {
-  const isSelected = onlyOrdered.value
-  selectedWarningTones.value = []
-  onlyOrdered.value = !isSelected
-  onlyTodayOrdered.value = false
-  onlyOrdering.value = false
-  onlyArrived.value = false
-}
-
-function toggleArrivedFilter() {
-  const isSelected = onlyArrived.value
-  selectedWarningTones.value = []
-  onlyArrived.value = !isSelected
-  onlyTodayOrdered.value = false
-  onlyOrdered.value = false
   onlyOrdering.value = false
 }
 
@@ -965,8 +918,6 @@ function toggleOrderingFilter() {
   const isSelected = onlyOrdering.value
   selectedWarningTones.value = []
   onlyTodayOrdered.value = false
-  onlyOrdered.value = false
-  onlyArrived.value = false
   onlyOrdering.value = !isSelected
 }
 
@@ -1021,11 +972,9 @@ const scopedInventoryLeafRows = computed(() => {
 const filteredInventoryLeafRows = computed(() => {
   const tones = selectedWarningTones.value
   const todayOrderedOnly = onlyTodayOrdered.value
-  const orderedOnly = onlyOrdered.value
   const orderingOnly = onlyOrdering.value
-  const arrivedOnly = onlyArrived.value
   const scoped = scopedInventoryLeafRows.value
-  if (tones.length === 0 && !todayOrderedOnly && !orderedOnly && !orderingOnly && !arrivedOnly) {
+  if (tones.length === 0 && !todayOrderedOnly && !orderingOnly) {
     return scoped
   }
   const toneSet = tones.length > 0 ? new Set(tones) : null
@@ -1033,9 +982,7 @@ const filteredInventoryLeafRows = computed(() => {
     (row) =>
       (!toneSet || (toneSet.has(dataTone(row)) && !isLowPlanned(row))) &&
       (!todayOrderedOnly || isTodayOrdered(row)) &&
-      (!orderedOnly || isOrderWaitingArrival(row)) &&
-      (!orderingOnly || isPlannedLocked(row)) &&
-      (!arrivedOnly || isOrderSettled(row)),
+      (!orderingOnly || isPlannedLocked(row)),
   )
 })
 const inventoryRows = computed(() => {
@@ -1053,9 +1000,7 @@ function resetFilters() {
   productFilter.value = ''
   colorFilter.value = ''
   onlyTodayOrdered.value = false
-  onlyOrdered.value = false
   onlyOrdering.value = false
-  onlyArrived.value = false
   selectedWarningTones.value = []
   selectedModeLabels.value = []
   selectedSpuGradeKeys.value = []
@@ -1070,17 +1015,13 @@ function clearAllFilters() {
 function toggleWarningFilter(key) {
   if (key === 'all') {
     onlyTodayOrdered.value = false
-    onlyOrdered.value = false
     onlyOrdering.value = false
-    onlyArrived.value = false
     selectedWarningTones.value = []
     return
   }
 
   onlyTodayOrdered.value = false
-  onlyOrdered.value = false
   onlyOrdering.value = false
-  onlyArrived.value = false
   const selectedTones = new Set(selectedWarningTones.value)
   if (selectedTones.has(key)) selectedTones.delete(key)
   else selectedTones.add(key)
@@ -1315,9 +1256,7 @@ watch(
     selectedModeLabels,
     selectedSpuGradeKeys,
     onlyTodayOrdered,
-    onlyOrdered,
     onlyOrdering,
-    onlyArrived,
   ],
   () => {
     tableScrollTop.value = 0
@@ -2249,28 +2188,6 @@ async function handleSourcesImported(summary, diff) {
             >
               今日已下单
               <span class="warning-filter-count">{{ todayOrderedCount }}</span>
-            </button>
-            <button
-              type="button"
-              class="warning-filter warning-filter--order"
-              :class="{ 'warning-filter--active': onlyOrdered }"
-              :aria-pressed="onlyOrdered"
-              :title="`只看已下单、还没到仓（在途 > 0）的 SKU，当前筛选内共 ${orderedCount} 个`"
-              @click="toggleOrderFilter"
-            >
-              已下单
-              <span class="warning-filter-count">{{ orderedCount }}</span>
-            </button>
-            <button
-              type="button"
-              class="warning-filter warning-filter--arrived"
-              :class="{ 'warning-filter--active': onlyArrived }"
-              :aria-pressed="onlyArrived"
-              :title="`只看下过单、货已全部到仓（在途 = 0）的 SKU，当前筛选内共 ${arrivedCount} 个`"
-              @click="toggleArrivedFilter"
-            >
-              已到仓
-              <span class="warning-filter-count">{{ arrivedCount }}</span>
             </button>
           </div>
           <div class="filter-group" role="group" aria-label="预警状态筛选">
