@@ -168,6 +168,26 @@ export async function removeSalesLedgerMonth(month) {
   return writeIndex(entries.filter((entry) => entry.month !== month))
 }
 
+/**
+ * 灌内置种子：只在湖为空（或主动恢复）时调用，分片结构与正常落湖完全一致。
+ * 只写分片与索引，不动业务日 / 快照 / 导入态 —— 它只是把「过去一年」的原料搬进湖里。
+ */
+export async function importSalesLedgerShards({ shards = [], keepFrom = '' } = {}) {
+  const written = []
+  let rowCount = 0
+  for (const shard of shards) {
+    const month = shard?.month
+    const rows = Array.isArray(shard?.rows) ? shard.rows : []
+    if (!month || !rows.length) continue
+    if (keepFrom && month < keepFrom) continue
+    written.push(await writeSalesLedgerShard(month, rows))
+    rowCount += rows.length
+  }
+  if (!written.length) return { months: 0, rowCount: 0, entries: [] }
+  const entries = await writeIndex(written)
+  return { months: entries.length, rowCount, entries }
+}
+
 // ---- 缺天忽略清单 ----
 // 忽略 = 承认这天没有出库（春节等连续休假），只压「日期监测清单」的告警：
 // 不进清洗引擎、不从统计窗口或分母里剔除，有数据的天自动失效。

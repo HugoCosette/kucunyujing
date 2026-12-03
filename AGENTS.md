@@ -1,4 +1,4 @@
-# 协作说明（面向编程 Agent）
+﻿# 协作说明（面向编程 Agent）
 
 布料备货决策系统：Vue 3 + Vite + Element Plus + Pinia，纯 JavaScript（无 TS、无测试框架）。
 
@@ -12,7 +12,8 @@
 | 构建（改完至少过这一步） | `npm run build` |
 | 预览构建产物 | `npm run preview` |
 | 备货口径自检（校验当前方案 + 跑样例断言，不符即非零退出） | `node tools/check-stocking.mjs` |
-| 销售明细湖自检（清单 / 忽略 / 并入幂等 / 13 个月裁剪 / 导出 / 快照往返） | `node tools/check-ledger.mjs` |
+| 销售明细湖自检（清单 / 忽略 / 并入幂等 / 13 个月裁剪 / 种子灌入 / 缺出码率 / 导出 / 快照往返） | `node tools/check-ledger.mjs` |
+| 生成内置明细湖种子（读 `tools/cleaning/data/<目录>/出库明细表*.xlsx`，写 `cache/ledgerSeed.json.gz` + `ledgerSeedMeta.json`） | `cd tools/cleaning; node --max-old-space-size=6144 build-ledger-seed.mjs` |
 | 生产中按行比对自检（停留 / 退出 / 新进 / 分批 / 重复行待核实） | `node tools/check-production-diff.mjs` |
 | 滚动导入回放（1000 SKU × 7 天，验在途口径） | `cd tools/cleaning; node simulate-rolling.mjs` |
 | 真实体量演示数据（2 万 SKU × 7 天，读 `tools/cleaning/data`） | `cd tools/cleaning; node --max-old-space-size=6144 simulate-real-rolling.mjs --skus 20000 --days 7` |
@@ -40,6 +41,7 @@
    | 品名父行聚合 | `src/utils/productGroups.js` | [前端视图与交互.md](./docs/specs/前端视图与交互.md) |
    | 在途（生产中 + 今日已下单） | `src/purchase/inTransit.js`（生产中来自排期快照；业务日来自导入数据） | [滚动备货策略.md](./docs/specs/滚动备货策略.md) 口径 1–4 |
    | 销售明细湖（累积 / 回放 / 13 个月裁剪 / 一年覆盖日历与忽略） | `src/data/salesLedger.js`、`src/data/salesCoverage.js`（引擎侧是 `engine.mjs` 的 `ledger` 适配器） | [销售明细湖.md](./docs/specs/销售明细湖.md) |
+   | 内置明细湖种子 + 缺出码率面板（四档分类 / 面板只列缺系数 / 导出可回导 / 增量补字典） | `src/data/salesLedgerSeed.js`、`src/utils/dictDiff.js`、`src/utils/dictionaryPatch.js` | [销售明细湖.md](./docs/specs/销售明细湖.md) 口径 17–18 |
    | 导入后「SKU 数据变动」（生产中 → 进仓 / 昨日已下单 → 生产中 / →作废） | `src/data/importDiff.js`、`src/data/productionDiff.js` | [前端视图与交互.md](./docs/specs/前端视图与交互.md) 口径 11 |
 
 3. **主面板只有「需安排」可编辑**（另有采购下单页的分订单数量、紧急补货弹窗的数量）。品名 / 颜色 / 库存 / 销量这类导入值一律纯文本只读，不要改回 `ElInput` / `ElInputNumber`；要改数据就重新导入或改源表。
@@ -55,14 +57,14 @@
 
 | 路径 | 管什么 |
 | --- | --- |
-| `src/views/` | 页面：`InventoryPanelView` 主面板、`SalesPanelView` 销售表、`PurchaseOrderView` 采购下单（含「下单面板 / 下单历史」两个子面板）、`ConfigView` 设置壳、`HiddenSkusView` 屏蔽列表 |
+| `src/views/` | 页面：`InventoryPanelView` 主面板、`SalesPanelView` 销售表、`SalesLedgerView` 销售明细湖、`SalesDictDiffView` 缺出码率、`PurchaseOrderView` 采购下单（含「下单面板 / 下单历史」两个子面板）、`ConfigView` 设置壳、`HiddenSkusView` 屏蔽列表 |
 | `src/components/` | 弹窗与设置块：导入（`ImportSplitTablesDialog`）、`SkuDetailDialog` + `SkuDetailTrigger`、补货与订单（`SkuOrderEditor` / `PurchaseOrderRecordsDialog`）、`OrderHistoryPanel`（下单历史子面板）、设置页各块（`PurchaseSettingsPanel` / `ScoringSettings` / `SpuGradeSettings` / `VatRuleSettings` / `HiddenSkusPanel` / `DataStoragePanel`） |
 | `src/stores/` | `inventory`（四页共用的库存与销售表状态）、`inventoryView`（主面板视图状态，只留内存）、`stocking`（方案配置）、`purchase`（设置、草稿与分订单） |
-| `src/data/` | 持久化唯一层：`repo.js` 契约、`indexedDbRepo.js` 实现、`db.js` 封装、`serialize.js` 序列化、`persistence.js` 快照与计划层、`salesLedger.js` 销售明细湖、`salesCoverage.js` 日期监测清单、`splitSourceSnapshot.js` 分表快照、`importDiff.js` 导入变动报表、`productionDiff.js` 排期按行比对、`bootstrap.js` 启动编排、`transfer.js` 全量导出导入、`panels.js` 导航、`inventoryItems.js` 种子 |
+| `src/data/` | 持久化唯一层：`repo.js` 契约、`indexedDbRepo.js` 实现、`db.js` 封装、`serialize.js` 序列化、`persistence.js` 快照与计划层、`salesLedger.js` 销售明细湖、`salesLedgerSeed.js` 内置明细种子、`salesCoverage.js` 一年覆盖日历、`splitSourceSnapshot.js` 分表快照、`importDiff.js` 导入变动报表、`productionDiff.js` 排期按行比对、`bootstrap.js` 启动编排、`transfer.js` 全量导出导入、`panels.js` 导航、`inventoryItems.js` 种子 |
 | `src/stocking/` | 备货自包含模块，`config.json` 是唯一配置来源（v4 多方案） |
 | `src/purchase/` | 下单自包含模块：`settings.json` / `orders.json` / `validate.js` / `resolve.js` / `vat.js` / `history.js` |
 | `src/cleaning/engine.js` | 一行转发到 `tools/cleaning/engine.mjs`（网页与命令行共用同一份清洗口径） |
-| `src/utils/` | 解析与计算适配：导入（`inventoryImport` / `salesImport` / `splitTableImport` / `inventoryApply` / `applySourceImport`）、`inventory.js`、`productGroups.js`、`skuHealth.js`、`skuCreate.js`、`xlsx*` |
+| `src/utils/` | 解析与计算适配：导入（`inventoryImport` / `salesImport` / `splitTableImport` / `inventoryApply` / `applySourceImport`）、`inventory.js`、`productGroups.js`、`skuHealth.js`、`skuCreate.js`、`xlsx*`、`dictDiff.js`（产品资料差异四档）、`dictionaryPatch.js`（差异增量写字典） |
 | `src/composables/` | 导入流程：`useSplitImport`（选表 → 清洗 → 解析）、`useSourceImport`（确认后写 store） |
 | `src/workers/` | `cleanMergeWorker`（清洗）、`persistWorker`（快照 gzip） |
 | `tools/cleaning/` | 清洗引擎 + 命令行 `clean-merge.js` + 造数脚本 `simulate-customers.js`；自包含目录，不参与网页构建但**不要删除或改名** |

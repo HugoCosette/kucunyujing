@@ -1,6 +1,7 @@
 import { isIndexedDbAvailable } from './db.js'
 import { DOC_KEY_ORDERS, readDocument, writeDocument } from './repo.js'
 import { hydrateFromStorage, requestPersistence } from './persistence.js'
+import { ensureSalesLedgerSeed } from './salesLedgerSeed.js'
 import { getOrders, setOrdersRuntime } from '@/purchase/persistence.js'
 
 // 启动顺序：先把本机数据读回内存，再挂载应用 —— 这样首屏就是「上次的库存 + 需安排 + 订单」，
@@ -37,7 +38,10 @@ export async function bootstrapPersistence() {
     void requestPersistence()
     const orders = await resolveOrdersDocument()
     if (orders) setOrdersRuntime(orders)
-    return { supported: true, ...(await hydrateFromStorage()) }
+    const hydrated = await hydrateFromStorage()
+    // 内置明细湖种子：湖空时异步灌一次，不阻塞首屏（完成后自己刷新日期清单）。
+    void ensureSalesLedgerSeed()
+    return { supported: true, ...hydrated }
   } catch (error) {
     console.warn('读取本机持久化数据失败，先用默认数据启动', error)
     return { supported: true, restored: false, error }

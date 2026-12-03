@@ -2,6 +2,7 @@ import { createRouter, createWebHashHistory, createWebHistory } from 'vue-router
 import InventoryPanelView from '../views/InventoryPanelView.vue'
 import SalesPanelView from '../views/SalesPanelView.vue'
 import SalesLedgerView from '../views/SalesLedgerView.vue'
+import SalesDictDiffView from '../views/SalesDictDiffView.vue'
 import ConfigView from '../views/ConfigView.vue'
 import PurchaseOrderView from '../views/PurchaseOrderView.vue'
 import HiddenSkusView from '../views/HiddenSkusView.vue'
@@ -30,6 +31,12 @@ const router = createRouter({
       path: MAIN_PANEL.salesLedgerPath,
       name: MAIN_PANEL.salesLedgerRouteName,
       component: SalesLedgerView,
+    },
+    {
+      // 销售表的子面板：差异对照（湖里有、产品资料字典里没有的 SKU），可导出与就地补齐。
+      path: MAIN_PANEL.salesDiffPath,
+      name: MAIN_PANEL.salesDiffRouteName,
+      component: SalesDictDiffView,
     },
     {
       path: MAIN_PANEL.purchasePath,

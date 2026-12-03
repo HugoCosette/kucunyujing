@@ -7,6 +7,7 @@ import { useSalesLedgerBackfill } from '@/composables/useSalesLedgerBackfill'
 import { MAIN_PANEL } from '@/data/panels'
 import { refreshSalesCoverage, salesCoverage } from '@/data/salesCoverage'
 import { addSalesLedgerIgnore, removeSalesLedgerIgnore } from '@/data/salesLedger'
+import { loadSeedMeta } from '@/data/salesLedgerSeed'
 import SalesLedgerHeat from '@/components/SalesLedgerHeat.vue'
 import SalesLedgerStorageDialog from '@/components/SalesLedgerStorageDialog.vue'
 
@@ -16,6 +17,15 @@ import SalesLedgerStorageDialog from '@/components/SalesLedgerStorageDialog.vue'
 const router = useRouter()
 const coverage = salesCoverage
 const busy = ref(false)
+const seedInfo = ref(null)
+
+// 湖里正好是内置种子那一份（还没做过正常导入）时，明确标一句「这一年是哪来的」
+const isSeedOnly = computed(() => {
+  const seed = seedInfo.value
+  const one = coverage.value
+  if (!seed || !one || one.empty) return false
+  return one.from === seed.from && one.to === seed.to && one.months === seed.months
+})
 
 const { progress, backfill } = useSalesLedgerBackfill()
 const fileInput = ref(null)
@@ -183,6 +193,9 @@ async function startExport() {
 
 onMounted(() => {
   void refreshSalesCoverage()
+  void loadSeedMeta().then((meta) => {
+    seedInfo.value = meta
+  })
 })
 
 onBeforeUnmount(() => {
@@ -215,6 +228,9 @@ onBeforeUnmount(() => {
       <div v-if="!coverage.empty" class="ledger-status__stats">
         <span><b>{{ coverage.dataDayCount }}</b>天有数据</span>
         <span><b>{{ coverage.ignoreDays.length }}</b>天已忽略</span>
+        <span v-if="isSeedOnly" class="ledger-status__note">
+          内置历史明细 · 截至 {{ seedInfo.to }}（导入一次即可按它出报表）
+        </span>
       </div>
       <div class="ledger-status__meter"><i :style="{ width: `${percent}%` }"></i></div>
     </section>
@@ -444,6 +460,11 @@ onBeforeUnmount(() => {
   font-size: 14px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
+}
+
+.ledger-status__note {
+  color: var(--industrial-primary);
+  font-size: 12px;
 }
 
 .ledger-status__meter {

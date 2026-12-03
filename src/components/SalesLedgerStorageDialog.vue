@@ -1,7 +1,8 @@
 <script setup>
-import { computed, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { ElDialog, ElMessage } from 'element-plus'
 import { refreshSalesCoverage, salesCoverage } from '@/data/salesCoverage'
+import { loadSeedMeta, restoreSalesLedgerSeed } from '@/data/salesLedgerSeed'
 import {
   clearSalesLedger,
   monthOfDay,
@@ -20,6 +21,17 @@ const emit = defineEmits(['update:modelValue'])
 const coverage = salesCoverage
 const busy = ref(false)
 const confirming = ref('')
+const seed = ref(null)
+
+onMounted(async () => {
+  seed.value = await loadSeedMeta()
+})
+
+const seedSummary = computed(() => {
+  const one = seed.value
+  if (!one) return ''
+  return `内置种子 ${one.from} ~ ${one.to} · ${Number(one.rowCount).toLocaleString('zh-CN')} 行 / ${one.months} 个月 · 含 ${one.ignoreDays} 天忽略`
+})
 
 const rows = computed(() => {
   const ignoredByMonth = new Map()
@@ -98,6 +110,18 @@ function requestClear() {
   confirming.value = 'clear'
 }
 
+function requestRestore() {
+  if (confirming.value === 'restore') {
+    confirming.value = ''
+    void run(async () => {
+      const result = await restoreSalesLedgerSeed()
+      if (!result?.seeded) throw new Error(result?.error?.message || '恢复失败')
+    }, '已恢复内置明细（含春节 14 天忽略）')
+    return
+  }
+  confirming.value = 'restore'
+}
+
 watch(
   () => props.modelValue,
   (visible) => {
@@ -119,6 +143,7 @@ watch(
       {{ rows.length }} 个月 · {{ totals.rows.toLocaleString('zh-CN') }} 行 ·
       {{ formatBytes(totals.bytes) }}；删单月只影响之后的回放，页面数字要等下次重算才变
     </p>
+    <p v-if="seedSummary" class="storage-note storage-note--seed">{{ seedSummary }}</p>
     <div class="storage-scroll">
       <table class="score-table">
         <colgroup>
@@ -195,6 +220,15 @@ watch(
           {{ confirming === 'clear' ? '确认清空明细湖' : '清空明细湖' }}
         </button>
         <span class="storage-footer__hint">只删累积明细，不动已导入的库存与销售表</span>
+        <button
+          type="button"
+          class="btn btn--sm"
+          :class="{ 'is-confirming': confirming === 'restore' }"
+          :disabled="busy || !seed"
+          @click="requestRestore"
+        >
+          {{ confirming === 'restore' ? '确认恢复内置明细' : '恢复内置明细' }}
+        </button>
         <button type="button" class="btn btn--sm" @click="emit('update:modelValue', false)">关闭</button>
       </div>
     </template>

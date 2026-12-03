@@ -165,7 +165,7 @@ export async function mergeLedgerFile(file, ledger) {
   })
 }
 
-function mergeDictionaryRows(baseRows, incomingRows, keyField) {
+export function mergeDictionaryRows(baseRows, incomingRows, keyField) {
   const merged = new Map()
   for (const row of baseRows ?? []) {
     const key = cellText(row?.[keyField])
@@ -178,7 +178,7 @@ function mergeDictionaryRows(baseRows, incomingRows, keyField) {
   return [...merged.values()]
 }
 
-function mergeProductMasterRows(baseRows, incomingRows) {
+export function mergeProductMasterRows(baseRows, incomingRows) {
   const merged = new Map()
   for (const row of baseRows ?? []) {
     const key = `${cellText(row?.品名)}|${cellText(row?.颜色)}`

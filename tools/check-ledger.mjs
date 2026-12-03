@@ -1,4 +1,4 @@
-// 销售明细湖自检：日期清单 / 忽略 / 并入幂等 / 13 个月裁剪 / 分表快照 / 导出结构。
+﻿// 销售明细湖自检：日期清单 / 忽略 / 并入幂等 / 13 个月裁剪 / 分表快照 / 导出结构。
 //
 // 用法：node tools/check-ledger.mjs
 //
@@ -287,6 +287,80 @@ console.log('\n清空明细湖')
   same('清空后分片数', summary.months, 0)
   const coverage = await coverageMod.refreshSalesCoverage({ systemDay: SYSTEM_DAY })
   same('清空后清单为空', coverage.empty, true)
+}
+
+// —— 7. 内置种子灌入（只写湖，不动业务日） ——
+console.log('\n内置种子灌入')
+{
+  const seed = [
+    {
+      month: '2026-11',
+      rows: [
+        ['布A', '白', '公斤', '10', '2026-11-01', '客一'],
+        ['布A', '白', '公斤', '5', '2026-11-02', '客一'],
+        ['布B', '黑', '码', '20', '2026-11-02', ''],
+      ],
+    },
+    {
+      month: '2026-12',
+      rows: [['布A', '白', '公斤', '3', '2026-12-01', '客二']],
+    },
+  ]
+  const first = await ledger.importSalesLedgerShards({ shards: seed, keepFrom: '2025-12' })
+  same('种子灌入 · 分片数', first.months, 2)
+  same('种子灌入 · 行数', first.rowCount, 4)
+  const summary = await ledger.readSalesLedgerSummary()
+  same('种子灌入后 · 区间', [summary.from, summary.to], ['2026-11-01', '2026-12-01'])
+  const trimmed = await ledger.importSalesLedgerShards({
+    shards: [{ month: '2025-01', rows: [['旧', '色', '公斤', '1', '2025-01-01', ''] ] }],
+    keepFrom: '2025-12',
+  })
+  same('种子裁剪 · 窗口外的月跳过', trimmed.months, 0)
+  // 再灌一次：索引按最后一次重建，不会累加出重复月份
+  await ledger.importSalesLedgerShards({ shards: seed, keepFrom: '2025-12' })
+  same('种子重灌 · 仍是 2 个分片', (await ledger.readSalesLedgerSummary()).months, 2)
+}
+
+// —— 8. 差异对照计算 ——
+console.log('\n差异对照计算')
+{
+  const diffMod = await server.ssrLoadModule('/src/utils/dictDiff.js')
+  const aggregator = diffMod.createLedgerAggregator()
+  // 白=/字典里没有该颜色；布C=新 SPU 码；布D=新 SPU 公斤；布E=件
+  const lake = [
+    ['布A', ' 白 ', '公斤', '10', '2026-11-01', '客一'], // 规范化后命中字典
+    ['布A', '杏', '公斤', '4', '2026-11-02', ''], // 已有品名 · 新颜色
+    ['布C', '红', '码', '9', '2026-11-03', ''], // 新 SPU · 缺系数
+    ['布D', '蓝', '公斤', '9', '2026-11-04', ''], // 新 SPU · 公斤
+    ['布E', '绿', '件', '2', '2026-11-05', ''], // 单位不支持
+  ]
+  for (const values of lake) aggregator.add(values)
+  const result = diffMod.buildDictionaryDiff({
+    skus: aggregator.finish(),
+    productMaster: [{ 品名: '布A', 颜色: '白', 单位: '公斤', 树形分类: '演示类' }],
+    rates: [{ 品名: '布A', 出码率: 12 }],
+  })
+  same('差异 · SKU 数（空白归一后命中字典）', result.stats.diffSkuCount, 4)
+  same('差异 · 品名数', result.stats.diffSpuCount, 4)
+  same('差异 · 新颜色数', result.stats.newColorCount, 1)
+  same('差异 · 新 SPU 待补系数', result.stats.newSpuRateSpuCount, 1)
+  same('差异 · 新 SPU 公斤', result.stats.newSpuKgCount, 1)
+  same('差异 · 单位不支持', result.stats.unitUnsupportedCount, 1)
+  const newColor = result.skus.find((sku) => sku.kind === 'newColor')
+  same('差异 · 新颜色继承单位', newColor.suggestUnit, '公斤')
+  same('差异 · 新颜色继承分类', newColor.suggestCategory, '演示类')
+  const sheets = diffMod.buildDiffSheets(result, { systemDay: SYSTEM_DAY, generatedAt: '' })
+  same('差异导出 · sheet 名', sheets.map((sheet) => sheet.name), ['SKU差异', '品名汇总', '说明'])
+  same('差异导出 · SKU 行数（含表头）', sheets[0].rows.length, result.stats.diffSkuCount + 1)
+
+  // 缺出码率面板的清单：只列码单位新 SPU，列顺序就是回导格式（品名 / 出码率）
+  const gap = diffMod.buildRateGapSheets(result, { systemDay: SYSTEM_DAY, generatedAt: '' })
+  same('缺出码率导出 · sheet 名', gap.map((sheet) => sheet.name), ['缺出码率', '说明'])
+  same('缺出码率导出 · 表头', gap[0].rows[0], ['品名', '颜色数', '出库量', '出码率'])
+  same('缺出码率导出 · 行数（含表头）', gap[0].rows.length, 2)
+  same('缺出码率导出 · 品名', gap[0].rows[1][0], '布C')
+  same('缺出码率导出 · 出码率留空', gap[0].rows[1][3], '')
+  await ledger.clearSalesLedger()
 }
 
 await server.close()

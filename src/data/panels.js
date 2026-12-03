@@ -14,6 +14,9 @@ export const MAIN_PANEL = {
   salesLedgerLabel: '销售明细湖',
   salesLedgerPath: '/sales/ledger',
   salesLedgerRouteName: 'salesLedger',
+  salesDiffLabel: '缺出码率',
+  salesDiffPath: '/sales/dict',
+  salesDiffRouteName: 'salesDiff',
   // 采购下单：把主面板写下的需安排按染厂拆成分订单；设置页维护染厂、分单人员与 SKU 可选染厂。
   purchaseLabel: '采购下单',
   purchasePath: '/purchase',
