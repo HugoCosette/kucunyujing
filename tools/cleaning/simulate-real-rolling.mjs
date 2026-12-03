@@ -92,16 +92,16 @@ const OUTPUT_NAME = {
   出入库明细: '出入库明细（销售+加工）.xlsx',
   库存结存表: '库存结存表.xlsx',
   欠货: '欠货订单导出.xlsx',
-  生产排单: '生产排期.xlsx',
+  生产排单: '生产排期Scheduling.xlsx',
 }
 
-/** 表头是不是生产排期快照（同名 productionScheduling 靠表头区分：快照有「进仓重量」或「状态」） */
+/** 表头是不是生产排期快照（同名 productionScheduling 靠表头区分：快照必须有「实际胚布用量」） */
 function isScheduleFile(filePath) {
   const book = XLSX.readFile(filePath, { sheetRows: 1 })
   const sheet = book.Sheets[book.SheetNames[0]]
   const grid = XLSX.utils.sheet_to_json(sheet, { header: 1, raw: true, defval: '', sheetRows: 1 })
   const header = (grid[0] ?? []).map((cell) => String(cell ?? '').trim())
-  return header.includes('进仓重量') || header.includes('状态')
+  return header.includes('实际胚布用量')
 }
 
 function resolveDataFiles() {
@@ -112,7 +112,7 @@ function resolveDataFiles() {
       .filter((name) => match.test(name))
       .sort((a, b) => b.length - a.length)
       .map((name) => join(DATA_DIR, name))
-    // 生产排期与历史回货流水同名：只认带「进仓重量 / 状态」的快照
+    // 生产排期与历史回货流水同名：只认带「实际胚布用量」的快照
     const hit = candidates.find(isScheduleFile)
     if (!hit) throw new Error(`data 目录里找不到「${role}」分表`)
     found.set(role, hit)
@@ -560,6 +560,7 @@ async function main() {
   )
 
   const scheduleKey = { p: indexOf(schedule.header, '品名'), c: indexOf(schedule.header, '天鸿颜色') }
+  const scheduleWeightIndex = indexOf(schedule.header, '实际胚布用量')
   const scheduleRows = schedule.rows.filter((row) =>
     selected.has(keyOf(row[scheduleKey.p], row[scheduleKey.c])),
   )
@@ -575,7 +576,7 @@ async function main() {
     row[indexOf(schedule.header, '染厂名称')] = '连江治建霞'
     row[indexOf(schedule.header, '品名')] = product
     row[indexOf(schedule.header, '天鸿颜色')] = color
-    row[indexOf(schedule.header, '进仓重量')] = event.kg
+    row[scheduleWeightIndex] = event.kg
     row[indexOf(schedule.header, '时长')] = '30天'
     scheduleByDay.get(event.day).push(row)
   }
@@ -605,10 +606,10 @@ async function main() {
           keyOf(row[scheduleKey.p], row[scheduleKey.c]) === keyOf(product, color),
       )
       if (index >= 0) {
-        const rest = (Number(activeSchedule[index][indexOf(schedule.header, '进仓重量')]) || 0) - kg
+        const rest = (Number(activeSchedule[index][scheduleWeightIndex]) || 0) - kg
         if (rest > 0.01) {
           activeSchedule[index] = activeSchedule[index].slice()
-          activeSchedule[index][indexOf(schedule.header, '进仓重量')] = Math.round(rest * 100) / 100
+          activeSchedule[index][scheduleWeightIndex] = Math.round(rest * 100) / 100
         } else {
           activeSchedule.splice(index, 1)
         }

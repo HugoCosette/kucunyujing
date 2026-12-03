@@ -17,6 +17,7 @@ import 'element-plus/es/components/checkbox/style/css'
 
 import { createApp } from 'vue'
 import { createPinia } from 'pinia'
+import { ElMessage } from 'element-plus'
 
 import App from './App.vue'
 import router from './router'
@@ -27,10 +28,18 @@ const app = createApp(App)
 app.use(createPinia())
 
 // 先把 IndexedDB 里的快照、需安排与订单读回内存，再挂载路由与页面。
-// 读失败不影响启动：退回演示种子数据，页面照常可用。
+// 读失败不影响启动：退回演示种子数据，页面照常可用（但要让人知道读失败过）。
 bootstrapPersistence()
-  .catch((error) => console.warn('持久化数据加载失败', error))
-  .finally(() => {
+  .catch((error) => {
+    console.warn('持久化数据加载失败', error)
+    return { failed: error }
+  })
+  .then((result) => {
     app.use(router)
     app.mount('#app')
+    if (result?.failed) {
+      ElMessage.error(
+        `本机数据读取失败：${result.failed.message || result.failed}（本次以默认数据启动，处理后刷新即可恢复）`,
+      )
+    }
   })

@@ -11,6 +11,9 @@ import { addDaysToDateKey, dayRangeOf } from '@/utils/dayRange'
 // 生产排期是「当日快照」，它的「生产中」列已经在总表里，跟着整表一起替换；
 // 在途的另一半「今日已下单」由订单流水按自然日现算，不需要任何累计台账。
 // 手动导入（useSourceImport）与分表清洗导入（useSplitImport）共用这一段。
+//
+// recompute = 补导兜底的重算：只换了出入库明细（明细湖补了历史），
+// 所以不结算、不新建快照、不生成「SKU 数据变动」、不推进任何日期，只把当前快照原地更新。
 export function applySourceImport(
   inventoryStore,
   {
@@ -21,7 +24,7 @@ export function applySourceImport(
     productionRows = [],
     salesRange = null,
   },
-  { purchaseStore } = {},
+  { purchaseStore, recompute = false } = {},
 ) {
   // 数据日来自清洗结果（排期「下单日期」最大 = 快照覆盖到的那天，缺列时退回明细「做账日期」最大）。
   // 业务日 = 数据日 + 1；订单、待排期、结算全部按业务日，不再看系统时间。
@@ -30,7 +33,9 @@ export function applySourceImport(
   const nextBusinessDate = dataDate ? addDaysToDateKey(dataDate, 1) : businessDate.value
   const firstImport = Boolean(inventoryStore.factIsDemo)
   // 同一天（或更旧）的数据不再结算，避免把已经进排期的单再判一次作废。
-  const shouldSettle = Boolean(!firstImport && dataDate && dataDate > currentSettled)
+  const shouldSettle = recompute
+    ? false
+    : Boolean(!firstImport && dataDate && dataDate > currentSettled)
   // 结算区间是整段：上次已结算日期的次日 00:00 → 本次数据日的次日 00:00。
   // 漏导一天/几天时，中间那几天的待排期订单会一起补结算，不会永远卡在「已下单」。
   const settlementFrom = shouldSettle
@@ -56,11 +61,14 @@ export function applySourceImport(
 
   // 「SKU 数据变动」只能在整表替换之前抓旧值：替换之后旧行就没了。
   // productionRows 是上一份排期明细；按行比对「停留 / 新进入 / 退出」时用。
-  const beforeSnapshot = captureImportBaseline(
-    inventoryStore.inventoryItems,
-    pendingOrderTotals,
-    inventoryStore.productionRows,
-  )
+  // 补导重算不生成这份报表（用户要的是数字变，不是又弹一次变动），连基线都不用抓。
+  const beforeSnapshot = recompute
+    ? null
+    : captureImportBaseline(
+        inventoryStore.inventoryItems,
+        pendingOrderTotals,
+        inventoryStore.productionRows,
+      )
 
   const items = applyImportedInventory(inventoryStore, inventory.items, {
     salesBySku: sales.merge.bySku,
@@ -81,16 +89,18 @@ export function applySourceImport(
   // 「SKU 数据变动」：跟这次导入前的值比一次，落一份报表（丢了也不影响导入）。
   // 排期明细按行比对：新出现的批次算进入生产，消失 / 变小的批次算进仓；
   // 老批次退出不再污染「昨日已下单」的作废判定。
-  const diff = buildImportDiff(beforeSnapshot, items, {
-    initial: firstImport,
-    files: { inventory: inventory.fileName, sales: sales.fileName },
-    dataDate,
-    businessDate: nextBusinessDate,
-    productionRows,
-    settlement: shouldSettle
-      ? { from: settlementFrom, to: dataDate, skippedDays }
-      : null,
-  })
+  const diff = recompute
+    ? null
+    : buildImportDiff(beforeSnapshot, items, {
+        initial: firstImport,
+        files: { inventory: inventory.fileName, sales: sales.fileName },
+        dataDate,
+        businessDate: nextBusinessDate,
+        productionRows,
+        settlement: shouldSettle
+          ? { from: settlementFrom, to: dataDate, skippedDays }
+          : null,
+      })
 
   // 把新一份排期明细写回 store，随下面的快照一起落盘；切历史快照时同步回滚。
   inventoryStore.productionRows = Array.isArray(productionRows) ? productionRows : []
@@ -98,21 +108,27 @@ export function applySourceImport(
   // 导入的终点从「只写内存」改成「内存 + 快照」：刷新或重开浏览器后不用再导入一次。
   // 快照落库在后台进行，不阻塞确认按钮；需安排按 skuId 单独存，不随快照回滚。
   // 返回 Promise<snapshotId|null>，null 表示没存住，调用方要提示用户刷新会丢数据。
+  // 补导重算不新建快照，只把当前这份原地更新（数据日没变，历史快照也不该多一份）。
   const persisted = persistFactLayer(inventoryStore, {
-    createSnapshot: true,
-    source: 'import',
-    meta: { inventoryFileName: inventory.fileName, salesFileName: sales.fileName },
+    createSnapshot: !recompute,
+    source: recompute ? 'recompute' : 'import',
+    meta: recompute
+      ? {}
+      : { inventoryFileName: inventory.fileName, salesFileName: sales.fileName },
   })
 
   // 记录数据日 / 业务日 / 已结算到哪一天；同一份数据再导入不会重复结算。
   // 先切业务日，自动作废的取消时间才会落在“今天”这个业务日上。
-  const importState = {
-    dataDate: dataDate || String(inventoryStore.dataDate ?? ''),
-    businessDate: nextBusinessDate,
-    settledDataDate: dataDate > currentSettled ? dataDate : currentSettled,
+  // 补导重算不碰这三个日期：数据日没变，业务日就不该跟着动。
+  if (!recompute) {
+    const importState = {
+      dataDate: dataDate || String(inventoryStore.dataDate ?? ''),
+      businessDate: nextBusinessDate,
+      settledDataDate: dataDate > currentSettled ? dataDate : currentSettled,
+    }
+    inventoryStore.setImportState(importState)
+    void writeImportState(importState)
   }
-  inventoryStore.setImportState(importState)
-  void writeImportState(importState)
 
   // 昨天登记、今天排期里没出现的分订单：自动整单作废（覆盖不上的零头留在流水里）。
   if (shouldSettle && purchaseStore && diff.rows.length) {
@@ -124,7 +140,7 @@ export function applySourceImport(
     })
   }
 
-  void saveImportDiff(diff)
+  if (diff) void saveImportDiff(diff)
 
   return { persisted, diff }
 }

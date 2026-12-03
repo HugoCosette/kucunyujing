@@ -1,11 +1,13 @@
 // IndexedDB 底层封装：只负责打开库与增删改查，业务口径在 indexedDbRepo.js / persistence.js。
 // 不引入第三方库（idb / Dexie），保持零依赖。
 const DB_NAME = 'kucun-persist'
-const DB_VERSION = 1
+const DB_VERSION = 2
 
 export const STORE_META = 'meta'
 export const STORE_SNAPSHOTS = 'snapshots'
 export const STORE_DOCUMENTS = 'documents'
+// 销售明细湖：按月分片存出入库明细的原样行，供清洗时回放（见 src/data/salesLedger.js）。
+export const STORE_SALES_LEDGER = 'salesLedger'
 
 let dbPromise = null
 
@@ -25,6 +27,10 @@ function ensureStores(db) {
   if (!db.objectStoreNames.contains(STORE_DOCUMENTS)) {
     db.createObjectStore(STORE_DOCUMENTS, { keyPath: 'key' })
   }
+  // 明细湖按「月」分片：keyPath 用 month，一片一个月，写入只影响被覆盖的月份。
+  if (!db.objectStoreNames.contains(STORE_SALES_LEDGER)) {
+    db.createObjectStore(STORE_SALES_LEDGER, { keyPath: 'month' })
+  }
 }
 
 export function openDb() {
@@ -36,6 +42,10 @@ export function openDb() {
     request.onupgradeneeded = () => ensureStores(request.result)
     request.onsuccess = () => resolve(request.result)
     request.onerror = () => reject(request.error ?? new Error('打开 IndexedDB 失败'))
+    // 另一个标签页还占着旧版本连接时，升级会被阻塞、success 永远不来。
+    // 不 reject 的话启动流程会一直挂着、页面白屏；宁可回退到种子数据也要能进得去。
+    request.onblocked = () =>
+      reject(new Error('本机数据正在被另一个标签页占用，关闭其它标签页后刷新即可恢复'))
   }).catch((error) => {
     // 打开失败时清掉缓存，下一次调用还能重试。
     dbPromise = null

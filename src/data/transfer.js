@@ -8,7 +8,13 @@ import {
   writeDocument,
   writeSnapshot,
 } from './repo.js'
+import { STORE_SALES_LEDGER, dbClear, dbGetAll, dbPut } from './db.js'
 import { flushWorkspace, getWorkspace, setWorkspaceRecord } from './persistence.js'
+import {
+  DOC_KEY_SALES_LEDGER_IGNORE,
+  DOC_KEY_SALES_LEDGER_INDEX,
+  DOC_KEY_SPLIT_SOURCE_SNAPSHOT,
+} from './indexedDbRepo.js'
 import {
   readCleaningDictionaryOverride,
   writeCleaningDictionaryOverride,
@@ -21,7 +27,8 @@ import { loadHiddenSkus, saveHiddenSkus } from '@/stocking/hidden.js'
 // 手动备份兜底：IndexedDB 只活在这一台电脑的这一个浏览器里，
 // 清站点数据 / 换电脑前必须能导出成一份文件，再导入回来完整还原。
 const APP_TAG = 'kucunyujing'
-const TRANSFER_VERSION = 1
+// v2：全量备份开始带销售明细湖（月分片 + 索引 + 忽略清单）与分表快照。
+const TRANSFER_VERSION = 2
 
 // 老版本用的是 localStorage：清空时一并清掉，避免「清完刷新又冒出来」。
 const LEGACY_STORAGE_KEYS = [
@@ -48,6 +55,27 @@ function fromBase64(text) {
   return bytes
 }
 
+// 分表快照里的三张表各是一段 gzip 字节：JSON 里必须转 base64，
+// 直接 JSON.stringify 会把 Uint8Array 变成 {"0":31,"1":139,…}，导入后解压必然失败。
+function packSnapshotForJson(snapshot) {
+  if (!snapshot?.sources) return snapshot ?? null
+  const sources = {}
+  for (const [label, bytes] of Object.entries(snapshot.sources)) {
+    sources[label] = bytes ? toBase64(bytes) : null
+  }
+  return { ...snapshot, sources }
+}
+
+function unpackSnapshotFromJson(snapshot) {
+  if (!snapshot?.sources) return snapshot ?? null
+  const sources = {}
+  for (const [label, value] of Object.entries(snapshot.sources)) {
+    if (!value) continue
+    sources[label] = typeof value === 'string' ? fromBase64(value) : new Uint8Array(value)
+  }
+  return { ...snapshot, sources }
+}
+
 function stamp() {
   const now = new Date()
   const pad = (value) => String(value).padStart(2, '0')
@@ -69,6 +97,11 @@ function downloadJson(fileName, value) {
 export async function exportAllData() {
   const workspace = getWorkspace()
   const snapshot = workspace.activeSnapshotId ? await readSnapshot(workspace.activeSnapshotId) : null
+  // 明细湖分片本身已经是 gzip 字节，base64 一层就能装进 JSON（13 个月约 7–9 MB）。
+  const ledgerShards = (await dbGetAll(STORE_SALES_LEDGER)).map((record) => ({
+    ...record,
+    rows: toBase64(record.rows ?? new Uint8Array()),
+  }))
   const payload = {
     app: APP_TAG,
     version: TRANSFER_VERSION,
@@ -82,6 +115,13 @@ export async function exportAllData() {
     manualSkus: loadManualSkus(getConfig()),
     hiddenSkus: loadHiddenSkus(),
     cleaningDictionary: await readCleaningDictionaryOverride(),
+    // 销售明细湖：分片 + 索引 + 忽略清单；没有湖时都是空数组 / null
+    salesLedger: {
+      shards: ledgerShards,
+      index: await readDocument(DOC_KEY_SALES_LEDGER_INDEX),
+      ignore: await readDocument(DOC_KEY_SALES_LEDGER_IGNORE),
+    },
+    splitSourceSnapshot: packSnapshotForJson(await readDocument(DOC_KEY_SPLIT_SOURCE_SNAPSHOT)),
   }
   downloadJson(`库存系统-全量数据-${stamp()}.json`, payload)
   return payload
@@ -101,6 +141,27 @@ export async function importAllData(text) {
   }
   if (payload.orders) await writeDocument(DOC_KEY_ORDERS, payload.orders)
   if (payload.importState) await writeDocument(DOC_KEY_IMPORT_STATE, payload.importState)
+
+  // 明细湖：先清再写，避免旧分片残留（分片按月份为键，不清的话没被覆盖的月份会留着）。
+  if (payload.salesLedger) {
+    await dbClear(STORE_SALES_LEDGER)
+    for (const shard of payload.salesLedger.shards ?? []) {
+      await dbPut(STORE_SALES_LEDGER, { ...shard, rows: fromBase64(shard.rows) })
+    }
+    if (payload.salesLedger.index) {
+      await writeDocument(DOC_KEY_SALES_LEDGER_INDEX, payload.salesLedger.index)
+    }
+    if (payload.salesLedger.ignore) {
+      await writeDocument(DOC_KEY_SALES_LEDGER_IGNORE, payload.salesLedger.ignore)
+    }
+  }
+  if (payload.splitSourceSnapshot) {
+    await writeDocument(
+      DOC_KEY_SPLIT_SOURCE_SNAPSHOT,
+      unpackSnapshotFromJson(payload.splitSourceSnapshot),
+    )
+  }
+
   if (payload.snapshot?.id) {
     await writeSnapshot({ ...payload.snapshot, bytes: fromBase64(payload.snapshot.bytes) })
   }

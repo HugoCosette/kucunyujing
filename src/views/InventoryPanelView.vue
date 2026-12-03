@@ -31,6 +31,7 @@ import { usePurchaseStore } from '@/stores/purchase'
 import { buildInventoryColumnHints, checkInventoryColumnHints } from '@/data/columnHints'
 import { loadImportDiffs } from '@/data/importDiff'
 import { MAIN_PANEL } from '@/data/panels'
+import { refreshSalesCoverage, salesCoverage } from '@/data/salesCoverage'
 import { persistFactLayer, schedulePlanPersist } from '@/data/persistence'
 import { orderSummaryOf } from '@/purchase'
 import { groupRowsByProduct } from '@/utils/productGroups'
@@ -375,18 +376,26 @@ const sourceImport = useSourceImport({
   onApplied: handleSourcesImported,
 })
 
-// 导入分表：3 张必选（出入库明细 / 库存结存表 / 生产排期）；产品资料 / 出码率可走缓存，欠货可选（不导则全 0）。
+// 导入分表：3 张必选（出入库明细 / 库存结存表 / 生产排期）；产品资料 / 出码率默认走系统字典，
+// 字典为空时退回必选；欠货可选（不导则全 0）。
 const {
   dialogVisible: splitImportDialogVisible,
   roles: splitImportRoles,
   matching: splitImportMatching,
   progress: splitImportProgress,
+  cacheStatus: splitImportCacheStatus,
   open: triggerSplitImport,
   select: selectSplitImportFiles,
   clear: clearSplitImportFiles,
   start: startSplitImport,
   cancel: cancelSplitImport,
 } = useSplitImport({ sourceImport })
+
+// 字典段只读，写入口在配置板块：这里只负责把「去更新」的点击转成路由跳转。
+function openDictionaryPanel() {
+  cancelSplitImport()
+  router.push({ name: MAIN_PANEL.configRouteName, query: { panel: 'dictionary' } })
+}
 
 // 「SKU 数据变动」：每次导入后自动弹一次差异汇总；历史几份（含刷新后）从「数据变动」按钮回看。
 // diff 由 data 层在导入时算好并落盘（src/data/importDiff.js），这里只负责读出来给弹窗。
@@ -1389,6 +1398,8 @@ onMounted(() => {
   restoreTableView()
   // 「数据变动」按钮要知道有没有历史记录可看，启动时把最近几份读进内存。
   void refreshImportDiffs()
+  // 页头「销售明细」胶囊要知道明细湖覆盖到哪一天、缺几天。
+  void refreshSalesCoverage()
   const element = tableScrollRef.value
   if (!element) return
   tableViewportHeight.value = element.clientHeight || tableViewportHeight.value
@@ -1955,6 +1966,36 @@ function handleProductCellClick(row) {
   selectedRowId.value = row.id
 }
 
+// 页头「销售明细」胶囊：明细湖覆盖到哪一天、缺几天；点开进「销售表 → 销售明细湖」子面板。
+const ledgerPill = computed(() => {
+  const one = salesCoverage.value
+  if (one.empty) {
+    return {
+      text: '未导入',
+      tone: 'is-muted',
+      title:
+        '明细湖还没有数据：导入一次带出入库明细的分表就开始累积，之后每天只导昨天一天也能算满一年',
+    }
+  }
+  const range = `${one.from} ~ ${one.to}`
+  if (one.ok) {
+    return {
+      text: `${range} ✓`,
+      tone: 'is-ok',
+      title: `明细湖覆盖 ${range}，期望窗口内没有缺口（点击查看一年覆盖）`,
+    }
+  }
+  return {
+    text: `${range} · 缺 ${one.missingCount} 天`,
+    tone: 'is-warn',
+    title: `明细湖覆盖 ${range}；期望窗口 ${one.windowStart} ~ ${one.windowEnd} 内缺 ${one.missingCount} 天（点击查看一年覆盖）`,
+  }
+})
+
+function openSalesLedger() {
+  router.push({ name: MAIN_PANEL.salesLedgerRouteName })
+}
+
 // 导入成功后清空需安排草稿并重建表格；总表与销售表的写入已在 useSourceImport 内完成。
 async function handleSourcesImported(summary, diff) {
   for (const key of Object.keys(plannedDrafts)) delete plannedDrafts[key]
@@ -1986,7 +2027,27 @@ async function handleSourcesImported(summary, diff) {
   if (diff?.dataDate) {
     messages.unshift(`数据截至 ${diff.dataDate} · 业务日 ${diff.businessDate}`)
   }
-  showImportToast(`成功导入：${messages.join('；')}`)
+  const ledger = summary.ledger
+  if (ledger && (ledger.addedDays > 0 || ledger.replacedDays > 0)) {
+    const months = Array.isArray(ledger.addedMonths) && ledger.addedMonths.length
+      ? `（${ledger.addedMonths.join('、')}）`
+      : ''
+    const replaced = ledger.replacedDays > 0 ? `，覆盖 ${ledger.replacedDays} 天` : ''
+    messages.push(`明细湖补入 ${ledger.addedDays} 天${months}${replaced}`)
+  }
+  // 码单位但缺出码率的 SKU 会被剔除：这是「少了几个 SKU」的唯一解释，必须说出来并给出跳转。
+  const missingRateSkuCount = Number(summary.stats?.rates?.missingSkuCount) || 0
+  if (missingRateSkuCount > 0) {
+    messages.push(`${missingRateSkuCount} 个「码」单位 SKU 缺出码率，已剔除`)
+  }
+  showImportToast(
+    `成功导入：${messages.join('；')}`,
+    missingRateSkuCount > 0
+      ? { label: '去配置板块更新出码率', handler: openDictionaryPanel }
+      : null,
+  )
+  // 这次导入把明细湖补到了哪一天，页头胶囊立刻跟上（不等下次进页面）。
+  void refreshSalesCoverage()
 
   // 导入完直接把「这次变了什么」摆出来：主面板是全量数据，不看这份看不出变化。
   if (diff) {
@@ -2045,6 +2106,15 @@ async function handleSourcesImported(summary, diff) {
         >
           数据变动
         </ElButton>
+        <button
+          type="button"
+          class="ledger-pill"
+          :class="ledgerPill.tone"
+          :title="ledgerPill.title"
+          @click="openSalesLedger"
+        >
+          销售明细 {{ ledgerPill.text }}
+        </button>
         <div class="page-head__actions">
           <ElButton
             class="add-sku-button"
@@ -2714,10 +2784,12 @@ async function handleSourcesImported(summary, diff) {
       :roles="splitImportRoles"
       :matching="splitImportMatching"
       :progress="splitImportProgress"
+      :cache-status="splitImportCacheStatus"
       @select="selectSplitImportFiles"
       @clear="clearSplitImportFiles"
       @start="startSplitImport"
       @cancel="cancelSplitImport"
+      @dictionary="openDictionaryPanel"
     />
 
     <PurchaseOrderRecordsDialog
@@ -3171,6 +3243,44 @@ async function handleSourcesImported(summary, diff) {
   --el-button-hover-text-color: var(--industrial-primary);
   --el-button-hover-bg-color: #eaf1f4;
   --el-button-hover-border-color: var(--industrial-primary);
+}
+
+/* 「销售明细」胶囊：明细湖覆盖区间 + 缺口，点开进「销售表 → 销售明细湖」 */
+.ledger-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 9px;
+  border: 1px solid var(--industrial-grid);
+  border-left-width: 3px;
+  border-radius: 13px;
+  background: var(--industrial-surface);
+  color: var(--industrial-text);
+  font: inherit;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.ledger-pill:hover {
+  border-color: var(--industrial-primary);
+  color: var(--industrial-primary);
+}
+
+.ledger-pill.is-ok {
+  border-left-color: var(--industrial-normal);
+}
+
+.ledger-pill.is-warn {
+  border-left-color: var(--industrial-replenish);
+  color: var(--industrial-replenish);
+}
+
+.ledger-pill.is-muted {
+  border-left-color: var(--industrial-grid-light);
+  color: var(--industrial-muted);
 }
 
 .dialog-footer {

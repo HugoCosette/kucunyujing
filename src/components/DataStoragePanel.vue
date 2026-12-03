@@ -11,6 +11,7 @@ import {
   switchSnapshot,
 } from '@/data/persistence'
 import { clearLocalData, exportAllData, importAllData } from '@/data/transfer'
+import { readSalesLedgerSummary } from '@/data/salesLedger'
 
 // 「登录即可看」= 打开页面就是上次的库存 + 需安排 + 订单，不再需要导入。
 // 这一页只做透明度与兜底：占用多少、什么时候导入的、导出一份留底、彻底清空。
@@ -31,7 +32,10 @@ async function refresh() {
   summary.value = await getStorageSummary()
 }
 
-onMounted(refresh)
+onMounted(() => {
+  void refresh()
+  void loadLedgerSummary()
+})
 
 const itemCount = computed(() => inventoryStore.inventoryItems.length)
 const skuCount = computed(() => {
@@ -47,6 +51,23 @@ const plannedCount = computed(
 )
 const orderCount = computed(() => purchaseStore.orders.orders.length)
 const draftSkuCount = computed(() => Object.keys(purchaseStore.orders.drafts ?? {}).length)
+
+// 明细湖：攒了多少个月、多少行、多大；没有就是「未导入」。
+const ledgerSummary = ref(null)
+const ledgerText = computed(() => {
+  const one = ledgerSummary.value
+  if (!one || !one.months) return '未导入'
+  return `${one.months} 个月 · ${one.rowCount.toLocaleString('zh-CN')} 行 · ${formatBytes(one.bytes)}`
+})
+
+async function loadLedgerSummary() {
+  try {
+    ledgerSummary.value = await readSalesLedgerSummary()
+  } catch (error) {
+    console.warn('读取明细湖概览失败', error)
+    ledgerSummary.value = null
+  }
+}
 
 const statusText = computed(() => {
   if (!summary.value.supported) return '不可用'
@@ -214,6 +235,10 @@ async function handleClear() {
         <div class="storage-card">
           <span class="storage-card__label">分订单</span>
           <strong class="storage-card__value">{{ orderCount }} 张 · 草稿 {{ draftSkuCount }} 个 SKU</strong>
+        </div>
+        <div class="storage-card">
+          <span class="storage-card__label">销售明细湖</span>
+          <strong class="storage-card__value">{{ ledgerText }}</strong>
         </div>
       </div>
 

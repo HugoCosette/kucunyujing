@@ -33,7 +33,7 @@ const PURCHASE_ORDERS_FILE = path.resolve(
   'src/purchase/orders.dev.json',
 )
 
-// 清洗缓存：出码率 / 产品资料字典，开发态由导入流程写回（生产构建只读）。
+// 清洗缓存：出码率 / 产品资料字典（随版本发布，只读；要更新走配置板块的本机覆盖）。
 const CLEANING_CACHE_DIR = path.resolve(
   fileURLToPath(new URL('.', import.meta.url)),
   'tools/cleaning/cache',
@@ -92,76 +92,6 @@ function stockingConfigFilePlugin() {
       registerSaveRoute('/__stocking-hidden/save', HIDDEN_SKUS_FILE)
       registerSaveRoute('/__purchase-settings/save', PURCHASE_SETTINGS_FILE)
       registerSaveRoute('/__purchase-orders/save', PURCHASE_ORDERS_FILE)
-
-      // 清洗缓存一次写三份（出码率 / 产品资料 / 元信息），所以单独处理而不是复用上面的单文件路由。
-      server.middlewares.use('/__cleaning-cache/save', (request, response, next) => {
-        if (request.method !== 'POST') {
-          next()
-          return
-        }
-
-        const chunks = []
-        request.on('data', (chunk) => chunks.push(chunk))
-        request.on('end', () => {
-          try {
-            const body = JSON.parse(Buffer.concat(chunks).toString('utf8'))
-            fs.mkdirSync(CLEANING_CACHE_DIR, { recursive: true })
-
-            // 缓存是「长期稳定、只增不减」的字典：条数变少时拒绝覆盖，
-            // 避免用演示 / 测试分表导入一次就把正式缓存冲掉（之后不选产品资料就只剩测试 SKU）。
-            // 确实要缩小规模时，用命令行 `node clean-merge.js --update-cache` 显式覆盖。
-            const countOf = (file) => {
-              try {
-                const parsed = JSON.parse(fs.readFileSync(file, 'utf8'))
-                return Array.isArray(parsed) ? parsed.length : 0
-              } catch {
-                return 0
-              }
-            }
-            const writeIfNotShrinking = (file, label, entries) => {
-              if (!Array.isArray(entries)) return false
-              const existing = countOf(file)
-              if (entries.length < existing) {
-                server.config.logger.warn(
-                  `[cleaning-cache] 拒绝写入「${label}」：新数据 ${entries.length} 条 < 现有 ${existing} 条（缓存只增不减，需要缩小请用命令行 --update-cache）`,
-                )
-                return false
-              }
-              fs.writeFileSync(file, `${JSON.stringify(entries, null, 0)}\n`, 'utf8')
-              return true
-            }
-
-            const wroteRates = writeIfNotShrinking(CLEANING_CACHE_RATES_FILE, '出码率', body.rates)
-            const wroteProduct = writeIfNotShrinking(
-              CLEANING_CACHE_PRODUCT_FILE,
-              '产品资料',
-              body.productMaster,
-            )
-            if (!wroteRates && !wroteProduct) {
-              response.statusCode = 204
-              response.end()
-              return
-            }
-            const meta = {
-              updatedAt: body.updatedAt ?? new Date().toISOString().slice(0, 10),
-              rates: Array.isArray(body.rates) ? body.rates.length : 0,
-              productMaster: Array.isArray(body.productMaster)
-                ? body.productMaster.length
-                : 0,
-            }
-            fs.writeFileSync(
-              CLEANING_CACHE_META_FILE,
-              `${JSON.stringify(meta, null, 2)}\n`,
-              'utf8',
-            )
-            response.statusCode = 204
-            response.end()
-          } catch (error) {
-            response.statusCode = 400
-            response.end(error instanceof Error ? error.message : 'invalid json')
-          }
-        })
-      })
     },
     handleHotUpdate(context) {
       if (WATCHED_CONFIG_FILES.includes(context.file)) return []

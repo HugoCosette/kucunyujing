@@ -85,13 +85,21 @@ function listExcelFiles(dir) {
 }
 
 /**
- * 文件名是否属于该数据源：`keywords`（展示用、更贴近人的叫法）优先，再试 `match`
- * （同名表专用，如生产排期与历史回货流水都叫 productionScheduling）。命中任意一个关键字即可。
+ * 文件名是否属于该数据源：口径与网页一致（engine.matchesSourceFileName），
+ * `keywords`（展示用、更贴近人的叫法）优先，再试 `match`（同名表专用）。
+ * 命中任意一项即可；一项写成数组时要求这些字同时出现（出入库明细：出 + 库）。
  */
-function matchesSourceName(source, name) {
+function matchesSourceName(source, name, engine) {
+  if (engine?.matchesSourceFileName) return engine.matchesSourceFileName(source, name);
   const lower = name.toLowerCase();
   const groups = source.keywords?.length ? [source.keywords, source.match] : [source.match];
-  return groups.some((group) => group.some((keyword) => lower.includes(keyword.toLowerCase())));
+  return groups.some((group) =>
+    group.some((keyword) =>
+      Array.isArray(keyword)
+        ? keyword.every((word) => lower.includes(String(word).toLowerCase()))
+        : lower.includes(String(keyword).toLowerCase()),
+    ),
+  );
 }
 
 /**
@@ -136,7 +144,7 @@ function locateSources(sources, dir, files = {}, engine = null) {
 
     const candidates = available
       .filter((name) => !used.has(name))
-      .filter((name) => matchesSourceName(source, name))
+      .filter((name) => matchesSourceName(source, name, engine))
       .map((name) => {
         const fullPath = path.join(absDir, name);
         return { name, fullPath, mtime: fs.statSync(fullPath).mtimeMs };

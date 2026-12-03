@@ -21,12 +21,13 @@ import { schedulePlanPersist } from '@/data/persistence'
 import { businessMonthKey, businessTodayKey } from '@/utils/businessClock'
 import { MAIN_PANEL } from '@/data/panels'
 import { buildOrderHistory, filterHistory } from '@/purchase/history'
-import { exportOrderWorkbook } from '@/purchase/historyExport'
+import { exportOrderListWorkbook } from '@/purchase/historyExport'
 import {
   categoryForSku,
   FILL_LOW_RATIO,
   fillTone,
   planOrderQuantity,
+  quantityModeOf,
   resolveVatRule,
 } from '@/purchase'
 
@@ -272,7 +273,7 @@ function revokeRowNow(row) {
   ElMessage.success(`已撤销「${label}」：需安排已清零`)
 }
 
-// 确认下单：草稿变成订单，主面板需安排清零并解锁；已下单由订单流水接管预计库存。
+// 提交订单：草稿变成订单，主面板需安排清零并解锁；已下单由订单流水接管预计库存。
 function submitRows(targets) {
   const prepared = targets
     .map((row) => ({
@@ -299,59 +300,85 @@ function submitRows(targets) {
   return result
 }
 
-async function confirmSelectedRow() {
-  if (!selectedRow.value) return
-  const label = `${selectedRow.value.product} ${selectedRow.value.color}`
-  const result = submitRows([selectedRow.value])
-  if (!result?.items.length) {
-    ElMessage.warning('先补齐染厂和下单量；按缸方式还需选择缸型并填写缸数')
-    return
-  }
-  ElMessage.success(`已下单：${label}（可用「导出订单 → 本次确认批次」导出）`)
-  selectedKey.value = null
+// 刚点「添加分订单」留下的空行不算已填，不能拦住整批提交。
+function isEntryBlank(entry) {
+  return (
+    !String(entry?.factoryId ?? '').trim() &&
+    !String(entry?.factoryName ?? '').trim() &&
+    !String(entry?.assignee ?? '').trim() &&
+    !(Number(entry?.quantity) > 0) &&
+    !(Number(entry?.vatCount) > 0) &&
+    !(Number(entry?.kgPerVat) > 0) &&
+    !String(entry?.note ?? '').trim()
+  )
 }
 
-async function confirmAllDrafts() {
-  const targets = rows.value.filter((row) => row.entries.length > 0)
+// 单张分订单能不能成为订单：与 submitOrders 的跳过条件保持一致。
+function isEntrySubmittable(entry) {
+  const quantity = Number(entry?.quantity)
+  const mode = quantityModeOf(entry)
+  const orderQuantity = mode === 'kg' ? Math.round(quantity) : quantity
+  const vatCount = Number(entry?.vatCount)
+  const kgPerVat = Number(entry?.kgPerVat)
+  return Boolean(
+    orderQuantity > 0 &&
+      (String(entry?.factoryId ?? '').trim() || String(entry?.factoryName ?? '').trim()) &&
+      (mode !== 'vat' || (vatCount >= 1 && kgPerVat > 0)),
+  )
+}
+
+// 下单已填：把所有已填分订单一次性提交，并立刻导出这一批的 Excel。
+// 先在页面上整体校验，缺染厂 / 按缸缺缸数或缸型就整批停下，避免"填了却没进 Excel"。
+function submitFilledOrders() {
+  const targets = rows.value
+    .map((row) => ({ row, entries: row.entries.filter((entry) => !isEntryBlank(entry)) }))
+    .filter(({ entries }) => entries.length > 0)
   if (targets.length === 0) {
     ElMessage.warning('还没有可提交的下单草稿')
     return
   }
 
-  try {
-    await ElMessageBox.confirm(
-      `确定提交 ${targets.length} 个已填写的分订单？提交后可在订单弹窗改单`,
-      '下单全部已填',
-      { type: 'warning', confirmButtonText: '确认下单', cancelButtonText: '取消' },
-    )
-  } catch {
+  const incomplete = targets.filter(({ entries }) =>
+    entries.some((entry) => !isEntrySubmittable(entry)),
+  )
+  if (incomplete.length) {
+    const labels = incomplete.map(({ row }) => `${row.product} ${row.color}`).join('、')
+    ElMessage.warning(`这些 SKU 还没填完：${labels}（需补染厂；按缸还需缸数和缸型）`)
     return
   }
 
-  const result = submitRows(targets)
+  const result = submitRows(targets.map(({ row }) => row))
   if (!result?.items.length) {
-    ElMessage.warning('没有可提交的分订单（请补齐染厂、下单量，以及按缸方式的缸型和缸数）')
+    ElMessage.warning('没有可提交的分订单，请检查染厂、下单量与缸数缸型')
     return
   }
-  ElMessage.success(
-    `已确认下单：${result.items.length} 张分订单（可用「导出订单 → 本次确认批次」导出）`,
-  )
+
+  try {
+    exportOrderListWorkbook(result.items, { scopeLabel: todayKey() })
+  } catch (error) {
+    console.error('Failed to export submitted orders', error)
+    ElMessage.error(
+      `已下单，但导出失败：${error instanceof Error ? error.message : '未知错误'}`,
+    )
+    return
+  }
+  ElMessage.success(`已下单 ${result.items.length} 张分订单，并已导出 Excel`)
 }
 
-// 待下单清单导出（原来挂主面板「本次采购清单」弹窗，清单删掉后搬到这里）：
-// 第一张表给采购看需安排与缸数建议，第二张表给染厂 / 跟单看已填的分单明细。
 // 已确认订单导出（三档：本次确认批次 / 今日 / 自定义日期范围）。
-// 取数与筛选都和下单历史页同一份（history + historyExport），导出的表格结构完全一致。
+// 取数与筛选和下单历史页同一份（history），但导出只有一张「下单明细」表，
+// 列就是采购实际要看的 9 项，不再附带批次汇总。
 function exportConfirmedOrders({ from = '', to = '', status = 'active', batchId = '', scopeLabel = '' } = {}) {
   const history = buildOrderHistory(purchaseStore.orders?.orders ?? [])
   const { batches } = filterHistory(history, { from, to, status, batchId })
-  if (!batches.length) {
+  const orders = batches.flatMap((batch) => batch.orders ?? [])
+  if (!orders.length) {
     ElMessage.warning('这个范围里没有可导出的已确认订单')
     return null
   }
   try {
-    const result = exportOrderWorkbook(batches, { baseName: '已确认订单', scopeLabel })
-    ElMessage.success(`已导出 ${result.batchCount} 个批次 / ${result.orderCount} 张分订单`)
+    const result = exportOrderListWorkbook(orders, { baseName: '已确认订单', scopeLabel })
+    ElMessage.success(`已导出 ${result.orderCount} 张分订单`)
     return result
   } catch (error) {
     console.error('Failed to export confirmed orders', error)
@@ -360,7 +387,7 @@ function exportConfirmedOrders({ from = '', to = '', status = 'active', batchId 
   }
 }
 
-// 「本次」= 最后一次点「确认下单 / 下单全部已填」生成的那个批次，不含此前或之后确认的单。
+// 「本次」= 最后一次点「下单已填」生成的那个批次，不含此前或之后确认的单。
 function exportLastBatch() {
   if (!lastBatch.value) {
     ElMessage.warning('本次会话还没有确认过订单')
@@ -516,8 +543,8 @@ onBeforeUnmount(() => {
   if (selectionAnimationTimer) window.clearTimeout(selectionAnimationTimer)
 })
 
-// 标题栏只留一个主操作（确认下单）：「添加分订单」在表格底部那一行已经有了，
-// 而且进面板会自动带一张建议单，上面再放一次是重复入口。
+// 标题栏只留 ⋯ 菜单：「添加分订单」在表格底部那一行已经有了，
+// 而且进面板会自动带一张建议单，上面再放一次是重复入口；提交统一走左下角「下单已填」。
 function handleDetailMenu(command) {
   if (command === 'clear') void clearCurrentOrders()
   if (command === 'revoke' && selectedRow.value) void revokeRowWithConfirm(selectedRow.value)
@@ -708,10 +735,10 @@ const progressTitle = computed(() => {
             <button
               type="button"
               class="btn btn--primary btn--sm"
-              title="把所有已填的分订单一次性确认下单"
-              @click="confirmAllDrafts"
+              title="把所有已填的分订单一次性提交，并导出 Excel"
+              @click="submitFilledOrders"
             >
-              下单全部已填
+              下单已填
             </button>
           </div>
         </section>
@@ -820,25 +847,12 @@ const progressTitle = computed(() => {
                 variant="panel"
               />
             </div>
-
-            <!-- 底部只留右下角的「确认下单」：张数 / 缸数 / 公斤已经在编辑器表格与进度条里 -->
-            <div class="po-foot">
-              <button
-                type="button"
-                class="btn btn--sm btn--primary po-foot__confirm"
-                :disabled="selectedRow.entries.length === 0"
-                title="把这张 SKU 的分订单确认为订单，并把需安排清零、从下单面板移出"
-                @click="confirmSelectedRow"
-              >
-                确认下单
-              </button>
-            </div>
           </template>
           <p v-else class="po-empty">左侧选择一个 SKU 开始下单</p>
         </section>
       </div>
 
-      <!-- 已确认订单按日期范围导出：取订单流水，和下单历史同一套筛选与表结构 -->
+      <!-- 已确认订单按日期范围导出：筛选与下单历史同一套，表格统一为单张「下单明细」 -->
       <ElDialog
         v-model="rangeExportVisible"
         title="导出已确认订单"
@@ -1579,24 +1593,6 @@ const progressTitle = computed(() => {
   color: var(--industrial-muted);
   font-size: 12px;
   text-align: center;
-}
-
-/* ---------- 右：底部操作条 ---------- */
-.po-foot {
-  display: flex;
-  flex: none;
-  align-items: center;
-  gap: 20px;
-  height: 34px;
-  padding: 0 12px;
-  border-top: 1px solid var(--industrial-grid);
-  background: #eef2f4;
-  font-size: 12px;
-}
-
-/* 主操作贴右下角 */
-.po-foot__confirm {
-  margin-left: auto;
 }
 
 .po-empty {

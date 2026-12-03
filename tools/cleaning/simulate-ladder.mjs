@@ -77,7 +77,7 @@ const FILE_OF_ROLE = {
   出码率: '出码率.xlsx',
   出入库明细: '出入库明细（销售+加工）.xlsx',
   库存结存表: '库存结存表.xlsx',
-  生产排单: '生产排期.xlsx',
+  生产排单: '生产排期Scheduling.xlsx',
 }
 
 const TABLE_HEADERS = {
@@ -127,7 +127,6 @@ const TABLE_HEADERS = {
     '状态',
     '回货日期',
     '下单日期',
-    '进仓重量',
   ],
 }
 
@@ -485,7 +484,6 @@ function scheduleRow(
   if (at('跟单人') !== undefined) row[at('跟单人')] = '生产-阿婷'
   const kg = weightKg ?? sku.targetKg
   if (at('实际胚布用量') !== undefined) row[at('实际胚布用量')] = kg
-  if (at('进仓重量') !== undefined) row[at('进仓重量')] = kg
   if (at('状态') !== undefined) row[at('状态')] = returned ? '成品入库' : '染色'
   return row
 }

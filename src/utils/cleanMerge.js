@@ -2,16 +2,19 @@ import {
   assertSourceHeader,
   buildProductDictionary,
   cellText,
+  missingSourceHeaderColumns,
   readRatesDictionary,
   runCleaning,
+  runLedgerMerge,
 } from '@/cleaning/engine'
 import { CLEANING_CACHE_ROLE_IDS, loadCleaningCache } from './cleaningCache'
+import { SNAPSHOT_SOURCE_LABELS } from '@/data/splitSourceSnapshot'
 import { streamSheetRows } from './xlsxStream'
 
 // 浏览器侧的清洗入口：只负责“怎么把用户选的文件读成记录”，口径全部在 tools/cleaning/engine.mjs。
 // 独立调试用的 Node 脚本（tools/cleaning/clean-merge.js）用的是同一个引擎，改口径只需改引擎。
 
-export { getSplitSourceRoles } from '@/cleaning/engine'
+export { getSplitSourceRoles, matchesSourceFileName, missingSplitTableHeader } from '@/cleaning/engine'
 
 // 读取一张分表：解析表头 → 校验列 → 按行回调，只取值需要的列。
 async function readSourceRecords(file, source, fields, handle, onProgress) {
@@ -69,17 +72,62 @@ function feedCachedRows(rows, fields, handle) {
  * @param {object} options
  * @param {Record<string, File|Blob>} options.files 按数据源 label 传入的分表文件
  * @param {(progress: {percent: number, sourceId: string, sourcePercent: number, message: string}) => void} [options.onProgress]
- * @returns {Promise<{tables: Record<string, {columns: string[], rows: Array<Array>}>, stats: object}>}
+ * @param {{collect?: Function, replay?: Function}} [options.ledger] 销售明细湖适配器（见 src/data/salesLedger.js）
+ * @param {Record<string, Array>} [options.snapshot] 上次导入留下的分表原始行（补导用，键 = 分表 label）
+ * @returns {Promise<{tables: Record<string, {columns: string[], rows: Array<Array>}>, stats: object, sourceSnapshot: Record<string, Array>}>}
  */
-export async function cleanSplitTables({ files, onProgress } = {}) {
+export async function cleanSplitTables({ files, onProgress, ledger, snapshot } = {}) {
   const needsCache = CLEANING_CACHE_ROLE_IDS.some((roleId) => !files?.[roleId])
   const cache = needsCache ? await loadCleaningCache() : null
+  // 顺手留一份「库存结存 / 欠货 / 生产排单」的原始行：下次补导要用它凑齐 5 张表的输入。
+  const captured = {}
 
-  return runCleaning({
+  const result = await runCleaning({
     onProgress,
+    ledger,
     readRecords: (source, fields, handle, onProgressOfSource) => {
       const file = files?.[source.id]
-      if (file) return readSourceRecords(file, source, fields, handle, onProgressOfSource)
+      if (file) {
+        const bucket = SNAPSHOT_SOURCE_LABELS.includes(source.label)
+          ? (captured[source.label] ??= [])
+          : null
+        return readSourceRecords(
+          file,
+          source,
+          fields,
+          bucket
+            ? (row) => {
+                // 存副本：引擎随后会往同一行注入出码率，快照不需要那一列。
+                bucket.push({ ...row })
+                handle(row)
+              }
+            : handle,
+          onProgressOfSource,
+        )
+      }
+
+      // 补导：这几张当日快照分表没有文件，用上次导入留下的行顶上（行按 readRecords 的字段名原样存）。
+      const snapshotRows = snapshot?.[source.label]
+      if (Array.isArray(snapshotRows) && snapshotRows.length) {
+        // 快照是旧口径留下的（比如排期表以前只有「进仓重量」）：按字段名对不上就明确报错，
+        // 不要让「生产中」静默变成 0。
+        const missingFields = missingSourceHeaderColumns(source, Object.keys(snapshotRows[0]))
+        if (missingFields.length) {
+          throw new Error(
+            `上次导入留下的「${source.label}」快照缺少列：${missingFields.join('、')}，请重新导入这张分表`,
+          )
+        }
+        feedCachedRows(snapshotRows, fields, handle)
+        onProgressOfSource?.(1)
+        return
+      }
+
+      // 出入库明细可以「只用湖」：字典更新后的重算没有新文件，靠回放湖里已有的明细重算。
+      // 引擎对这张表本来就是「先读本次文件（可以一行都没有）→ 再回放其余天」。
+      if (source.ledger && ledger?.replay) {
+        onProgressOfSource?.(1)
+        return
+      }
 
       const cachedRows =
         source.role === 'base'
@@ -99,6 +147,21 @@ export async function cleanSplitTables({ files, onProgress } = {}) {
       }
       throw new Error(`缺少「${source.label}」分表文件`)
     },
+  })
+
+  return { ...result, sourceSnapshot: captured }
+}
+
+/**
+ * 只把一份出入库明细并进明细湖，不跑清洗、不动主面板。
+ * 补导兜底里「没有可复用的分表快照」时用（见 src/composables/useSalesLedgerBackfill.js）。
+ * @returns {Promise<{days: string[]}>} 本次文件覆盖的业务日（升序）
+ */
+export async function mergeLedgerFile(file, ledger) {
+  return runLedgerMerge({
+    ledger,
+    readRecords: (source, fields, handle, onProgress) =>
+      readSourceRecords(file, source, fields, handle, onProgress),
   })
 }
 

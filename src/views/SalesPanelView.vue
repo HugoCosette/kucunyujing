@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { ElButton, ElInput, ElMessage } from 'element-plus'
 import PanelNavigation from '@/components/PanelNavigation.vue'
+import SalesTabs from '@/components/SalesTabs.vue'
 import SkuDetailDialog from '@/components/SkuDetailDialog.vue'
 import SkuDetailTrigger from '@/components/SkuDetailTrigger.vue'
 import TableHeaderHint from '@/components/TableHeaderHint.vue'
@@ -396,6 +397,8 @@ onBeforeUnmount(() => {
           </ElButton>
         </div>
       </div>
+      <!-- 销售表的两个子面板：销售表 / 销售明细湖（日期监测清单） -->
+      <SalesTabs />
       <div class="page-toolbar" role="search">
         <ElInput
           v-model="productFilter"

@@ -1,6 +1,7 @@
 import { createRouter, createWebHashHistory, createWebHistory } from 'vue-router'
 import InventoryPanelView from '../views/InventoryPanelView.vue'
 import SalesPanelView from '../views/SalesPanelView.vue'
+import SalesLedgerView from '../views/SalesLedgerView.vue'
 import ConfigView from '../views/ConfigView.vue'
 import PurchaseOrderView from '../views/PurchaseOrderView.vue'
 import HiddenSkusView from '../views/HiddenSkusView.vue'
@@ -23,6 +24,12 @@ const router = createRouter({
       path: MAIN_PANEL.allPath,
       name: MAIN_PANEL.allRouteName,
       component: SalesPanelView,
+    },
+    {
+      // 销售表的子面板：销售明细湖（日期监测清单 / 缺天忽略 / 月分片），与销售表共用标签页切换。
+      path: MAIN_PANEL.salesLedgerPath,
+      name: MAIN_PANEL.salesLedgerRouteName,
+      component: SalesLedgerView,
     },
     {
       path: MAIN_PANEL.purchasePath,

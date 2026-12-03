@@ -8,6 +8,12 @@ export const MAIN_PANEL = {
   allLabel: '销售表',
   allPath: '/sales',
   allRouteName: 'sales',
+  // 销售表的两个子面板：销售表（主表）/ 销售明细湖（日期监测清单 + 缺天忽略 + 月分片）。
+  // 与「采购下单 → 下单面板 / 下单历史」同模式：顶部导航仍只有四个入口，子面板只在页内切换。
+  salesTabLabel: '销售表',
+  salesLedgerLabel: '销售明细湖',
+  salesLedgerPath: '/sales/ledger',
+  salesLedgerRouteName: 'salesLedger',
   // 采购下单：把主面板写下的需安排按染厂拆成分订单；设置页维护染厂、分单人员与 SKU 可选染厂。
   purchaseLabel: '采购下单',
   purchasePath: '/purchase',

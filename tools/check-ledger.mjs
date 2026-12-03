@@ -1,0 +1,299 @@
+// 销售明细湖自检：日期清单 / 忽略 / 并入幂等 / 13 个月裁剪 / 分表快照 / 导出结构。
+//
+// 用法：node tools/check-ledger.mjs
+//
+// 湖本身跑在 IndexedDB 上，Node 里没有，所以这里用内存替身接住 src/data/db.js；
+// 其余全部走真实代码（salesLedger / salesCoverage / splitSourceSnapshot / xlsxWrite），
+// 校验口径与网页完全一致。任何一项不符就以非零码退出。
+
+import path from 'node:path'
+import { createServer } from 'vite'
+
+const STUB_DB = `
+const stores = new Map()
+function bucket(name) {
+  if (!stores.has(name)) stores.set(name, new Map())
+  return stores.get(name)
+}
+export const STORE_META = 'meta'
+export const STORE_SNAPSHOTS = 'snapshots'
+export const STORE_DOCUMENTS = 'documents'
+export const STORE_SALES_LEDGER = 'salesLedger'
+export function isIndexedDbAvailable() { return true }
+export function openDb() { return Promise.resolve({}) }
+export async function dbGet(store, key) { return bucket(store).get(key) ?? undefined }
+export async function dbGetAll(store) { return [...bucket(store).values()] }
+export async function dbPut(store, value) { const k = value.key ?? value.month; bucket(store).set(k, value); return k }
+export async function dbDelete(store, key) { bucket(store).delete(key) }
+export async function dbClear(store) { bucket(store).clear() }
+`
+
+// 字典在浏览器里是 ?url 资源，Node 读不到，直接从磁盘读同一份内置字典。
+const STUB_CACHE = (root) => `
+import fs from 'node:fs'
+const read = (name) => JSON.parse(fs.readFileSync(${JSON.stringify(root)} + '/' + name, 'utf8'))
+let cached = null
+export const CLEANING_CACHE_ROLE_IDS = ['产品资料', 'rates']
+export function loadBundledCleaningCache() {
+  if (!cached) cached = Promise.resolve({ rates: read('rates.json'), productMaster: read('productMaster.json'), meta: read('meta.json'), source: 'bundled' })
+  return cached
+}
+export function loadCleaningCache() { return loadBundledCleaningCache() }
+export function invalidateCleaningCache() { cached = null }
+export function isCachedRole(id) { return CLEANING_CACHE_ROLE_IDS.includes(id) }
+export async function readCleaningCacheStatus() {
+  const cache = await loadBundledCleaningCache()
+  const names = new Set((cache.rates ?? []).map((row) => String(row?.品名 ?? '').trim()))
+  let missing = 0
+  for (const row of cache.productMaster ?? []) {
+    if (String(row?.单位 ?? '').trim() !== '码') continue
+    if (!names.has(String(row?.品名 ?? '').trim())) missing += 1
+  }
+  return { productMaster: cache.productMaster.length, rates: cache.rates.length, source: 'bundled', updatedAt: '', missingRateSkuCount: missing }
+}
+`
+
+const CACHE_ROOT = path.resolve('tools/cleaning/cache')
+
+const stub = {
+  name: 'ledger-check-stub',
+  enforce: 'pre',
+  resolveId(id, importer) {
+    if (id === './db.js' && String(importer ?? '').includes('/src/data/')) return '\0stub-db'
+    if (id === './cleaningCache' || id === '@/utils/cleaningCache') return '\0stub-cache'
+    return null
+  },
+  load(id) {
+    if (id === '\0stub-db') return STUB_DB
+    if (id === '\0stub-cache') return STUB_CACHE(CACHE_ROOT)
+    return null
+  },
+}
+
+const server = await createServer({
+  configFile: 'vite.config.js',
+  server: { middlewareMode: true },
+  appType: 'custom',
+  logLevel: 'error',
+  plugins: [stub],
+})
+
+const { SALES_LEDGER_FIELDS } = await server.ssrLoadModule('/src/cleaning/engine.js')
+const ledger = await server.ssrLoadModule('/src/data/salesLedger.js')
+const coverageMod = await server.ssrLoadModule('/src/data/salesCoverage.js')
+const snapshotMod = await server.ssrLoadModule('/src/data/splitSourceSnapshot.js')
+const { buildWorkbook } = await server.ssrLoadModule('/src/utils/xlsxWrite.js')
+
+const failures = []
+function record(ok, message) {
+  if (!ok) failures.push(message)
+  return ok
+}
+function same(label, actual, expected) {
+  return record(
+    JSON.stringify(actual) === JSON.stringify(expected),
+    `${label}：期望 ${JSON.stringify(expected)}，实际 ${JSON.stringify(actual)}`,
+  )
+}
+
+const SYSTEM_DAY = '2026-12-03'
+const WINDOW = coverageMod.coverageWindow(SYSTEM_DAY)
+
+function daysBetween(from, to) {
+  const list = []
+  let cursor = from
+  while (cursor <= to) {
+    list.push(cursor)
+    cursor = addDay(cursor)
+  }
+  return list
+}
+function addDay(day) {
+  const [year, month, date] = day.split('-').map(Number)
+  const next = new Date(Date.UTC(year, month - 1, date + 1))
+  const pad = (value) => String(value).padStart(2, '0')
+  return `${next.getUTCFullYear()}-${pad(next.getUTCMonth() + 1)}-${pad(next.getUTCDate())}`
+}
+function rowsOf(day, count, product = '布') {
+  return Array.from({ length: count }, (_, index) => ({
+    品名: `${product}${index}`,
+    颜色: '白',
+    单位: 'kg',
+    出库数量: '10',
+    做账日期: day,
+    客户: `客户${index}`,
+  }))
+}
+async function mergeDays(days, perDay = 3) {
+  const session = ledger.createSalesLedgerSession()
+  for (const day of days) for (const row of rowsOf(day, perDay)) session.collect(row, day)
+  return session.commit()
+}
+
+// —— 1. 一年覆盖日历（纯函数）——
+console.log('一年覆盖日历')
+{
+  const all = daysBetween(WINDOW.start, WINDOW.end)
+  same('期望窗口天数', all.length, 365)
+
+  const full = coverageMod.buildSalesCoverage({
+    entries: [{ month: 'x', rowCount: all.length, days: all, minDay: all[0], maxDay: all.at(-1), bytes: 1 }],
+    ignoreDays: [],
+    systemDay: SYSTEM_DAY,
+  })
+  same('整年完整 · ok', full.ok, true)
+  same('整年完整 · 缺口数', full.missingCount, 0)
+  same('整年完整 · 日历全绿', full.dayStatus.every((item) => item.state === 'data'), true)
+
+  const partialDays = all.filter((day) => day >= '2026-02-01' && day <= '2026-10-31')
+  const partial = coverageMod.buildSalesCoverage({
+    entries: [{ month: 'x', rowCount: 1, days: partialDays, minDay: partialDays[0], maxDay: partialDays.at(-1), bytes: 1 }],
+    ignoreDays: [],
+    systemDay: SYSTEM_DAY,
+  })
+  const partialSegments = partial.missingSegments
+  same('头部缺 · 起点', partialSegments[0].from, WINDOW.start)
+  same('头部缺 · 终点', partialSegments[0].to, '2026-01-31')
+  same('尾部缺 · 起点', partialSegments.at(-1).from, '2026-11-01')
+  same('尾部缺 · 终点', partialSegments.at(-1).to, WINDOW.end)
+  same('缺口段合计 = 缺口数', partialSegments.reduce((sum, item) => sum + item.count, 0), partial.missingCount)
+
+  const holeDays = all.filter((day) => day !== '2026-06-10' && day !== '2026-06-11')
+  const hole = coverageMod.buildSalesCoverage({
+    entries: [{ month: 'x', rowCount: 1, days: holeDays, minDay: holeDays[0], maxDay: holeDays.at(-1), bytes: 1 }],
+    ignoreDays: [],
+    systemDay: SYSTEM_DAY,
+  })
+  same('连续 2 天合成一段', hole.missingSegments.map((item) => [item.from, item.to, item.count]), [
+    ['2026-06-10', '2026-06-11', 2],
+  ])
+
+  const oneDay = all.filter((day) => day !== '2026-06-10')
+  const loose = coverageMod.buildSalesCoverage({
+    entries: [{ month: 'x', rowCount: 1, days: oneDay, minDay: oneDay[0], maxDay: oneDay.at(-1), bytes: 1 }],
+    ignoreDays: [],
+    systemDay: SYSTEM_DAY,
+  })
+  same('单日缺口也计入缺天', loose.missingCount, 1)
+  same('单日缺口 · 日历为白格', loose.dayStatus.find((item) => item.day === '2026-06-10').state, 'missing')
+  same('单日缺口 · 已覆盖 364 天', loose.coveredCount, 364)
+  same('单日缺口 · ok 为 false', loose.ok, false)
+
+  const ignored = coverageMod.buildSalesCoverage({
+    entries: [{ month: 'x', rowCount: 1, days: oneDay, minDay: oneDay[0], maxDay: oneDay.at(-1), bytes: 1 }],
+    ignoreDays: ['2026-06-10'],
+    systemDay: SYSTEM_DAY,
+  })
+  same('忽略后日历变蓝', ignored.dayStatus.find((item) => item.day === '2026-06-10').state, 'ignored')
+  same('忽略后清单变绿', ignored.ok, true)
+  same('忽略后无缺口', ignored.uncoveredDays, [])
+}
+
+// —— 2. 并入 / 幂等 / 忽略自愈 ——
+console.log('\n并入与忽略')
+{
+  await mergeDays(['2026-11-30', '2026-12-01'])
+  let summary = await ledger.readSalesLedgerSummary()
+  same('首次并入 · 行数', summary.rowCount, 6)
+  same('首次并入 · 区间', [summary.from, summary.to], ['2026-11-30', '2026-12-01'])
+
+  // 同一天重复并入：按日整段替换，行数不叠加
+  await mergeDays(['2026-11-30'], 5)
+  summary = await ledger.readSalesLedgerSummary()
+  same('重复并入 · 行数不叠加', summary.rowCount, 5 + 3)
+
+  await ledger.addSalesLedgerIgnore(['2026-11-29'])
+  let coverage = await coverageMod.refreshSalesCoverage({ systemDay: SYSTEM_DAY })
+  same('忽略生效', coverage.ignoreDays, ['2026-11-29'])
+
+  // 忽略的天补上数据后自动失效（有数据的天优先）
+  await mergeDays(['2026-11-29'])
+  coverage = await coverageMod.refreshSalesCoverage({ systemDay: SYSTEM_DAY })
+  same('补上数据后忽略自动失效', coverage.ignoreDays, [])
+  same('落盘清单也已清理', await ledger.readSalesLedgerIgnore(), [])
+
+  // 窗口外的忽略自动清理
+  await ledger.addSalesLedgerIgnore(['2024-01-05', '2026-11-28'])
+  coverage = await coverageMod.refreshSalesCoverage({ systemDay: SYSTEM_DAY })
+  same('窗口外忽略被清理', coverage.ignoreDays, ['2026-11-28'])
+}
+
+// —— 3. 13 个月裁剪 ——
+console.log('\n保留 13 个月')
+{
+  await ledger.clearSalesLedger()
+  // 从 2025-01 一路并到 2026-12（24 个月）：裁剪后应恒为 13 个分片，且不早于 2025-12
+  const months = []
+  for (let year = 2025; year <= 2026; year += 1) {
+    for (let month = 1; month <= 12; month += 1) {
+      months.push(`${year}-${String(month).padStart(2, '0')}`)
+    }
+  }
+  for (const month of months) await mergeDays([`${month}-15`], 1)
+  const entries = await ledger.readSalesLedgerIndex()
+  same('分片数 = 13', entries.length, ledger.LEDGER_KEEP_MONTHS)
+  same('最早保留月', entries[0].month, '2025-12')
+  same('最晚保留月', entries.at(-1).month, '2026-12')
+
+  // 裁剪后再并入旧月份：不复活，行数也不变
+  const before = (await ledger.readSalesLedgerSummary()).rowCount
+  await mergeDays(['2025-06-15'], 1)
+  const after = await ledger.readSalesLedgerSummary()
+  same('裁剪后并入旧月不复活', after.months, ledger.LEDGER_KEEP_MONTHS)
+  same('裁剪后并入旧月不增行', after.rowCount, before)
+
+  // 裁剪后再并入同一天：行数不变（幂等）
+  await mergeDays(['2026-12-15'], 1)
+  same('裁剪后同日并入行数不变', (await ledger.readSalesLedgerSummary()).rowCount, before)
+}
+
+// —— 4. 导出结构 ——
+console.log('\n导出结构')
+{
+  const entries = await ledger.readSalesLedgerIndex()
+  const month = entries.at(-1).month
+  const shard = await ledger.readSalesLedgerShard(month)
+  same('分片列数 = SALES_LEDGER_FIELDS', shard.rows[0].length, SALES_LEDGER_FIELDS.length)
+  const bytes = buildWorkbook([{ name: month, rows: [SALES_LEDGER_FIELDS, ...shard.rows] }])
+  record(bytes.length > 0, '导出 xlsx 字节为空')
+  // xlsx 是 zip：开头必须是 PK
+  same('导出是合法 zip', [bytes[0], bytes[1]], [0x50, 0x4b])
+}
+
+// —— 5. 分表快照 ——
+console.log('\n分表快照')
+{
+  const written = await snapshotMod.writeSplitSourceSnapshot({
+    dataDate: '2026-11-30',
+    sources: {
+      库存结存表: [{ 品名: '布A', 颜色: '白', 数量: 5 }],
+      生产排单: [{ 品名: '布A', 颜色: '白', 实际胚布用量: 100 }],
+    },
+  })
+  same('写入快照 · 表数', Object.keys(written.counts).length, 2)
+  const read = await snapshotMod.readSplitSourceSnapshot()
+  same('读回快照 · 行数', read.counts, { 库存结存表: 1, 生产排单: 1 })
+  same('读回快照 · 数据日', read.dataDate, '2026-11-30')
+  same('读回快照 · 行内容', read.sources['库存结存表'][0].数量, 5)
+  await snapshotMod.clearSplitSourceSnapshot()
+  same('清空快照', await snapshotMod.readSplitSourceSnapshot(), null)
+}
+
+// —— 6. 清空明细湖 ——
+console.log('\n清空明细湖')
+{
+  await ledger.clearSalesLedger()
+  const summary = await ledger.readSalesLedgerSummary()
+  same('清空后分片数', summary.months, 0)
+  const coverage = await coverageMod.refreshSalesCoverage({ systemDay: SYSTEM_DAY })
+  same('清空后清单为空', coverage.empty, true)
+}
+
+await server.close()
+
+if (failures.length) {
+  console.error(`\n✗ 明细湖自检未通过（${failures.length} 项）：`)
+  for (const failure of failures) console.error(`  · ${failure}`)
+  process.exit(1)
+}
+console.log('\n✓ 明细湖自检全部通过')

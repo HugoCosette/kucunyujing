@@ -2,7 +2,7 @@
 import { computed, ref } from 'vue'
 import { ElButton, ElDialog, ElProgress } from 'element-plus'
 
-// 导入分表：一次选择分表（产品资料 / 出码率可走缓存），按文件名与表头自动认领，清洗完成即写入。
+// 导入分表：一次选择分表（产品资料 / 出码率默认走系统字典），按文件名与表头自动认领，清洗完成即写入。
 const props = defineProps({
   modelValue: {
     type: Boolean,
@@ -14,23 +14,43 @@ const props = defineProps({
   },
   matching: {
     type: Object,
-    default: () => ({ assigned: {}, unmatched: [], missing: [] }),
+    default: () => ({ assigned: {}, unmatched: [], missing: [], mismatched: [] }),
   },
   progress: {
     type: Object,
     default: () => ({ running: false, percent: 0, message: '' }),
   },
+  // 系统字典状态：{ productMaster, rates, source, updatedAt, missingRateSkuCount } | null
+  cacheStatus: {
+    type: Object,
+    default: null,
+  },
 })
 
-const emit = defineEmits(['update:modelValue', 'select', 'clear', 'start', 'cancel'])
+const emit = defineEmits(['update:modelValue', 'select', 'clear', 'start', 'cancel', 'dictionary'])
 
 const inputRef = ref(null)
 
-// 可选组：产品资料 / 出码率有系统缓存兜底；欠货不导入则整列记 0。
-// 必选组是 3 张（出入库明细 / 库存结存表 / 生产排期）——
-// 回货明细是唯一的到仓信号（出入库明细里没有生产/加工入库单据），所以不再可选。
-const optionalRoles = computed(() => props.roles.filter((role) => role.cached || role.optional))
-const requiredRoles = computed(() => props.roles.filter((role) => !role.cached && !role.optional))
+// 三段分组：
+//   必选 —— 出入库明细 / 库存结存表 / 生产排期，外加「字典为空时退回必选」的产品资料 / 出码率；
+//   可选 —— 欠货（不导入则整列记 0）；
+//   系统字典 —— 已就绪的产品资料 / 出码率，只读展示，写入口在配置板块。
+const requiredRoles = computed(() =>
+  props.roles.filter((role) => !role.optional && (!role.cached || !role.cachedReady)),
+)
+// 可选里不再重复列「已就绪的字典表」：出码率已就绪时归到下面的系统字典段
+const optionalRoles = computed(() =>
+  props.roles.filter((role) => role.optional && !(role.cached && role.cachedReady)),
+)
+const dictionaryRoles = computed(() => props.roles.filter((role) => role.cached && role.cachedReady))
+const dictionaryReady = computed(() => dictionaryRoles.value.length > 0)
+const dictionaryTail = computed(() => {
+  const status = props.cacheStatus
+  if (!status) return '读取中…'
+  if (!dictionaryReady.value) return '⚠ 缓存为空'
+  if (status.missingRateSkuCount > 0) return `⚠ 缺 ${status.missingRateSkuCount} 个出码率`
+  return '✓ 已就绪'
+})
 const requiredReadyCount = computed(
   () => requiredRoles.value.filter((role) => role.fileName).length,
 )
@@ -42,8 +62,17 @@ const requiredTail = computed(() =>
 )
 const matchedCount = computed(() => props.roles.filter((role) => role.fileName).length)
 const unmatchedNames = computed(() => props.matching.unmatched.map((file) => file.name))
+// 文件名对、表头对不上的文件：明确说出「被当成哪张表、缺哪列」，避免用户以为是软件没识别
+const mismatchedNames = computed(() =>
+  (props.matching.mismatched ?? []).map(
+    ({ file, role, missing }) => `${file.name}（像「${role.label}」，缺 ${missing.join('、')}）`,
+  ),
+)
 const canStart = computed(
-  () => !props.progress.running && props.matching.missing.length === 0,
+  () =>
+    !props.progress.running &&
+    props.matching.missing.length === 0 &&
+    mismatchedNames.value.length === 0,
 )
 
 // 每张分表自己的清洗进度：清洗中按阶段推进，完成后固定 100%
@@ -54,12 +83,15 @@ const isRowRunning = (id) =>
   rowPercent(id) < 100
 const showRowPercent = (id) => Boolean(props.progress?.running) || rowPercent(id) > 0
 
-// 有文件名显示文件名；可选表没选就用缓存；必选表没选给一句认领关键字
+// 关键字可以是一组必须同时出现的字（出入库明细：出+库），展示时用 + 连接
+const keywordLabel = (keyword) => (Array.isArray(keyword) ? keyword.join('+') : keyword)
+
+// 有文件名显示文件名；可选表没选就说可选；字典表已就绪就说走字典；必选表没选给一句认领关键字
 const rowValue = (role) => {
   if (role.fileName) return role.fileName
-  if (role.cached) return '系统缓存'
+  if (role.cached && role.cachedReady) return '系统字典'
   if (role.optional) return '可选 · 不导则该列按 0'
-  return `待选择 · 含「${role.keywords.join(' · ')}」`
+  return `待选择 · 含「${role.keywords.map(keywordLabel).join(' · ')}」`
 }
 
 function triggerPick() {
@@ -94,38 +126,6 @@ function closeDialog() {
   >
     <p class="import-split__subtitle">按文件名 / 表头自动认领</p>
 
-    <section class="import-split__group import-split__group--optional">
-      <header class="import-split__group-head">
-        <span class="import-split__dot" />
-        <span class="import-split__group-name">可选</span>
-        <span class="import-split__group-tail">{{ optionalRoles.length }} 张 · 缓存 / 可缺省</span>
-      </header>
-      <ul class="import-split__list">
-        <li
-          v-for="role in optionalRoles"
-          :key="role.id"
-          class="import-split__item"
-          :class="{ 'import-split__item--running': isRowRunning(role.id) }"
-          :style="{ '--split-percent': `${rowPercent(role.id)}%` }"
-        >
-          <span class="import-split__fill" aria-hidden="true" />
-          <span
-            class="import-split__mark"
-            :class="role.fileName || role.cached ? 'import-split__mark--cache' : 'import-split__mark--faded'"
-            >{{ role.fileName || role.cached ? '✓' : '' }}</span
-          >
-          <span class="import-split__role">
-            {{ role.label }}
-            <span v-if="role.isBase" class="import-split__badge">基准表</span>
-          </span>
-          <span class="import-split__file">{{ rowValue(role) }}</span>
-          <span v-if="showRowPercent(role.id)" class="import-split__percent">
-            {{ rowPercent(role.id) }}%
-          </span>
-        </li>
-      </ul>
-    </section>
-
     <section class="import-split__group import-split__group--required">
       <header class="import-split__group-head">
         <span class="import-split__dot" />
@@ -156,7 +156,7 @@ function closeDialog() {
           >
           <span class="import-split__role">
             {{ role.label }}
-            <span v-if="role.isBase" class="import-split__badge">基准表</span>
+            <span v-if="role.role === 'base'" class="import-split__badge">基准表</span>
           </span>
           <span class="import-split__file" :class="{ 'import-split__file--missing': !role.fileName }">
             {{ rowValue(role) }}
@@ -166,6 +166,81 @@ function closeDialog() {
           </span>
         </li>
       </ul>
+    </section>
+
+    <section v-if="optionalRoles.length" class="import-split__group import-split__group--optional">
+      <header class="import-split__group-head">
+        <span class="import-split__dot" />
+        <span class="import-split__group-name">可选</span>
+        <span class="import-split__group-tail">{{ optionalRoles.length }} 张 · 可缺省</span>
+      </header>
+      <ul class="import-split__list">
+        <li
+          v-for="role in optionalRoles"
+          :key="role.id"
+          class="import-split__item"
+          :class="{ 'import-split__item--running': isRowRunning(role.id) }"
+          :style="{ '--split-percent': `${rowPercent(role.id)}%` }"
+        >
+          <span class="import-split__fill" aria-hidden="true" />
+          <span
+            class="import-split__mark"
+            :class="role.fileName ? 'import-split__mark--cache' : 'import-split__mark--faded'"
+            >{{ role.fileName ? '✓' : '' }}</span
+          >
+          <span class="import-split__role">{{ role.label }}</span>
+          <span class="import-split__file">{{ rowValue(role) }}</span>
+          <span v-if="showRowPercent(role.id)" class="import-split__percent">
+            {{ rowPercent(role.id) }}%
+          </span>
+        </li>
+      </ul>
+    </section>
+
+    <!-- 系统字典：只读状态条。写入口只在配置板块，这里不给选文件（缓存为空时上面会退回必选） -->
+    <section class="import-split__group import-split__group--dictionary">
+      <header class="import-split__group-head">
+        <span class="import-split__dot" />
+        <span class="import-split__group-name">系统字典</span>
+        <span
+          class="import-split__group-tail"
+          :class="{
+            'import-split__group-tail--warn':
+              !dictionaryReady || (cacheStatus?.missingRateSkuCount ?? 0) > 0,
+          }"
+          >{{ dictionaryTail }}</span
+        >
+      </header>
+      <div class="import-split__dict">
+        <template v-if="dictionaryReady">
+          <span class="import-split__dict-line">
+            ✓ 产品资料 ·
+            {{ (cacheStatus?.productMaster ?? 0).toLocaleString('zh-CN') }} SKU
+          </span>
+          <span class="import-split__dict-line">
+            ✓ 出码率 · {{ (cacheStatus?.rates ?? 0).toLocaleString('zh-CN') }} 个品名
+          </span>
+          <span class="import-split__dict-line import-split__dict-line--muted">
+            {{
+              cacheStatus?.source === 'override'
+                ? `本机覆盖 · 更新于 ${cacheStatus?.updatedAt || '—'}`
+                : '随版本发布的内置字典'
+            }}
+          </span>
+          <span
+            v-if="(cacheStatus?.missingRateSkuCount ?? 0) > 0"
+            class="import-split__dict-line import-split__dict-line--warn"
+          >
+            ⚠ {{ cacheStatus.missingRateSkuCount }} 个「码」单位 SKU 没有出码率，清洗时会被剔除
+          </span>
+        </template>
+        <span v-else class="import-split__dict-line import-split__dict-line--warn">
+          缓存为空：请在上面选择「产品资料 / 出码率」，本次只临时使用，不写入字典
+        </span>
+        <button type="button" class="btn btn--text btn--sm" @click="emit('dictionary')">
+          去配置板块更新 →
+        </button>
+      </div>
     </section>
 
     <input
@@ -179,6 +254,9 @@ function closeDialog() {
 
     <p v-if="unmatchedNames.length" class="import-split__warn">
       未识别的文件：{{ unmatchedNames.join('、') }}
+    </p>
+    <p v-if="mismatchedNames.length" class="import-split__warn">
+      表头不符（已拒绝导入）：{{ mismatchedNames.join('；') }}
     </p>
 
     <div v-if="progress.running || progress.percent > 0" class="import-split__progress">
@@ -287,6 +365,40 @@ function closeDialog() {
   background: #fff;
   border: 1px solid var(--line-soft, #d3dbe0);
   box-shadow: 0 1px 2px rgba(47, 59, 67, 0.05);
+}
+
+/* —— 系统字典：只读状态条 —— */
+.import-split__group--dictionary .import-split__dot {
+  background: var(--industrial-normal);
+}
+
+.import-split__dict {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 14px;
+  padding: 8px 12px;
+  border: 1px dashed #d9dfe3;
+  border-radius: 6px;
+  background: #fafbfb;
+}
+
+.import-split__dict-line {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.import-split__dict-line--muted {
+  color: var(--industrial-muted);
+}
+
+.import-split__dict-line--warn {
+  color: var(--industrial-replenish);
+  font-weight: 600;
+}
+
+.import-split__dict .btn {
+  margin-left: auto;
 }
 
 .import-split__item {

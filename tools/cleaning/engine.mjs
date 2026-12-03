@@ -54,8 +54,13 @@ function isKilogramConvertible(row) {
 const OUTBOUND_FIELD = '出库数量'
 const DAY_FIELD = '做账日期'
 
-/** 生产排期快照的重量列，按优先级取第一个非空的（新导出只有「实际胚布用量」） */
-const SCHEDULE_WEIGHT_FIELDS = ['进仓重量', '实际胚布用量']
+/** 销售明细湖要留的列：出入库明细的「原样行」只取这几列，出码率由引擎现注入、不入湖。
+ *  湖里存的是这些列组成的数组，回放时按同一顺序还原成对象。 */
+export const SALES_LEDGER_FIELDS = ['品名', '颜色', '单位', '出库数量', '做账日期', '客户']
+
+/** 生产排期快照的重量列：新版导出只有「实际胚布用量」，不再兼容历史上的「进仓重量」
+ *  （回货口径的列名不同，若混用会把回货表当成排期表算进「生产中」）。 */
+const SCHEDULE_WEIGHT_FIELDS = ['实际胚布用量']
 
 /** 排期表的回货日期列：非空 = 这批货已经进仓，不再是「在产」，导出时应已掉出快照；
  *  某些导出会留到最后一行，这里兜底剔除，避免和「在仓库存」重复。 */
@@ -111,6 +116,11 @@ const RATES = {
 const JOINS = [
   {
     label: '出入库明细',
+    // 真实导出常见「出库明细表_2025年9月-2026年12月」，不一定带「入」；
+    // 写成数组表示这些字要同时出现（认领规则见 matchesSourceFileName）
+    keywords: [['出', '库']],
+    // 这张表是流水：引擎会先读本次文件、再把明细湖里其余天回放进来（见 runCleaning 的 ledger 选项）
+    ledger: true,
     // 只认「出库行」：入库行（销售退货）不计销量，也不进任何到仓口径（退货不是我们的采购货）。
     rowFilter: (row) => toNumber(row[OUTBOUND_FIELD]) > 0,
     // 数据日候选：明细里最大的做账日期（真实发生日），排期没有「下单日期」时用它
@@ -206,6 +216,8 @@ const JOINS = [
   },
   {
     label: '库存结存表',
+    // 导出名可能写成「库存结存表20261203」或「库存结余表」，只要含「库存」就认领
+    keywords: ['库存'],
     columns: [{ field: '数量', as: '在仓库存' }],
   },
   {
@@ -235,8 +247,8 @@ const JOINS = [
     match: ['Scheduling'],
     // 展示与网页按文件名认领用 keywords；排期表导出常见「排期 / 排单 / productionScheduling」三种命名
     keywords: ['排期', '排单', 'Scheduling'],
-    // 同名文件靠表头区分：快照一定有「状态」或「进仓重量」；历史回货流水只有「回货日期 + 供应商」
-    headers: ['状态', '进仓重量'],
+    // 同名文件靠表头区分：排期快照必须有「实际胚布用量」；
+    // 历史回货流水只有「回货日期 + 供应商」，没有这一列，会被表头校验直接拒绝
     skipIncompleteKey: true, // 颜色为空的行无法定位 SKU，忽略
     mergeSimilarKeys: true,
     appendUnmatched: true,
@@ -256,7 +268,7 @@ const JOINS = [
     detailFields: ['生产卡号', '下单日期', '进仓日期', '染厂名称'],
     columns: [
       {
-        field: '进仓重量',
+        field: '实际胚布用量',
         fields: SCHEDULE_WEIGHT_FIELDS,
         as: '生产中',
         toKilogram: true,
@@ -376,11 +388,29 @@ export function getSplitSourceRoles() {
     isBase: source.role === 'base',
     optional: source.optional,
     role: source.role,
-    // 展示与网页按文件名认领用 keywords；match 只给命令行按文件名定位用
+    // 网页与命令行的文件名认领共用 matchesSourceFileName（项写成数组 = 这些字要同时出现）
     keywords: source.keywords ?? source.match,
-    // 同名表的识别列：表头命中任意一个才算这张表（网页选择文件时预读表头判断）
-    headers: source.headers ?? [],
   }))
+}
+
+/**
+ * 文件名能否认领这张分表：`keywords`（没有时退回 `match`）命中任意一项即可。
+ * 一项写成数组时表示「这些字要同时出现」——真实导出的出入库明细叫「出库明细表_…」，
+ * 不固定带「入」，所以按「出」+「库」同时命中来认领。
+ * @param {{keywords?: Array<string|string[]>, match?: Array<string>}} source normalizeSource 产出的数据源
+ * @param {string} fileName 用户选择的文件名
+ * @returns {boolean}
+ */
+export function matchesSourceFileName(source, fileName) {
+  const name = String(fileName ?? '').toLowerCase()
+  const groups = source.keywords?.length ? [source.keywords, source.match] : [source.match]
+  return groups.some((group) =>
+    (group ?? []).some((keyword) =>
+      Array.isArray(keyword)
+        ? keyword.every((word) => name.includes(String(word ?? '').toLowerCase()))
+        : name.includes(String(keyword ?? '').toLowerCase()),
+    ),
+  )
 }
 
 /* ================================================================
@@ -640,7 +670,7 @@ function resolveDivisor(divideBy, context) {
   return Number.isFinite(divideBy.default) && divideBy.default !== 0 ? divideBy.default : null
 }
 
-/** 列取值：`fields` 里第一个非空的值（如回货表 入仓重量 > 进仓重量 > 实际胚布用量） */
+/** 列取值：`fields` 里第一个非空的值（如欠货表「欠货总数量 / 欠货数量」两种列名） */
 function readFieldValue(row, column) {
   if (column.fields?.length) {
     for (const name of column.fields) {
@@ -814,6 +844,22 @@ function sourceFields(source) {
  * @param {string[]} labels 表头行的列名（已去空白）
  */
 export function assertSourceHeader(source, labels) {
+  const problems = missingSourceHeaderColumns(source, labels)
+  if (problems.length) {
+    throw new Error(
+      `「${source.label}」表头缺少列：${problems.join('、')}，请确认第一行是表头且列名未改动`,
+    )
+  }
+}
+
+/**
+ * 表头缺了哪些列：主键列 + 所有非 optional 的取值列 + 分组列。
+ * 页面选文件时用它校验「文件名对、内容不对」，清洗前 `assertSourceHeader` 也走同一份判断。
+ * @param {object} source 规范化后的数据源
+ * @param {string[]} labels 表头行的列名（已去空白）
+ * @returns {string[]} 缺失列（空数组 = 合格）
+ */
+export function missingSourceHeaderColumns(source, labels) {
   const present = new Set(labels.map((label) => cellText(label)).filter(Boolean))
   const missing = source.keyFields
     .filter((keyField) => ![keyField.field, ...keyField.aliases].some((name) => present.has(name)))
@@ -821,7 +867,7 @@ export function assertSourceHeader(source, labels) {
   const missingValueColumns = source.columns
     .filter((column) => {
       if (column.optional) return false
-      // 配了 fields 的列：候选里至少有列就行（回货表只有「实际胚布用量」，演示数据用「入仓重量」）
+      // 配了 fields 的列：候选里至少有列就行（欠货表「欠货总数量 / 欠货数量」两种列名）
       if (column.fields?.length) return !column.fields.some((name) => present.has(name))
       return Boolean(column.sourceField) && !present.has(column.sourceField)
     })
@@ -832,12 +878,18 @@ export function assertSourceHeader(source, labels) {
       (column) => column.customerField && !column.optional && !present.has(column.customerField),
     )
     .map((column) => column.customerField)
-  const problems = [...new Set([...missing, ...missingValueColumns, ...missingGroupColumns])]
-  if (problems.length) {
-    throw new Error(
-      `「${source.label}」表头缺少列：${problems.join('、')}，请确认第一行是表头且列名未改动`,
-    )
-  }
+  return [...new Set([...missing, ...missingValueColumns, ...missingGroupColumns])]
+}
+
+/**
+ * 页面用：按分表角色 id 校验表头。返回缺失列（空数组 = 合格），未知角色按合格处理。
+ * @param {string} roleId 分表 id（产品资料 / 出入库明细 / 库存结存表 / 欠货 / 生产排单 / rates）
+ * @param {string[]} labels 表头行的列名
+ * @returns {string[]}
+ */
+export function missingSplitTableHeader(roleId, labels) {
+  const source = normalizeSources().find((entry) => entry.id === roleId)
+  return source ? missingSourceHeaderColumns(source, labels) : []
 }
 
 /**
@@ -1367,9 +1419,12 @@ function clampRatio(value) {
  * @param {readRecords} options.readRecords 读取一张分表为记录流（页面用流式解析，脚本用 SheetJS）
  * @param {(progress: {percent: number, sourceId: string, sourcePercent: number, message: string}) => void} [options.onProgress]
  *   percent 是整轮清洗的进度；sourceId / sourcePercent 是当前这张分表自己的进度，供界面按行显示进度条
+ * @param {{collect?: Function, replay?: Function}} [options.ledger]
+ *   销售明细湖适配器。给了就接管「出入库明细」：先收本次文件的行，再把湖里其余天回放进来。
+ *   `collect(row, day)` 收到的是已注入出码率的原样行；`replay({ skipDays, handle })` 负责吐历史行。
  * @returns {Promise<{tables: Record<string, {columns: string[], rows: Array<Array>}>, stats: object}>}
  */
-export async function runCleaning({ readRecords, onProgress } = {}) {
+export async function runCleaning({ readRecords, onProgress, ledger } = {}) {
   if (typeof readRecords !== 'function') throw new Error('runCleaning 需要传入 readRecords')
   const sources = normalizeSources()
   const baseSource = sources.find((source) => source.role === 'base')
@@ -1402,17 +1457,20 @@ export async function runCleaning({ readRecords, onProgress } = {}) {
     step += 1
   }
 
-  // 读表时按品名注入出码率：产品资料与出入库明细都要用它把「码」换算成公斤
+  // 读表时按品名注入出码率：产品资料与出入库明细都要用它把「码」换算成公斤。
+  // 明细湖回放也走这一份，否则湖里那些没有出码率的行会让「码」单位 SKU 的销量全变 0。
+  const injectRate = (row) => {
+    const name = normalizeKeyText(cellText(row['品名']) || cellText(row['产品名']))
+    row['出码率'] = ratesByProduct.get(name) ?? null
+    return row
+  }
+
   const readWithRate = (source, fields, handle, onProgressOfSource) => {
     if (source.role === 'lookup') return readRecords(source, fields, handle, onProgressOfSource)
     return readRecords(
       source,
       fields,
-      (row) => {
-        const name = normalizeKeyText(cellText(row['品名']) || cellText(row['产品名']))
-        row['出码率'] = ratesByProduct.get(name) ?? null
-        handle(row)
-      },
+      (row) => handle(injectRate(row)),
       onProgressOfSource,
     )
   }
@@ -1436,15 +1494,44 @@ export async function runCleaning({ readRecords, onProgress } = {}) {
   let salesRange = null
   // 排期明细：只由带 detail 配置的分表产出（当前是生产排单），用于导入后的按行比对
   let productionRows = []
+  // 明细湖：本次文件覆盖了哪些业务日（YYYY-MM-DD，升序）
+  let ledgerDays = []
   for (const source of joinSourcesList) {
     const aggregator = createAggregator(source, base)
+    const ledgered = Boolean(source.ledger && ledger?.collect && ledger?.replay)
+    const collectedDays = new Set()
 
-    await readWithRate(
-      source,
-      sourceFields(source),
-      aggregator.add,
-      (ratio) => report(source, ratio, `汇总 ${source.label}`),
-    )
+    if (ledgered) {
+      // 先读本次文件：一边收进湖、一边照常汇总。日期集用于回放时跳过，避免同一天算两遍。
+      await readWithRate(
+        source,
+        sourceFields(source),
+        (row) => {
+          const day = daySerialToDateText(toDaySerial(row[DAY_FIELD]))
+          if (day) {
+            collectedDays.add(day)
+            ledger.collect(row, day)
+          }
+          aggregator.add(row)
+        },
+        (ratio) => report(source, ratio, `汇总 ${source.label}`),
+      )
+      // 再把湖里其余天回放进来；回放同样要注入出码率，口径才与「一次读一整年」完全一致
+      await ledger.replay({
+        skipDays: collectedDays,
+        handle: (row) => aggregator.add(injectRate(row)),
+        onProgress: (ratio) => report(source, ratio, `回放明细湖 ${source.label}`),
+      })
+      ledgerDays = [...collectedDays].sort()
+    } else {
+      await readWithRate(
+        source,
+        sourceFields(source),
+        aggregator.add,
+        (ratio) => report(source, ratio, `汇总 ${source.label}`),
+      )
+    }
+
     const result = aggregator.finish()
     if (source.detail) productionRows = result.details
     dataDays.set(source.label, result.dataDay)
@@ -1532,6 +1619,9 @@ export async function runCleaning({ readRecords, onProgress } = {}) {
     salesDataDate,
     salesRange,
     productionRows,
+    // 本次文件覆盖的业务日（有明细湖时才非空）：导入结果与日期清单据此算「补入 / 覆盖」
+    ledgerDays,
+    ledgerDayCount: ledgerDays.length,
     stats: {
       rowCount: keptLines.length,
       base: {
@@ -1550,4 +1640,29 @@ export async function runCleaning({ readRecords, onProgress } = {}) {
       rates: { productCount: ratesByProduct.size, missingSkuCount: missingRateSkuCount },
     },
   }
+}
+
+/**
+ * 只把一份出入库明细并进明细湖，不跑清洗、不动主面板。
+ * 补导兜底里「没有可复用的分表快照」时用：文件不浪费（湖照常补入，下次正常导入就会回放），
+ * 但页面上的数字要等下次正常导入才会变。
+ * @param {object} options
+ * @param {Function} options.readRecords 与 runCleaning 同签名：读一张分表的行
+ * @param {{collect?: Function}} options.ledger 明细湖适配器（见 src/data/salesLedger.js）
+ * @returns {Promise<{days: string[]}>} 本次文件覆盖的业务日（升序）
+ */
+export async function runLedgerMerge({ readRecords, ledger } = {}) {
+  if (typeof readRecords !== 'function') throw new Error('runLedgerMerge 需要传入 readRecords')
+  if (!ledger?.collect) throw new Error('runLedgerMerge 需要传入明细湖适配器')
+  const source = normalizeSources().find((entry) => entry.ledger)
+  if (!source) throw new Error('清洗配置里没有出入库明细')
+
+  const days = new Set()
+  await readRecords(source, sourceFields(source), (row) => {
+    const day = daySerialToDateText(toDaySerial(row[DAY_FIELD]))
+    if (!day) return
+    days.add(day)
+    ledger.collect(row, day)
+  })
+  return { days: [...days].sort() }
 }

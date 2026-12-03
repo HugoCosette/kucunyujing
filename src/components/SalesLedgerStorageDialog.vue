@@ -1,0 +1,253 @@
+<script setup>
+import { computed, ref, watch } from 'vue'
+import { ElDialog, ElMessage } from 'element-plus'
+import { refreshSalesCoverage, salesCoverage } from '@/data/salesCoverage'
+import {
+  clearSalesLedger,
+  monthOfDay,
+  removeSalesLedgerMonth,
+} from '@/data/salesLedger'
+
+// 存储管理：月分片表 + 删单月 + 清空。
+// 低频运维动作都收在这里，主页面不占版面。
+// 破坏性动作就地两段确认：第一次点变成「确认…」，再点才执行。
+
+const props = defineProps({
+  modelValue: { type: Boolean, default: false },
+})
+const emit = defineEmits(['update:modelValue'])
+
+const coverage = salesCoverage
+const busy = ref(false)
+const confirming = ref('')
+
+const rows = computed(() => {
+  const ignoredByMonth = new Map()
+  for (const day of coverage.value.ignoreDays) {
+    const month = monthOfDay(day)
+    ignoredByMonth.set(month, (ignoredByMonth.get(month) ?? 0) + 1)
+  }
+  return coverage.value.entries.map((entry) => ({
+    ...entry,
+    dayCount: entry.days?.length ?? 0,
+    ignoredCount: ignoredByMonth.get(entry.month) ?? 0,
+  }))
+})
+
+const totals = computed(() =>
+  rows.value.reduce(
+    (sum, row) => ({
+      rows: sum.rows + (row.rowCount ?? 0),
+      days: sum.days + (row.dayCount ?? 0),
+      bytes: sum.bytes + (row.bytes ?? 0),
+    }),
+    { rows: 0, days: 0, bytes: 0 },
+  ),
+)
+
+function formatBytes(size) {
+  const value = Number(size)
+  if (!Number.isFinite(value) || value <= 0) return '0 B'
+  const units = ['B', 'KB', 'MB', 'GB']
+  let index = 0
+  let rest = value
+  while (rest >= 1024 && index < units.length - 1) {
+    rest /= 1024
+    index += 1
+  }
+  return `${rest >= 10 || index === 0 ? Math.round(rest) : rest.toFixed(1)} ${units[index]}`
+}
+
+function formatTime(iso) {
+  const text = String(iso ?? '')
+  return text ? text.slice(0, 16).replace('T', ' ') : '—'
+}
+
+async function run(action, message) {
+  busy.value = true
+  try {
+    await action()
+    await refreshSalesCoverage()
+    ElMessage.success(message)
+  } catch (error) {
+    console.warn('明细湖操作失败', error)
+    ElMessage.error('操作失败：本机数据可能被其它标签页占用，刷新后再试')
+  } finally {
+    busy.value = false
+  }
+}
+
+function requestRemoveMonth(month) {
+  if (confirming.value === `month:${month}`) {
+    confirming.value = ''
+    void run(() => removeSalesLedgerMonth(month), `已删除 ${month} 的分片`)
+    return
+  }
+  confirming.value = `month:${month}`
+}
+
+function requestClear() {
+  if (confirming.value === 'clear') {
+    confirming.value = ''
+    void run(async () => {
+      await clearSalesLedger()
+      emit('update:modelValue', false)
+    }, '已清空销售明细湖')
+    return
+  }
+  confirming.value = 'clear'
+}
+
+watch(
+  () => props.modelValue,
+  (visible) => {
+    if (!visible) confirming.value = ''
+  },
+)
+</script>
+
+<template>
+  <ElDialog
+    :model-value="modelValue"
+    class="ui-dialog ledger-storage-dialog"
+    title="存储管理"
+    width="800px"
+    :close-on-click-modal="false"
+    @update:model-value="emit('update:modelValue', $event)"
+  >
+    <p class="storage-note">
+      {{ rows.length }} 个月 · {{ totals.rows.toLocaleString('zh-CN') }} 行 ·
+      {{ formatBytes(totals.bytes) }}；删单月只影响之后的回放，页面数字要等下次重算才变
+    </p>
+    <div class="storage-scroll">
+      <table class="score-table">
+        <colgroup>
+          <col style="width: 88px" />
+          <col style="width: 96px" />
+          <col style="width: 64px" />
+          <col />
+          <col style="width: 76px" />
+          <col style="width: 80px" />
+          <col style="width: 128px" />
+          <col style="width: 92px" />
+        </colgroup>
+        <thead>
+          <tr>
+            <th>月份</th>
+            <th class="is-num">行数</th>
+            <th class="is-num">天数</th>
+            <th>区间</th>
+            <th class="is-num">已忽略</th>
+            <th class="is-num">体积</th>
+            <th>写入时间</th>
+            <th class="is-actions"></th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="row in rows" :key="row.month">
+            <td class="score-table__mono">{{ row.month }}</td>
+            <td class="is-num">{{ row.rowCount.toLocaleString('zh-CN') }}</td>
+            <td class="is-num">{{ row.dayCount }}</td>
+            <td class="score-table__mono">{{ row.minDay }} ~ {{ row.maxDay }}</td>
+            <td class="is-num" :class="{ 'score-table__dim': !row.ignoredCount }">
+              {{ row.ignoredCount || '—' }}
+            </td>
+            <td class="is-num">{{ formatBytes(row.bytes) }}</td>
+            <td class="score-table__dim">{{ formatTime(row.updatedAt) }}</td>
+            <td class="is-actions">
+              <button
+                type="button"
+                class="btn btn--text btn--sm ledger-confirm"
+                :class="{ 'is-confirming': confirming === `month:${row.month}` }"
+                :disabled="busy"
+                @click="requestRemoveMonth(row.month)"
+              >
+                {{ confirming === `month:${row.month}` ? '确认删除' : '删除' }}
+              </button>
+            </td>
+          </tr>
+          <tr v-if="!rows.length">
+            <td colspan="8" class="storage-empty">还没有分片</td>
+          </tr>
+        </tbody>
+        <tfoot v-if="rows.length">
+          <tr>
+            <td>合计</td>
+            <td class="is-num">{{ totals.rows.toLocaleString('zh-CN') }}</td>
+            <td class="is-num">{{ totals.days }}</td>
+            <td class="score-table__dim">—</td>
+            <td class="is-num">—</td>
+            <td class="is-num">{{ formatBytes(totals.bytes) }}</td>
+            <td colspan="2"></td>
+          </tr>
+        </tfoot>
+      </table>
+    </div>
+    <template #footer>
+      <div class="storage-footer">
+        <button
+          type="button"
+          class="btn btn--sm btn--danger"
+          :class="{ 'is-confirming': confirming === 'clear' }"
+          :disabled="busy || coverage.empty"
+          @click="requestClear"
+        >
+          {{ confirming === 'clear' ? '确认清空明细湖' : '清空明细湖' }}
+        </button>
+        <span class="storage-footer__hint">只删累积明细，不动已导入的库存与销售表</span>
+        <button type="button" class="btn btn--sm" @click="emit('update:modelValue', false)">关闭</button>
+      </div>
+    </template>
+  </ElDialog>
+</template>
+
+<style scoped>
+.storage-note {
+  margin: 0 0 8px;
+  color: var(--industrial-muted);
+  font-size: 11.5px;
+  line-height: 1.6;
+  font-variant-numeric: tabular-nums;
+}
+
+.storage-scroll {
+  max-height: 46vh;
+  overflow: auto;
+  border: 1px solid var(--industrial-grid);
+  border-radius: 3px;
+}
+
+.storage-scroll .score-table {
+  width: 100%;
+}
+
+.storage-scroll .score-table th,
+.storage-scroll .score-table td {
+  white-space: nowrap;
+}
+
+.storage-empty {
+  padding: 18px 10px;
+  color: var(--industrial-muted);
+  font-size: 12px;
+  text-align: center;
+}
+
+.storage-footer {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.storage-footer__hint {
+  flex: 1 1 auto;
+  color: var(--industrial-muted);
+  font-size: 11.5px;
+  text-align: left;
+}
+
+.ledger-confirm.is-confirming {
+  border-color: var(--industrial-danger);
+  color: var(--industrial-danger);
+}
+</style>

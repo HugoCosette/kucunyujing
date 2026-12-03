@@ -1,6 +1,7 @@
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useInventoryStore } from '@/stores/inventory'
 import { usePurchaseStore } from '@/stores/purchase'
+import { writeSplitSourceSnapshot } from '@/data/splitSourceSnapshot'
 import { applySourceImport } from '@/utils/applySourceImport'
 import { addDaysToDateKey, localDateKey } from '@/utils/dayRange'
 
@@ -50,23 +51,64 @@ export function useSourceImport({ onApplied }) {
     }
   }
 
-  async function applySummary(summary) {
+  // 明细湖覆盖核对：某天本次行数不到已存行数的一半，多半是导出被截断或被筛选过。
+  // 按日覆盖是整段替换，一旦写入旧行就没了，所以这一条必须在落湖之前问。
+  async function confirmLedgerShrink(ledger) {
+    const shrink = Array.isArray(ledger?.shrink) ? ledger.shrink : []
+    if (!shrink.length) return true
+    const lines = shrink
+      .slice(0, 5)
+      .map((item) => `${item.day}：已存 ${item.before} 行 → 本次 ${item.after} 行`)
+      .join('\n')
+    const more = shrink.length > 5 ? `\n…等 ${shrink.length} 天` : ''
+    try {
+      await ElMessageBox.confirm(
+        `以下日期的明细行数明显少于已存数据，可能是导出不完整或被筛选过：\n${lines}${more}\n继续会按本次数据覆盖这些日期。`,
+        '覆盖行数异常',
+        { confirmButtonText: '仍然覆盖', cancelButtonText: '取消', type: 'warning' },
+      )
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  function resolveSalesRange(summary) {
+    const monthKeys = Array.isArray(summary?.sales?.monthKeys) ? summary.sales.monthKeys : []
+    return (
+      summary?.salesRange ??
+      summary?.sales?.salesRange ??
+      (monthKeys.length
+        ? { from: monthKeys[0], to: monthKeys[monthKeys.length - 1], months: monthKeys.length }
+        : null)
+    )
+  }
+
+  /** 写入前统一确认：不足一年 / 数据日在未来 / 明细湖覆盖异常。返回 false 表示不要写。 */
+  async function confirmSummary(summary) {
+    if (!(await confirmShortSalesRange(resolveSalesRange(summary)))) return false
+    if (!(await confirmFutureDataDate(summary?.dataDate))) return false
+    if (!(await confirmLedgerShrink(summary?.ledger))) return false
+    return true
+  }
+
+  async function applySummary(summary, { skipConfirm = false } = {}) {
     if (!summary?.inventory || !summary?.sales) {
       ElMessage.error('需要同时导入总表与销售表')
       return
     }
-
-    const monthKeys = Array.isArray(summary.sales.monthKeys) ? summary.sales.monthKeys : []
-    const salesRange =
-      summary.salesRange ??
-      summary.sales.salesRange ??
-      (monthKeys.length
-        ? { from: monthKeys[0], to: monthKeys[monthKeys.length - 1], months: monthKeys.length }
-        : null)
-    if (!(await confirmShortSalesRange(salesRange))) return
-    if (!(await confirmFutureDataDate(summary.dataDate))) return
+    if (!skipConfirm && !(await confirmSummary(summary))) return
 
     const { persisted, diff } = applySourceImport(inventoryStore, summary, { purchaseStore })
+
+    // 留一份「库存结存 / 欠货 / 生产排单」的原始行：以后只有历史明细时，补导靠它凑齐 5 张表重算。
+    // 写失败不影响这次导入（补导退化为「只并湖」），所以不 await、不报错。
+    if (summary.sourceSnapshot) {
+      void writeSplitSourceSnapshot({
+        dataDate: summary.dataDate,
+        sources: summary.sourceSnapshot,
+      }).catch((error) => console.warn('保存分表快照失败，补导将只能并湖', error))
+    }
 
     onApplied?.(summary, diff)
 
@@ -78,5 +120,5 @@ export function useSourceImport({ onApplied }) {
     })
   }
 
-  return { applySummary }
+  return { applySummary, confirmSummary }
 }

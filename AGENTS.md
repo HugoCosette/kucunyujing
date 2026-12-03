@@ -12,6 +12,7 @@
 | 构建（改完至少过这一步） | `npm run build` |
 | 预览构建产物 | `npm run preview` |
 | 备货口径自检（校验当前方案 + 跑样例断言，不符即非零退出） | `node tools/check-stocking.mjs` |
+| 销售明细湖自检（清单 / 忽略 / 并入幂等 / 13 个月裁剪 / 导出 / 快照往返） | `node tools/check-ledger.mjs` |
 | 生产中按行比对自检（停留 / 退出 / 新进 / 分批 / 重复行待核实） | `node tools/check-production-diff.mjs` |
 | 滚动导入回放（1000 SKU × 7 天，验在途口径） | `cd tools/cleaning; node simulate-rolling.mjs` |
 | 真实体量演示数据（2 万 SKU × 7 天，读 `tools/cleaning/data`） | `cd tools/cleaning; node --max-old-space-size=6144 simulate-real-rolling.mjs --skus 20000 --days 7` |
@@ -38,6 +39,7 @@
    | 分单选项（染厂 / 分类 / 人员） | `src/purchase/resolve.js` | 同上 |
    | 品名父行聚合 | `src/utils/productGroups.js` | [前端视图与交互.md](./docs/specs/前端视图与交互.md) |
    | 在途（生产中 + 今日已下单） | `src/purchase/inTransit.js`（生产中来自排期快照；业务日来自导入数据） | [滚动备货策略.md](./docs/specs/滚动备货策略.md) 口径 1–4 |
+   | 销售明细湖（累积 / 回放 / 13 个月裁剪 / 一年覆盖日历与忽略） | `src/data/salesLedger.js`、`src/data/salesCoverage.js`（引擎侧是 `engine.mjs` 的 `ledger` 适配器） | [销售明细湖.md](./docs/specs/销售明细湖.md) |
    | 导入后「SKU 数据变动」（生产中 → 进仓 / 昨日已下单 → 生产中 / →作废） | `src/data/importDiff.js`、`src/data/productionDiff.js` | [前端视图与交互.md](./docs/specs/前端视图与交互.md) 口径 11 |
 
 3. **主面板只有「需安排」可编辑**（另有采购下单页的分订单数量、紧急补货弹窗的数量）。品名 / 颜色 / 库存 / 销量这类导入值一律纯文本只读，不要改回 `ElInput` / `ElInputNumber`；要改数据就重新导入或改源表。
@@ -56,7 +58,7 @@
 | `src/views/` | 页面：`InventoryPanelView` 主面板、`SalesPanelView` 销售表、`PurchaseOrderView` 采购下单（含「下单面板 / 下单历史」两个子面板）、`ConfigView` 设置壳、`HiddenSkusView` 屏蔽列表 |
 | `src/components/` | 弹窗与设置块：导入（`ImportSplitTablesDialog`）、`SkuDetailDialog` + `SkuDetailTrigger`、补货与订单（`SkuOrderEditor` / `PurchaseOrderRecordsDialog`）、`OrderHistoryPanel`（下单历史子面板）、设置页各块（`PurchaseSettingsPanel` / `ScoringSettings` / `SpuGradeSettings` / `VatRuleSettings` / `HiddenSkusPanel` / `DataStoragePanel`） |
 | `src/stores/` | `inventory`（四页共用的库存与销售表状态）、`inventoryView`（主面板视图状态，只留内存）、`stocking`（方案配置）、`purchase`（设置、草稿与分订单） |
-| `src/data/` | 持久化唯一层：`repo.js` 契约、`indexedDbRepo.js` 实现、`db.js` 封装、`serialize.js` 序列化、`persistence.js` 快照与计划层、`importDiff.js` 导入变动报表、`productionDiff.js` 排期按行比对、`bootstrap.js` 启动编排、`transfer.js` 全量导出导入、`panels.js` 导航、`inventoryItems.js` 种子 |
+| `src/data/` | 持久化唯一层：`repo.js` 契约、`indexedDbRepo.js` 实现、`db.js` 封装、`serialize.js` 序列化、`persistence.js` 快照与计划层、`salesLedger.js` 销售明细湖、`salesCoverage.js` 日期监测清单、`splitSourceSnapshot.js` 分表快照、`importDiff.js` 导入变动报表、`productionDiff.js` 排期按行比对、`bootstrap.js` 启动编排、`transfer.js` 全量导出导入、`panels.js` 导航、`inventoryItems.js` 种子 |
 | `src/stocking/` | 备货自包含模块，`config.json` 是唯一配置来源（v4 多方案） |
 | `src/purchase/` | 下单自包含模块：`settings.json` / `orders.json` / `validate.js` / `resolve.js` / `vat.js` / `history.js` |
 | `src/cleaning/engine.js` | 一行转发到 `tools/cleaning/engine.mjs`（网页与命令行共用同一份清洗口径） |
@@ -65,6 +67,7 @@
 | `src/workers/` | `cleanMergeWorker`（清洗）、`persistWorker`（快照 gzip） |
 | `tools/cleaning/` | 清洗引擎 + 命令行 `clean-merge.js` + 造数脚本 `simulate-customers.js`；自包含目录，不参与网页构建但**不要删除或改名** |
 | `tools/check-stocking.mjs` | 备货口径自检脚本 |
+| `tools/check-ledger.mjs` | 销售明细湖自检脚本（清单 / 忽略 / 并入幂等 / 裁剪 / 导出 / 快照） |
 | `electron/` | 桌面外壳：`main.cjs`（`app://` 固定 origin + 窗口）、`dev.mjs`（开发态起 Vite 再拉 Electron）、`make-update.mjs`（生成前端热更新包），配置在 `electron-builder.json` |
 | `docs/` | `specs/` 是各域口径（**以它为准**）；`guides/` 是给人读的功能指南（业务与数据流，不含公式，**不是事实源**）；`需求文档/` 是需求原文；`prototype/` 是视觉原型；`测试数据/` 下四套演示：`滚动导入演示2.0/` 是**16 个纯模拟 SKU × 5 天**的快照教学数据（不合并真实 2 万 SKU，不含欠货分表；场景A/B 是阶梯，场景C 6 色覆盖外单、没下成、少排、多排、分批、新老交替），`滚动导入演示1.5.9/` 是旧版快照剧本，`滚动导入演示/` 是 128 SKU × 7 天的混合模式数据，`滚动导入演示-2w/` 是基于 2026-10-21 真实导出的 2 万 SKU × 7 天（约 419 MB）。各自 README 有剧本 |
 
@@ -82,7 +85,7 @@
 
 | 域 | 文档 | 改完手验 |
 | --- | --- | --- |
-| **滚动备货总纲（先读这一篇）** | [滚动备货策略.md](./docs/specs/滚动备货策略.md) | 从 `docs/测试数据/滚动导入演示` 连续导入 day-01 → day-02 → day-03：同一批货按「今日已下单 → 生产中 → 进仓」迁移时预计库存不跳；每次导入后自动弹出「SKU 数据变动」（只看生产中，含作废） |
+| **滚动备货总纲（先读这一篇）** | [滚动备货策略.md](./docs/specs/滚动备货策略.md) | 从 `docs/测试数据/滚动导入演示` 连续导入 day-01 → day-02 → day-03：同一批货按「今日已下单 → 生产中 → 进仓」迁移时预计库存不跳；每次导入后自动弹出「SKU 数据变动」（只看生产中，含作废）；页头「销售明细」胶囊随导入更新，`node tools/check-ledger.mjs` 全绿 |
 | 面板 / 表格 / 导入 / 弹窗 | [前端视图与交互.md](./docs/specs/前端视图与交互.md) | 主面板 ↔ 采购下单 / 销售表来回切，筛选、展开、勾选与「需安排」草稿都在；导入一次 4 张必选分表（产品资料 / 出入库明细 / 库存结存 / 生产排期；欠货可选）能直接写入 |
 | 分表清洗与单位换算 | [数据清洗规则.md](./docs/specs/数据清洗规则.md) | 导出的总表 / 销售表行数与列名对得上；缺出码率的码单位 SKU 被剔除 |
 | 模式 / 系数 / 评分 / 分级 | [模式与系数设置.md](./docs/specs/模式与系数设置.md) | 设置页改系数点「确定」后主面板模式、系数、预警随之变化；SKU 弹窗评分与「评分」列一致 |

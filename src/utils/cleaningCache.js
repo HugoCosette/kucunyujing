@@ -85,3 +85,27 @@ export function invalidateCleaningCache() {
 export function isCachedRole(roleId) {
   return CLEANING_CACHE_ROLE_IDS.includes(roleId)
 }
+
+/**
+ * 字典体检：条数、来源，以及「码单位但没有出码率」的 SKU 数
+ * （这些 SKU 清洗时会被剔除，界面要提前说一句，而不是等用户发现少了 SKU）。
+ * @returns {Promise<{productMaster: number, rates: number, source: string, updatedAt: string, missingRateSkuCount: number}>}
+ */
+export async function readCleaningCacheStatus() {
+  const cache = await loadCleaningCache()
+  const rateNames = new Set(
+    (cache.rates ?? []).map((row) => String(row?.品名 ?? '').trim()).filter(Boolean),
+  )
+  let missingRateSkuCount = 0
+  for (const row of cache.productMaster ?? []) {
+    if (String(row?.单位 ?? '').trim() !== '码') continue
+    if (!rateNames.has(String(row?.品名 ?? '').trim())) missingRateSkuCount += 1
+  }
+  return {
+    productMaster: cache.productMaster?.length ?? 0,
+    rates: cache.rates?.length ?? 0,
+    source: cache.source ?? '',
+    updatedAt: cache.meta?.updatedAt ?? '',
+    missingRateSkuCount,
+  }
+}

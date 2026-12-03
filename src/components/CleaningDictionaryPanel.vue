@@ -11,9 +11,12 @@ import {
   clearCleaningDictionaryOverride,
   writeCleaningDictionaryOverride,
 } from '@/data/cleaningDictionary'
+import { readSplitSourceSnapshot } from '@/data/splitSourceSnapshot'
+import { useSalesLedgerBackfill } from '@/composables/useSalesLedgerBackfill'
 
 // 清洗字典 = 导入分表时「产品资料 / 出码率」缺省时用的稳定字典。
 // 内置字典随代码发布、只读；这里可以单独导入产品资料 / 出码率，写成本机覆盖并立即生效。
+// 这是字典的**唯一写入口**：导入分表对话框只读，不会改写这里。
 const PAGE_SIZE = 50
 
 const loading = ref(true)
@@ -21,6 +24,10 @@ const busy = ref(false)
 const error = ref('')
 const bundled = shallowRef(null)
 const effective = shallowRef(null)
+
+// 更新出码率会让「码」单位 SKU 的历史公斤销量整段变，所以写完可以当场重算一次
+// （复用明细湖 + 上次导入的分表快照，与补导走同一条路径）。
+const { progress: recomputeProgress, recomputeAll } = useSalesLedgerBackfill({})
 
 const productFile = shallowRef(null)
 const ratesFile = shallowRef(null)
@@ -169,13 +176,28 @@ const diff = computed(() => {
   let addedRate = 0
   let removedRate = 0
   let changedRate = 0
+  const rateChanges = []
   for (const [name, rate] of nextRates) {
-    if (!currentRates.has(name)) addedRate += 1
-    else if (currentRates.get(name) !== rate) changedRate += 1
+    if (!currentRates.has(name)) {
+      addedRate += 1
+      rateChanges.push({ 品名: name, from: null, to: rate })
+    } else if (currentRates.get(name) !== rate) {
+      changedRate += 1
+      rateChanges.push({ 品名: name, from: currentRates.get(name), to: rate })
+    }
   }
-  for (const name of currentRates.keys()) {
-    if (!nextRates.has(name)) removedRate += 1
+  for (const [name, rate] of currentRates) {
+    if (!nextRates.has(name)) {
+      removedRate += 1
+      rateChanges.push({ 品名: name, from: rate, to: null })
+    }
   }
+  // 变化最大的排前面：出码率一变，这个品名过去一年的公斤销量会整段跟着变。
+  rateChanges.sort(
+    (left, right) =>
+      Math.abs((right.to ?? 0) - (right.from ?? 0)) -
+      Math.abs((left.to ?? 0) - (left.from ?? 0)),
+  )
 
   return {
     addedSku,
@@ -184,9 +206,33 @@ const diff = computed(() => {
     addedRate,
     removedRate,
     changedRate,
+    rateChangeCount: rateChanges.length,
+    topRateChanges: rateChanges.slice(0, 5),
+    rateChanges,
     nextSkuCount: nextSkus.size,
     nextRateCount: nextRates.size,
   }
+})
+
+// 受影响的「码」单位 SKU 数：这些 SKU 的历史公斤销量会按新出码率整段重算。
+const affectedCodeSkuCount = computed(() => {
+  if (!diff.value) return 0
+  const names = new Set(diff.value.rateChanges.map((entry) => entry.品名))
+  const seen = new Set()
+  let count = 0
+  for (const row of [
+    ...(effective.value?.productMaster ?? []),
+    ...(candidate.value?.productMaster ?? []),
+  ]) {
+    if (String(row.单位 ?? '').trim() !== '码') continue
+    const name = String(row.品名 ?? '').trim()
+    if (!names.has(name)) continue
+    const key = `${name}|${row.颜色}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    count += 1
+  }
+  return count
 })
 
 const hasSelection = computed(() => Boolean(productFile.value || ratesFile.value))
@@ -265,6 +311,23 @@ async function handleSave() {
     }
   }
 
+  // 出码率一变，码单位 SKU 过去一年的公斤销量会整段跟着变——写之前必须说清影响。
+  if (affectedCodeSkuCount.value > 0) {
+    const lines = diff.value.topRateChanges
+      .map((entry) => `${entry.品名}：${entry.from ?? '无'} → ${entry.to ?? '无'}`)
+      .join('\n')
+    const more = diff.value.rateChangeCount > diff.value.topRateChanges.length ? '\n…' : ''
+    try {
+      await ElMessageBox.confirm(
+        `本次有 ${diff.value.rateChangeCount} 个品名的出码率变化，将重算 ${affectedCodeSkuCount.value} 个「码」单位 SKU 的历史公斤销量（过去一年全部按新系数）。\n\n${lines}${more}`,
+        '出码率变更影响',
+        { type: 'warning', confirmButtonText: '确定写入', cancelButtonText: '取消' },
+      )
+    } catch {
+      return
+    }
+  }
+
   busy.value = true
   try {
     await writeCleaningDictionaryOverride({
@@ -276,11 +339,27 @@ async function handleSave() {
     clearSelection()
     await refresh()
     ElMessage.success('已写入本机字典，后续清洗将使用新字典')
+    await offerRecompute()
   } catch (failed) {
     ElMessage.error(`写入失败：${errorText(failed)}`)
   } finally {
     busy.value = false
   }
+}
+
+// 写完字典问一句要不要当场重算：不重算的话，页面上的销量还是旧系数算出来的。
+async function offerRecompute() {
+  if (!(await readSplitSourceSnapshot())) return
+  try {
+    await ElMessageBox.confirm(
+      '是否立即按新字典重算主面板与销售表？（用明细湖里的历史明细 + 上次导入的分表快照重跑，约 10–30 秒）',
+      '立即重算',
+      { type: 'info', confirmButtonText: '立即重算', cancelButtonText: '稍后' },
+    )
+  } catch {
+    return
+  }
+  await recomputeAll()
 }
 
 async function handleReset() {
@@ -299,6 +378,8 @@ async function handleReset() {
     invalidateCleaningCache()
     await refresh()
     ElMessage.success('已恢复内置字典')
+    // 恢复后码系数又变了，页面数字同样会过期，给同一个重算入口
+    await offerRecompute()
   } catch (failed) {
     ElMessage.error(`恢复失败：${errorText(failed)}`)
   }
@@ -409,8 +490,23 @@ async function handleReset() {
           <span class="dict-diff__title">预览</span>
           <span>SKU：新增 {{ diff.addedSku }} · 变更 {{ diff.changedSku }} · 将删除 {{ diff.removedSku }}</span>
           <span>出码率：新增 {{ diff.addedRate }} · 变更 {{ diff.changedRate }} · 将删除 {{ diff.removedRate }}</span>
+          <ul v-if="diff.topRateChanges.length" class="dict-diff__list">
+            <li v-for="entry in diff.topRateChanges" :key="entry.品名">
+              {{ entry.品名 }}：{{ entry.from ?? '无' }} → {{ entry.to ?? '无' }}
+            </li>
+          </ul>
+          <span v-if="diff.rateChangeCount > diff.topRateChanges.length" class="dict-diff__total">
+            另有 {{ diff.rateChangeCount - diff.topRateChanges.length }} 个品名的出码率变化
+          </span>
+          <span v-if="affectedCodeSkuCount > 0" class="dict-diff__warn">
+            ⚠ 将重算 {{ affectedCodeSkuCount }} 个「码」单位 SKU 的历史公斤销量
+          </span>
           <span class="dict-diff__total">写入后：{{ diff.nextSkuCount }} 条 SKU · {{ diff.nextRateCount }} 条出码率</span>
         </div>
+
+        <p v-if="recomputeProgress.running" class="form__note">
+          正在按新字典重算：{{ recomputeProgress.message }}（{{ recomputeProgress.percent }}%）
+        </p>
 
         <div class="storage-actions">
           <button
@@ -683,6 +779,21 @@ async function handleReset() {
 
 .dict-diff__total {
   color: var(--industrial-muted);
+}
+
+.dict-diff__list {
+  flex-basis: 100%;
+  margin: 0;
+  padding-left: 18px;
+  color: var(--industrial-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.dict-diff__warn {
+  flex-basis: 100%;
+  color: var(--industrial-replenish);
+  font-weight: 600;
 }
 
 .dict-search {

@@ -1,4 +1,4 @@
-import { cleanSplitTables, getSplitSourceRoles } from './cleanMerge'
+import { cleanSplitTables, getSplitSourceRoles, matchesSourceFileName, missingSplitTableHeader } from './cleanMerge'
 import { CLEANING_CACHE_ROLE_IDS } from './cleaningCache'
 import { analyzeSourceSheet, describeMissingColumns } from './sourceImport'
 import { parseInventorySheet } from './inventoryImport'
@@ -22,14 +22,19 @@ export const SPLIT_CLEANED_FILES = {
 // 「回货明细」随着排期改成当日快照而下线 —— 货回仓当天就从快照消失，不需要流水相消。
 const RETIRED_FILE_KEYWORDS = ['回货明细']
 
-// 按文件名关键字（产品资料 / 出入库明细 / 库存结存表 / 欠货 / 排期）自动认领文件；
-// 排期表与历史上的回货流水同名（productionScheduling），所以要预读表头：
-// 只有表头带「状态」或「进仓重量」的才是排期快照。
-export function matchSplitTableFiles(fileList, headers = null) {
+// 按文件名关键字（产品资料 / 出库明细 / 库存 / 欠货 / 排期）自动认领文件，匹配口径见引擎的 matchesSourceFileName；
+// 表头读到了再校一次「这张表该有的列」（引擎的 missingSplitTableHeader）：
+// 文件名对但内容不对（比如把回货表改名成 productionScheduling）不认领，归到 mismatched 让页面拒绝导入。
+//
+// cacheRoles：当前生效字典里**确实有数据**的缓存角色 id。字典为空时它不算数，
+// 那张表要退回成必选（否则清洗到一半才报「缺少产品资料」，白等一次解析）。
+export function matchSplitTableFiles(fileList, headers = null, cacheRoles = CLEANING_CACHE_ROLE_IDS) {
   const files = Array.from(fileList ?? [])
+  const available = new Set(cacheRoles ?? [])
   const assigned = {}
   const unmatched = []
   const retired = []
+  const mismatched = []
 
   const headerOf = (file) => (headers instanceof Map ? headers.get(file) ?? null : null)
 
@@ -39,20 +44,26 @@ export function matchSplitTableFiles(fileList, headers = null) {
       retired.push(file)
       continue
     }
+    // 文件名命中了但表头不合格的第一个角色：只做提示，不认领
+    let rejected = null
     const role = SPLIT_TABLE_ROLES.find((entry) => {
       if (assigned[entry.id]) return false
-      if (entry.headers?.length) {
-        // 表头读到了才按列判断；读不到（比如加密 / 异常文件）就退回按文件名认领，
-        // 让真正缺列的错误在清洗阶段报出来，而不是在这里卡成「无法识别」。
-        const header = headerOf(file)
-        if (Array.isArray(header) && !entry.headers.some((label) => header.includes(label))) {
+      if (!matchesSourceFileName(entry, file.name)) return false
+      const header = headerOf(file)
+      // 表头读到了才按列判断；读不到（加密 / 异常文件 / 大表没预读）就退回按文件名认领，
+      // 让真正缺列的错误在清洗前的 assertSourceHeader 报出来，而不是在这里卡成「无法识别」。
+      if (Array.isArray(header)) {
+        const missing = missingSplitTableHeader(entry.id, header)
+        if (missing.length) {
+          rejected = rejected ?? { file, role: entry, missing }
           return false
         }
       }
-      return entry.keywords.some((keyword) => name.includes(keyword.toLowerCase()))
+      return true
     })
     if (!role) {
-      unmatched.push(file)
+      if (rejected) mismatched.push(rejected)
+      else unmatched.push(file)
       continue
     }
     assigned[role.id] = file
@@ -62,8 +73,13 @@ export function matchSplitTableFiles(fileList, headers = null) {
     assigned,
     unmatched,
     retired,
+    mismatched,
     missing: SPLIT_TABLE_ROLES.filter(
-      (role) => !role.cached && !role.optional && !assigned[role.id],
+      (role) =>
+        !role.optional &&
+        !assigned[role.id] &&
+        // 缓存角色只有在字典确实有数据时才算「已就绪」
+        !(role.cached && available.has(role.id)),
     ),
   }
 }
@@ -76,74 +92,26 @@ function toSheetRows(columns, rows) {
   ]
 }
 
-// 从清洗出的总表反推缓存：产品资料取「能换算成公斤」的 SKU 全集，出码率按品名去重。
-// 总表是清洗的产物，直接用它保证缓存与清洗口径完全一致。
-function buildCacheFromTotalTable(table) {
-  const header = table.columns
-  const at = (name) => header.indexOf(name)
-  const iProduct = at('品名')
-  const iColor = at('颜色')
-  const iTree = at('树形分类')
-  const iRate = at('出码率')
-  const iFactor = at('公斤系数')
-
-  const productMaster = []
-  const rates = new Map()
-  for (const row of table.rows) {
-    const product = String(row[iProduct] ?? '').trim()
-    const color = String(row[iColor] ?? '').trim()
-    const rate = Number(row[iRate]) || 0
-    const factor = row[iFactor]
-    if (!product || !color) continue
-    if (factor === '' || factor === null || factor === undefined) continue
-    if (rate > 0 && !rates.has(product)) rates.set(product, rate)
-    // 总表没有「单位」列，用公斤系数反推：公斤 = 1，码 = 1/出码率。
-    // 不能再用 rate > 0 判断——公斤品名也可能出现在出码率表里。
-    productMaster.push({
-      品名: product,
-      颜色: color,
-      单位: Number(factor) === 1 ? '公斤' : '码',
-      树形分类: String(row[iTree] ?? '').trim(),
-    })
-  }
-
-  return {
-    rates: [...rates.entries()]
-      .sort((a, b) => a[0].localeCompare(b[0], 'zh-CN'))
-      .map(([品名, 出码率]) => ({ 品名, 出码率 })),
-    productMaster,
-  }
-}
-
-// 开发态：这次导入选了产品资料 / 出码率，就把结果写回 tools/cleaning/cache/*.json。
-// 生产构建的资源是只读的，客户端不改缓存（更新走重新部署或后端接口）。
-async function persistCleaningCacheDev(files, tables) {
-  if (!import.meta.env.DEV) return
-  if (!files?.['产品资料'] && !files?.rates) return
-  try {
-    const payload = {
-      ...buildCacheFromTotalTable(tables.总表),
-      updatedAt: new Date().toISOString().slice(0, 10),
-    }
-    await fetch('/__cleaning-cache/save', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    })
-  } catch (error) {
-    // 缓存写回失败不影响本次导入，只在控制台留痕
-    console.warn('清洗缓存写回失败', error)
-  }
-}
-
 /**
  * 分表 → 清洗出总表与销售表 → 走现有导入流程解析成可写回主面板的数据。
  * @param {Record<string, File>} files 按分表 label 传入的文件（产品资料 / 出码率可缺省，缺省走缓存）
- * @param {{onProgress?: (progress: {percent: number, message: string}) => void}} [options]
+ * @param {{onProgress?: (progress: {percent: number, message: string}) => void, ledger?: object, snapshot?: Record<string, Array>}} [options]
+ *   ledger 是销售明细湖适配器：给了就由引擎负责「收本次文件 + 回放湖里其余天」。
+ *   snapshot 是上次导入留下的分表原始行：补导时顶上缺的「库存结存 / 欠货 / 生产排单」。
+ *
+ * 这里只读字典，不写字典：产品资料 / 出码率的唯一写入口是「配置板块 → SKU 字典与出码率」。
  */
-export async function runSplitTableImport(files, { onProgress } = {}) {
-  const { tables, dataDate, salesDataDate, salesRange, productionRows } = await cleanSplitTables({ files, onProgress })
-  await persistCleaningCacheDev(files, tables)
+export async function runSplitTableImport(files, { onProgress, ledger, snapshot } = {}) {
+  const {
+    tables,
+    stats,
+    dataDate,
+    salesDataDate,
+    salesRange,
+    productionRows,
+    ledgerDays,
+    sourceSnapshot,
+  } = await cleanSplitTables({ files, onProgress, ledger, snapshot })
 
   const totalRows = toSheetRows(tables.总表.columns, tables.总表.rows)
   const salesRows = toSheetRows(tables.销售表.columns, tables.销售表.rows)
@@ -178,6 +146,12 @@ export async function runSplitTableImport(files, { onProgress } = {}) {
     salesDataDate: salesDataDate ?? '',
     salesRange: salesRange ?? null,
     productionRows: Array.isArray(productionRows) ? productionRows : [],
+    // 本次出入库明细覆盖的业务日（有明细湖时才有值），导入结果据此提示「补入 / 覆盖」
+    ledgerDays: Array.isArray(ledgerDays) ? ledgerDays : [],
+    // 「库存结存 / 欠货 / 生产排单」的原始行：正常导入成功后留一份给补导用
+    sourceSnapshot: sourceSnapshot ?? null,
+    // 清洗统计：missingSkuCount（码单位但缺出码率、被剔除的 SKU 数）要上界面
+    stats: stats ?? null,
     problems: [],
     // 标记来源，确认弹窗据此提示“由分表清洗得到”
     cleaned: true,
