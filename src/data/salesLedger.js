@@ -16,9 +16,15 @@ import {
 //   { month: '2026-11', rows: gzip(行数组), rowCount, days, minDay, maxDay, bytes, updatedAt }
 // 行是数组（列顺序 = SALES_LEDGER_FIELDS），日期统一存成 YYYY-MM-DD 文本，回放时再解析。
 
-/** 保留多少个月：当前不完整月 + 12 个完整月。
- *  加权月销量要基准月往前 12 个月，基准月又是数据月的上一个月，环比还要当前不完整月，正好 13。 */
-export const LEDGER_KEEP_MONTHS = 13
+/** 存多少个月：锚点月往前 15 个月。
+ *  计算只需要 13 个（见下），多留的 3 个月是「数据日回退 / 补历史」的容差：
+ *  数据日往回退一个多月时，需要的月份还在湖里，不用重新导。 */
+export const LEDGER_STORE_MONTHS = 16
+
+/** 参与计算多少个月：当前不完整月 + 12 个完整月。
+ *  加权月销量要基准月往前 12 个月，基准月又是数据月的上一个月，环比还要当前不完整月，正好 13。
+ *  「累积销量 / 订单 / 客户 / CR5」也只统计这段（启用窗口），不是湖里的全部月份。 */
+export const LEDGER_ACTIVE_MONTHS = 13
 
 const DAY_FIELD = '做账日期'
 const DAY_INDEX = SALES_LEDGER_FIELDS.indexOf(DAY_FIELD)
@@ -188,6 +194,56 @@ export async function importSalesLedgerShards({ shards = [], keepFrom = '' } = {
   return { months: entries.length, rowCount, entries }
 }
 
+/**
+ * 补入更早的历史（老库升级用）：逐分片读种子，**只写湖里该天不存在的行**。
+ * 已有天整段跳过，绝不覆盖用户导入过的天；写完重建索引。
+ * 与「恢复内置明细」的区别：那个是清空后重灌，这个是纯增量。
+ */
+export async function importMissingLedgerDays({ shards = [], keepFrom = '' } = {}) {
+  const entries = await readSalesLedgerIndex()
+  const existingDays = new Set()
+  for (const entry of entries) for (const day of entry.days ?? []) existingDays.add(day)
+
+  const seedDays = new Set()
+  const skipped = new Set()
+  const byMonth = new Map()
+  let addedRows = 0
+  for (const shard of shards) {
+    const month = shard?.month
+    const rows = Array.isArray(shard?.rows) ? shard.rows : []
+    if (!month || !rows.length) continue
+    if (keepFrom && month < keepFrom) continue
+    const keep = []
+    for (const values of rows) {
+      const day = values[DAY_INDEX]
+      if (!day) continue
+      seedDays.add(day)
+      if (existingDays.has(day)) {
+        skipped.add(day)
+        continue
+      }
+      keep.push(values)
+      addedRows += 1
+    }
+    if (keep.length) byMonth.set(month, keep)
+  }
+
+  const next = new Map(entries.map((entry) => [entry.month, entry]))
+  for (const [month, added] of byMonth) {
+    const shard = await readSalesLedgerShard(month)
+    const rows = [...(shard?.rows ?? []), ...added]
+    next.set(month, await writeSalesLedgerShard(month, rows))
+  }
+  const addedDays = [...seedDays].filter((day) => !skipped.has(day)).sort()
+  if (byMonth.size) await writeIndex([...next.values()])
+  return {
+    addedDays: addedDays.length,
+    addedRows,
+    skippedDays: skipped.size,
+    months: byMonth.size,
+  }
+}
+
 // ---- 缺天忽略清单 ----
 // 忽略 = 承认这天没有出库（春节等连续休假），只压「日期监测清单」的告警：
 // 不进清洗引擎、不从统计窗口或分母里剔除，有数据的天自动失效。
@@ -266,8 +322,9 @@ export function createSalesLedgerSession() {
     },
 
     /** 回放湖里其余天：跳过本次文件已覆盖的日期，避免同一天算两遍；
-     *  `maxDay` 是数据日上限，湖里多出来的半成品天（旧口径写进去的当天）同样不回放。 */
-    async replay({ skipDays = new Set(), maxDay = '', handle, onProgress } = {}) {
+     *  `maxDay` 是数据日上限，湖里多出来的半成品天（旧口径写进去的当天）同样不回放；
+     *  `minDay` 是启用窗口起点，更早的存档天（湖留 16 个月、只算 13 个月）不回放给聚合器。 */
+    async replay({ skipDays = new Set(), maxDay = '', minDay = '', handle, onProgress } = {}) {
       const entries = await index()
       const total = Math.max(1, entries.length)
       let done = 0
@@ -279,6 +336,7 @@ export function createSalesLedgerSession() {
             existingDayCounts.set(day, (existingDayCounts.get(day) ?? 0) + 1)
             if (skipDays.has(day)) continue
             if (maxDay && day > maxDay) continue
+            if (minDay && day < minDay) continue
             handle?.(toRecord(values))
           }
         }
@@ -330,7 +388,7 @@ export function createSalesLedgerSession() {
         const lakeMax = entries.reduce((max, entry) => (entry.maxDay > max ? entry.maxDay : max), '')
         const fileMax = days[days.length - 1]
         const anchor = lakeMax > fileMax ? lakeMax : fileMax
-        keepFrom = monthShift(monthOfDay(anchor), -(LEDGER_KEEP_MONTHS - 1))
+        keepFrom = monthShift(monthOfDay(anchor), -(LEDGER_STORE_MONTHS - 1))
 
         const touched = new Map()
         for (const day of days) {

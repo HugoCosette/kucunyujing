@@ -4,17 +4,20 @@ import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 
 // 生成内置明细湖种子（tools/cleaning/cache/ledgerSeed.json.gz）：
-//   出库明细表 → 白名单 6 列 → 只留到数据日 → 按 13 个月裁剪 → 按日分组 → 去重 → gzip。
+//   出库明细表 → 白名单 6 列 → 只留到数据日 → 按 16 个月裁剪 → 按日分组 → 去重 → gzip。
 // 用法：node --max-old-space-size=6144 build-ledger-seed.mjs [--src 文件] [--out 文件] [--data-date YYYY-MM-DD]
 // 注意：源表在 tools/cleaning/data/（已 gitignore），换机器要先把原始导出放回去。
 //
 // --data-date 必须给成「排期下单日期的最大值」（= 那份导出覆盖到的最后一天），
 // 明细文件里晚于它的行是导出当天的半成品（早上导，当天只有几小时流水），一律不进种子。
 // 不给时会自己体检：末天行数不到前 7 天中位数三成，就直接报错要求显式指定。
+//
+// 保留月份与 src/data/salesLedger.js 的 LEDGER_STORE_MONTHS 对齐：**存 16 / 算 13**。
+// 多出的 3 个月是「数据日回退 / 补历史」的容差，不参与计算（引擎有启用窗口）。
 
 const DAY_FIELD = '做账日期'
 const LEDGER_FIELDS = ['品名', '颜色', '单位', '出库数量', '做账日期', '客户']
-const KEEP_MONTHS = 13
+const KEEP_MONTHS = 16
 const DAY_INDEX = LEDGER_FIELDS.indexOf(DAY_FIELD)
 const DEDUPE_FIELD = '单号'
 

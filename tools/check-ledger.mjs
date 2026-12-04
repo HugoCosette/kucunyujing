@@ -146,8 +146,43 @@ console.log('一年覆盖日历')
   })
   same('整年完整 · ok', full.ok, true)
   same('整年完整 · 缺口数', full.missingCount, 0)
-  same('整年完整 · 日历全绿', full.dayStatus.every((item) => item.state === 'data'), true)
+  same(
+    '整年完整 · 覆盖窗口内全绿',
+    full.dayStatus
+      .filter((item) => item.day >= WINDOW.start && item.day <= WINDOW.end)
+      .every((item) => item.state === 'data'),
+    true,
+  )
   same('日历不含今天（今天在窗外）', full.dayStatus.some((item) => item.day === SYSTEM_DAY), false)
+
+  // 三层窗口：存储（湖内）/ 启用（参与计算）/ 覆盖（判缺）
+  same('启用窗口 · 起点', full.activeFrom, '2025-12-01')
+  same('启用窗口 · 终点', full.activeTo, '2026-12-02')
+  same('启用窗口 · 13 个自然月', full.activeMonths, 13)
+  same('启用窗口 · 月份清单数', full.activeMonthKeys.length, 13)
+  same('网格 · 框住整月从 12-01 起', full.gridStart, '2025-12-01')
+  same('网格 · 到昨天为止', full.gridEnd, '2026-12-02')
+  same('参与计算的天仍是 active（哪怕在覆盖窗口外）', full.dayStatus.find((item) => item.day === '2025-12-01').active, true)
+  same('覆盖窗口外无行的天是 void', full.dayStatus.find((item) => item.day === '2025-12-01').state, 'void')
+  same('启用窗口内的天标 active', full.dayStatus.find((item) => item.day === '2026-06-10').active, true)
+
+  // 数据日超前（排期排到以后）：网格要画到数据日，不许截断；框外的天标存档
+  const ahead = coverageMod.buildSalesCoverage({
+    entries: [{ month: 'x', rowCount: 1, days: all, minDay: all[0], maxDay: all.at(-1), bytes: 1 }],
+    ignoreDays: [],
+    systemDay: SYSTEM_DAY,
+    dataDate: '2027-02-15',
+  })
+  same('数据日超前 · 网格到数据日', ahead.gridEnd, '2027-02-15')
+  same('数据日超前 · 启用窗口终点跟着走', ahead.activeTo, '2027-02-15')
+  same('数据日超前 · 启用窗口起点', ahead.activeFrom, '2026-02-01')
+  same('晚于覆盖窗口的天仍是 void', ahead.dayStatus.find((item) => item.day === '2026-12-10').state, 'void')
+  same(
+    '数据日超前 · 早于启用窗口的存档天数',
+    ahead.archivedDayCount,
+    all.filter((day) => day < '2026-02-01').length,
+  )
+  same('数据日超前 · 存档天标 active=false', ahead.dayStatus.find((item) => item.day === '2026-01-31').active, false)
 
   const partialDays = all.filter((day) => day >= '2026-02-01' && day <= '2026-10-31')
   const partial = coverageMod.buildSalesCoverage({
@@ -222,11 +257,11 @@ console.log('\n并入与忽略')
   same('窗口外忽略被清理', coverage.ignoreDays, ['2026-11-28'])
 }
 
-// —— 3. 13 个月裁剪 ——
-console.log('\n保留 13 个月')
+// —— 3. 存储窗口 16 个月 ——
+console.log('\n保留 16 个月')
 {
   await ledger.clearSalesLedger()
-  // 从 2025-01 一路并到 2026-12（24 个月）：裁剪后应恒为 13 个分片，且不早于 2025-12
+  // 从 2025-01 一路并到 2026-12（24 个月）：裁剪后应恒为 16 个分片，且不早于 2025-09
   const months = []
   for (let year = 2025; year <= 2026; year += 1) {
     for (let month = 1; month <= 12; month += 1) {
@@ -235,15 +270,15 @@ console.log('\n保留 13 个月')
   }
   for (const month of months) await mergeDays([`${month}-15`], 1)
   const entries = await ledger.readSalesLedgerIndex()
-  same('分片数 = 13', entries.length, ledger.LEDGER_KEEP_MONTHS)
-  same('最早保留月', entries[0].month, '2025-12')
+  same('分片数 = 16', entries.length, ledger.LEDGER_STORE_MONTHS)
+  same('最早保留月', entries[0].month, '2025-09')
   same('最晚保留月', entries.at(-1).month, '2026-12')
 
   // 裁剪后再并入旧月份：不复活，行数也不变
   const before = (await ledger.readSalesLedgerSummary()).rowCount
   await mergeDays(['2025-06-15'], 1)
   const after = await ledger.readSalesLedgerSummary()
-  same('裁剪后并入旧月不复活', after.months, ledger.LEDGER_KEEP_MONTHS)
+  same('裁剪后并入旧月不复活', after.months, ledger.LEDGER_STORE_MONTHS)
   same('裁剪后并入旧月不增行', after.rowCount, before)
 
   // 裁剪后再并入同一天：行数不变（幂等）
@@ -323,6 +358,45 @@ console.log('\n内置种子灌入')
   // 再灌一次：索引按最后一次重建，不会累加出重复月份
   await ledger.importSalesLedgerShards({ shards: seed, keepFrom: '2025-12' })
   same('种子重灌 · 仍是 2 个分片', (await ledger.readSalesLedgerSummary()).months, 2)
+}
+
+// —— 7.5 补入更早的历史（只写湖里没有的天） ——
+console.log('\n补入更早的历史')
+{
+  await ledger.clearSalesLedger()
+  await ledger.importSalesLedgerShards({
+    shards: [
+      { month: '2026-11', rows: [['布A', '白', '公斤', '10', '2026-11-01', '客一']] },
+      { month: '2026-12', rows: [['布A', '白', '公斤', '3', '2026-12-01', '客二']] },
+    ],
+    keepFrom: '2025-12',
+  })
+  const beforeShard = await ledger.readSalesLedgerShard('2026-11')
+  const merged = await ledger.importMissingLedgerDays({
+    shards: [
+      { month: '2025-09', rows: [['布B', '黑', '公斤', '5', '2025-09-01', '客三']] },
+      {
+        month: '2026-11',
+        rows: [
+          ['布A', '白', '公斤', '99', '2026-11-02', '客九'],
+          // 已有天：必须整段跳过，绝不覆盖用户导入过的行
+          ['布A', '白', '公斤', '7', '2026-11-01', '客一'],
+        ],
+      },
+    ],
+    keepFrom: '2025-09',
+  })
+  same('补入 · 新增天数', merged.addedDays, 2)
+  same('补入 · 新增行数', merged.addedRows, 2)
+  same('补入 · 跳过的已有天', merged.skippedDays, 1)
+  same('补入后 · 月份数', (await ledger.readSalesLedgerSummary()).months, 3)
+  const afterShard = await ledger.readSalesLedgerShard('2026-11')
+  same(
+    '补入后 · 已有天的行原样不动',
+    afterShard.rows.filter((row) => row[4] === '2026-11-01').map((row) => row[3]),
+    beforeShard.rows.map((row) => row[3]),
+  )
+  same('补入后 · 只多了 11-02', afterShard.rows.map((row) => row[4]), ['2026-11-01', '2026-11-02'])
 }
 
 // —— 8. 差异对照计算 ——
@@ -426,6 +500,9 @@ console.log('\n数据日上限')
     same('数据日上限 · 回放只认到数据日', replays[0].maxDay, '2026-12-02')
     same('数据日上限 · 半成品不计销量', outbound, [10])
     same('数据日 · 由排期日期决定', result.dataDate, '2026-12-02')
+    same('启用窗口 · 起点', result.ledgerWindow.activeFrom, '2025-12-01')
+    same('启用窗口 · 终点', result.ledgerWindow.activeTo, '2026-12-02')
+    same('启用窗口 · 本次没有存档行', result.ledgerWindow.archivedRows, 0)
   }
 
   // 排期缺「下单日期」列：上限退回「系统日 − 1」，今天的数据一律不算
@@ -438,6 +515,7 @@ console.log('\n数据日上限')
     same('缺下单日期 · 上限 = 本地昨天', result.ledgerCutoff.day, shift(today(), -1))
     same('缺下单日期 · 今天不进湖', collected, ['2020-01-02'])
     same('缺下单日期 · 剔除行数', result.ledgerCutoff.droppedRows, 1)
+    same('缺下单日期 · 早于启用窗口的天只存档', result.ledgerWindow.archivedRows, 1)
   }
 
   // 排期里有今天的安排（异常）：上限收紧到昨天，并标记 cappedByToday
@@ -449,6 +527,41 @@ console.log('\n数据日上限')
     same('排期有今天 · 收紧到昨天', result.ledgerCutoff.day, shift(today(), -1))
     same('排期有今天 · 打上标记', result.ledgerCutoff.cappedByToday, true)
     same('排期有今天 · 今天的天被剔掉', result.ledgerCutoff.droppedDays, [today()])
+  }
+
+  // 启用窗口：16 个月数据里只有后 13 个月进聚合，前 3 个月只存档（累积销量 / 订单 / 客户都不该变大）
+  {
+    const months = []
+    for (let index = 0; index < 16; index += 1) {
+      const total = 2025 * 12 + 8 + index // 2025-09 起，共 16 个月
+      months.push(`${Math.floor(total / 12)}-${String((total % 12) + 1).padStart(2, '0')}`)
+    }
+    const collected = []
+    const detailRows = months.map((month, index) =>
+      saleRow(month === '2026-12' ? '2026-12-02' : `${month}-15`, index < 3 ? 100 : 10),
+    )
+    const result = await runCleaning({
+      readRecords: readAll({
+        产品资料: [baseRow],
+        库存结存表: [{ 品名: '布A', 颜色: '白', 数量: 100 }],
+        生产排单: [{ 品名: '布A', 颜色: '白', 实际胚布用量: 0, 下单日期: '2026-12-02' }],
+        出入库明细: detailRows,
+      }),
+      ledger: {
+        collect: (row, day) => collected.push(day),
+        replay: async () => {},
+      },
+    })
+    const columns = result.tables.销售表.columns
+    const at = (name) => columns.indexOf(name)
+    same('启用窗口 · 前 3 个月只存档', result.ledgerWindow.archivedRows, 3)
+    same('启用窗口 · 上界是数据日', result.ledgerWindow.activeTo, '2026-12-02')
+    same(
+      '累积销量只算后 13 个月',
+      Number(result.tables.销售表.rows[0][at('累积销量')]),
+      13 * 10,
+    )
+    same('湖仍收下全部 16 个月', collected.length, 16)
   }
 }
 

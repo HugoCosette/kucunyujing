@@ -2,14 +2,20 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { ElDialog, ElMessage } from 'element-plus'
 import { refreshSalesCoverage, salesCoverage } from '@/data/salesCoverage'
-import { loadSeedMeta, restoreSalesLedgerSeed } from '@/data/salesLedgerSeed'
+import {
+  importMissingSalesLedgerDays,
+  loadSeedMeta,
+  restoreSalesLedgerSeed,
+} from '@/data/salesLedgerSeed'
+import { debugMode, setDebugMode } from '@/data/debugMode'
+import { addDaysToDateKey, localDateKey } from '@/utils/dayRange'
 import {
   clearSalesLedger,
   monthOfDay,
   removeSalesLedgerMonth,
 } from '@/data/salesLedger'
 
-// 存储管理：月分片表 + 删单月 + 清空。
+// 存储管理：月分片表 + 删单月 + 清空 + 补入更早历史 + 调试模式。
 // 低频运维动作都收在这里，主页面不占版面。
 // 破坏性动作就地两段确认：第一次点变成「确认…」，再点才执行。
 
@@ -80,7 +86,7 @@ async function run(action, message) {
   try {
     await action()
     await refreshSalesCoverage()
-    ElMessage.success(message)
+    if (message) ElMessage.success(message)
   } catch (error) {
     console.warn('明细湖操作失败', error)
     ElMessage.error('操作失败：本机数据可能被其它标签页占用，刷新后再试')
@@ -120,6 +126,54 @@ function requestRestore() {
     return
   }
   confirming.value = 'restore'
+}
+
+// 补入更早的历史：只写湖里没有的天，已有天不动（老库从 13 个月扩到 16 个月用）
+function requestFillEarlier() {
+  if (confirming.value === 'fill') {
+    confirming.value = ''
+    void run(async () => {
+      const result = await importMissingSalesLedgerDays()
+      if (!result?.seeded) throw new Error(result?.error?.message || '补入失败')
+      if (!result.addedRows) {
+        ElMessage.info('没有需要补入的历史（湖里已有这些天）')
+        return
+      }
+      ElMessage.success(
+        `已补入 ${result.months} 个月 / ${Number(result.addedRows).toLocaleString('zh-CN')} 行（已有的天未改动）`,
+      )
+    }, '')
+    return
+  }
+  confirming.value = 'fill'
+}
+
+// 调试模式：打开就是放行「数据日回退」，关掉时如果数据日还落后要把怎么恢复说清楚
+function requestToggleDebug() {
+  if (confirming.value === 'debug') {
+    confirming.value = ''
+    if (debugMode.value) {
+      setDebugMode(false)
+      const current = String(coverage.value.dataDate ?? '')
+      const systemDay = localDateKey()
+      if (current && current < addDaysToDateKey(systemDay, -1)) {
+        const days = Math.round(
+          (new Date(addDaysToDateKey(systemDay, -1)) - new Date(current)) / 86400000,
+        )
+        ElMessage.warning({
+          message:
+            `当前数据日 ${current}，比本机日期落后 ${days} 天：导入今天的表可恢复正常；或在「配置板块 → 本机数据存储」切回上一份快照`,
+          duration: 6000,
+        })
+      }
+      ElMessage.success('调试模式已关闭')
+    } else {
+      setDebugMode(true)
+      ElMessage.success('调试模式已开启：现在允许导入比现有数据日更早的表')
+    }
+    return
+  }
+  confirming.value = 'debug'
 }
 
 watch(
@@ -208,6 +262,32 @@ watch(
         </tfoot>
       </table>
     </div>
+    <section class="storage-debug" :class="{ 'is-on': debugMode }">
+      <div class="storage-debug__main">
+        <strong>调试模式（危险）</strong>
+        <p v-if="debugMode">已开启 · 数据日可回退</p>
+        <p v-else>
+          允许导入比现有数据日更早的数据（数据湖与业务日会一起回退）。仅用于测试重放，正常业务请保持关闭。
+        </p>
+      </div>
+      <button
+        type="button"
+        class="btn btn--sm"
+        :class="{ 'is-confirming': confirming === 'debug' }"
+        :disabled="busy"
+        @click="requestToggleDebug"
+      >
+        {{
+          confirming === 'debug'
+            ? debugMode
+              ? '确认关闭调试模式'
+              : '确认开启调试模式'
+            : debugMode
+              ? '关闭调试模式'
+              : '开启调试模式'
+        }}
+      </button>
+    </section>
     <template #footer>
       <div class="storage-footer">
         <button
@@ -223,8 +303,19 @@ watch(
         <button
           type="button"
           class="btn btn--sm"
+          :class="{ 'is-confirming': confirming === 'fill' }"
+          :disabled="busy || !seed"
+          title="只把种子里有、湖里没有的天写进去；已有天一行都不动（老库从 13 个月扩到 16 个月用）"
+          @click="requestFillEarlier"
+        >
+          {{ confirming === 'fill' ? '确认补入更早的历史' : '补入更早的历史' }}
+        </button>
+        <button
+          type="button"
+          class="btn btn--sm"
           :class="{ 'is-confirming': confirming === 'restore' }"
           :disabled="busy || !seed"
+          title="清空明细湖后重灌内置种子（会丢掉你补导过的天）"
           @click="requestRestore"
         >
           {{ confirming === 'restore' ? '确认恢复内置明细' : '恢复内置明细' }}
@@ -283,5 +374,47 @@ watch(
 .ledger-confirm.is-confirming {
   border-color: var(--industrial-danger);
   color: var(--industrial-danger);
+}
+
+/* 调试模式（危险）：关闭态是普通提示条，开启后整段变黄底，提醒人别忘关 */
+.storage-debug {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--industrial-grid-light);
+  border-left: 3px solid var(--industrial-grid);
+  border-radius: 3px;
+  background: var(--industrial-surface);
+}
+
+.storage-debug.is-on {
+  border-color: #e3d3ad;
+  border-left-color: #b8860b;
+  background: #fdf9f0;
+}
+
+.storage-debug__main {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.storage-debug__main strong {
+  display: block;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.storage-debug__main p {
+  margin: 3px 0 0;
+  color: var(--industrial-muted);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.storage-debug.is-on .storage-debug__main p {
+  color: #8a6a24;
+  font-weight: 600;
 }
 </style>

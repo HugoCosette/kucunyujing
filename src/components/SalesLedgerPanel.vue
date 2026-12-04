@@ -8,6 +8,7 @@ import { MAIN_PANEL } from '@/data/panels'
 import { refreshSalesCoverage, salesCoverage } from '@/data/salesCoverage'
 import { addSalesLedgerIgnore, removeSalesLedgerIgnore } from '@/data/salesLedger'
 import { loadSeedMeta } from '@/data/salesLedgerSeed'
+import { debugMode } from '@/data/debugMode'
 import SalesLedgerHeat from '@/components/SalesLedgerHeat.vue'
 import SalesLedgerStorageDialog from '@/components/SalesLedgerStorageDialog.vue'
 
@@ -230,6 +231,10 @@ onBeforeUnmount(() => {
       <div v-if="!coverage.empty" class="ledger-status__stats">
         <span><b>{{ coverage.dataDayCount }}</b>天有数据</span>
         <span><b>{{ coverage.ignoreDays.length }}</b>天已忽略</span>
+        <span class="ledger-status__window">
+          湖内 {{ coverage.months }} 个月 · 已存 {{ coverage.rowCount.toLocaleString('zh-CN') }} 行 ·
+          参与计算 {{ coverage.activeMonths }} 个月
+        </span>
         <span v-if="isSeedOnly" class="ledger-status__note">
           内置历史明细 · 截至 {{ seedInfo.to }}（导入一次即可按它出报表）
         </span>
@@ -241,11 +246,17 @@ onBeforeUnmount(() => {
     <section class="ledger-card">
       <header class="ledger-card__head">
         <h2>一年覆盖</h2>
+        <span v-if="!coverage.empty" class="ledger-card__range">
+          参与计算 {{ coverage.activeFrom }} ~ {{ coverage.activeTo }}
+        </span>
+        <span v-if="debugMode" class="ledger-debug-badge">调试模式 · 允许数据日回退</span>
       </header>
       <div class="ledger-card__body">
         <SalesLedgerHeat
           :days="coverage.dayStatus"
           :today="coverage.systemDay"
+          :active-months="coverage.activeMonthKeys"
+          :data-date="coverage.dataDate"
           :disabled="busy || progress.running"
           @select="handleSelect"
         />
@@ -254,8 +265,9 @@ onBeforeUnmount(() => {
           <span class="lg"><i class="sw sw--ignored"></i>已忽略</span>
           <span class="lg"><i class="sw sw--missing"></i>缺</span>
           <span class="lg"><i class="sw sw--today"></i>今天</span>
+          <span class="lg"><i class="sw sw--active"></i>参与计算</span>
           <span class="sep">|</span>
-          <span>{{ coverage.empty ? '导入后显示每天覆盖情况' : '点白格忽略该天，再点恢复；灰格是窗口外' }}</span>
+          <span>{{ coverage.empty ? '导入后显示每天覆盖情况' : '点白格忽略该天，再点恢复；灰格是窗口外，淡色是只存档' }}</span>
         </div>
       </div>
     </section>
@@ -469,6 +481,11 @@ onBeforeUnmount(() => {
   font-size: 12px;
 }
 
+/* 「湖内 16 个月 · 已存 N 行 · 参与计算 13 个月」：数字与月份都跟着变，等宽对齐 */
+.ledger-status__window {
+  font-variant-numeric: tabular-nums;
+}
+
 .ledger-status__meter {
   height: 6px;
   margin-top: 7px;
@@ -533,6 +550,15 @@ onBeforeUnmount(() => {
   white-space: nowrap;
 }
 
+/* 卡片右上角：参与计算的精确区间（矩形框只能表达整月） */
+.ledger-card__range {
+  margin-left: auto;
+  color: var(--industrial-muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
 .ledger-card__body {
   padding: 8px 10px 9px;
 }
@@ -571,6 +597,12 @@ onBeforeUnmount(() => {
 .sw--missing {
   border: 1px solid #8195a0;
   background: #fff;
+}
+
+/* 参与计算：10×10 虚线描边方块，对应日历上的矩形框 */
+.sw--active {
+  border: 1px dashed #5a6b78;
+  background: transparent;
 }
 
 .sw--today {

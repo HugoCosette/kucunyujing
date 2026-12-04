@@ -32,6 +32,7 @@ import { buildInventoryColumnHints, checkInventoryColumnHints } from '@/data/col
 import { loadImportDiffs } from '@/data/importDiff'
 import { MAIN_PANEL } from '@/data/panels'
 import { refreshSalesCoverage, salesCoverage } from '@/data/salesCoverage'
+import { debugMode } from '@/data/debugMode'
 import { persistFactLayer, schedulePlanPersist } from '@/data/persistence'
 import { orderSummaryOf } from '@/purchase'
 import { groupRowsByProduct } from '@/utils/productGroups'
@@ -1983,6 +1984,17 @@ async function handleSourcesImported(summary, diff) {
       `已跳过 ${days} 的 ${cutoff.droppedRows} 行（当天未结束，明天导入自动补全）`,
     )
   }
+  // 湖存 16 个月、只算 13 个月：更早的明细只存档，说清楚为什么它们不影响数字
+  const window = summary.ledgerWindow
+  if (window?.archivedRows > 0) {
+    messages.push(
+      `另有 ${window.archivedRows} 行早于 ${window.activeFrom} 的明细已存档，不参与计算`,
+    )
+  }
+  // 调试模式下放行了一次回退：把「数据日 X → Y」写进提示，避免人以为数据导错了
+  if (summary.dataDateRollback) {
+    messages.push(`调试模式：数据日 ${summary.dataDateRollback.from} → ${summary.dataDateRollback.to}`)
+  }
   // 排期里出现今天 / 未来的下单日期属于异常：明细会被收紧到昨天，说清楚为什么少了
   if (cutoff?.cappedByToday) {
     messages.push(`排期里有今天之后的安排，明细只收到 ${cutoff.day}`)
@@ -2067,6 +2079,9 @@ async function handleSourcesImported(summary, diff) {
         >
           {{ ledgerPill.text }}
         </button>
+        <span v-if="debugMode" class="ledger-debug-badge" title="调试模式：允许导入比现有数据日更早的表（仅测试重放用）">
+          调试模式 · 允许数据日回退
+        </span>
         <div class="page-head__actions">
           <ElButton
             class="add-sku-button"

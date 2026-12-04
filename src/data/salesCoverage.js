@@ -1,6 +1,10 @@
 import { shallowRef } from 'vue'
 import { addDaysToDateKey, localDateKey } from '@/utils/dayRange'
+import { businessDate } from '@/utils/businessClock'
 import {
+  LEDGER_ACTIVE_MONTHS,
+  monthOfDay,
+  monthShift,
   readSalesLedgerIgnore,
   readSalesLedgerSummary,
   writeSalesLedgerIgnore,
@@ -9,8 +13,11 @@ import {
 // 日期监测清单：用「系统日」量一下明细湖够不够一年。
 // 只读分片索引（元信息里带 days），不解压任何分片，所以随时刷新都很便宜。
 //
-// 基准是系统日而不是业务日：这是运维提醒（「昨天该导的导了吗」），
-// 导入成功与否都要能看见；业务计算仍按业务日，两者不混。
+// 三个窗口（与 salesLedger.js 的存储窗口、engine.mjs 的聚合窗口一一对应）：
+//   存储 = 湖里全部月份（16 个月）
+//   启用 = 参与计算的 13 个自然月，[数据月 − 12 的 1 号, 数据日]
+//   覆盖 = 运维提醒的 [系统日 − 365, 系统日 − 1]
+// 日历画的是「存储」全量，参与计算的月份用矩形虚线框圈出来；缺天只数「覆盖」窗口内的白格。
 
 /** 期望窗口长度：过去一年 = [系统日 − 365, 系统日 − 1] */
 export const COVERAGE_WINDOW_DAYS = 365
@@ -62,9 +69,17 @@ function toSegments(days) {
  * 清单本体（纯函数，可单测）：
  *   covered = 有行的日 ∪ 忽略的日，其余都是缺。
  * 日历上「缺」就是白格，点一下就能忽略或补导，所以这里不再区分单日缺口。
- * dayStatus 是热力图唯一数据源（按窗口顺序，state: data / ignored / missing / none）。
+ * dayStatus 是热力图唯一数据源（按全量网格顺序，state: data / ignored / missing / void / none，active 标记是否参与计算）。
+ *
+ * @param {string} [options.dataDate] 数据日（= 排期下单日期最大值）。缺省时上界退回湖内最大天，
+ *   两者都没有才退回「系统日 − 1」（只灌了种子 / 还没导入时日历也要有框可画）。
  */
-export function buildSalesCoverage({ entries = [], ignoreDays = [], systemDay = localDateKey() } = {}) {
+export function buildSalesCoverage({
+  entries = [],
+  ignoreDays = [],
+  systemDay = localDateKey(),
+  dataDate = '',
+} = {}) {
   const { start, end } = coverageWindow(systemDay)
   const allDays = windowDays(start, end)
 
@@ -82,17 +97,43 @@ export function buildSalesCoverage({ entries = [], ignoreDays = [], systemDay = 
     .sort()
   const ignoredSet = new Set(ignored)
 
+  const sortedDataDays = [...dataDays].sort()
+  const lakeFrom = sortedDataDays[0] ?? ''
+  const lakeTo = sortedDataDays[sortedDataDays.length - 1] ?? ''
+
+  // 启用窗口：上界是数据日（没有就用湖内最大天），下界是上界所在月往前 12 个整月的 1 号。
+  const anchorDay =
+    (/^\d{4}-\d{2}-\d{2}$/.test(String(dataDate)) ? dataDate : '') ||
+    lakeTo ||
+    addDaysToDateKey(systemDay, -1)
+  const activeFrom = `${monthShift(monthOfDay(anchorDay), -(LEDGER_ACTIVE_MONTHS - 1))}-01`
+  const activeTo = anchorDay
+  const activeMonthKeys = []
+  for (let month = monthOfDay(activeFrom); month <= monthOfDay(activeTo); month = monthShift(month, 1)) {
+    activeMonthKeys.push(month)
+  }
+
+  // 网格 = 湖内全量 + 数据日之后（超前的天也要画），至少到昨天。
+  const gridStart = lakeFrom && lakeFrom < activeFrom ? lakeFrom : activeFrom
+  const gridEnd = activeTo > end ? activeTo : end
+  const gridDays = windowDays(gridStart, gridEnd)
+
   const empty = dataDays.size === 0
-  const dayStatus = allDays.map((day) => {
-    if (empty) return { day, state: 'none' }
-    if (dataDays.has(day)) return { day, state: 'data' }
-    if (ignoredSet.has(day)) return { day, state: 'ignored' }
-    return { day, state: 'missing' }
+  const isActive = (day) => day >= activeFrom && day <= activeTo
+  const dayStatus = gridDays.map((day) => {
+    const active = isActive(day)
+    if (empty) return { day, state: 'none', active }
+    if (dataDays.has(day)) return { day, state: 'data', active }
+    if (ignoredSet.has(day)) return { day, state: 'ignored', active }
+    return { day, state: inWindow(day) ? 'missing' : 'void', active }
   })
 
-  const uncoveredDays = dayStatus.filter((item) => item.state === 'missing').map((item) => item.day)
-  const coveredCount = dayStatus.filter((item) => item.state === 'data' || item.state === 'ignored').length
-  const sortedDataDays = [...dataDays].sort()
+  const uncoveredDays = dayStatus
+    .filter((item) => item.state === 'missing')
+    .map((item) => item.day)
+  const coveredCount = dayStatus.filter(
+    (item) => (item.state === 'data' || item.state === 'ignored') && item.day >= start && item.day <= end,
+  ).length
 
   return {
     systemDay,
@@ -106,9 +147,19 @@ export function buildSalesCoverage({ entries = [], ignoreDays = [], systemDay = 
     rowCount: entries.reduce((sum, entry) => sum + (entry.rowCount ?? 0), 0),
     bytes: entries.reduce((sum, entry) => sum + (entry.bytes ?? 0), 0),
     // 湖内实际区间（不限窗口）：主面板胶囊用它说明「一共攒到哪」
-    from: sortedDataDays[0] ?? '',
-    to: sortedDataDays[sortedDataDays.length - 1] ?? '',
+    from: lakeFrom,
+    to: lakeTo,
+    // 三个窗口：存储（湖内月份）/ 启用（参与计算）/ 覆盖（判缺与提醒）
+    activeFrom,
+    activeTo,
+    activeMonthKeys,
+    activeMonths: activeMonthKeys.length,
+    dataDate: /^\d{4}-\d{2}-\d{2}$/.test(String(dataDate)) ? dataDate : lakeTo,
+    gridStart,
+    gridEnd,
     dataDayCount: dayStatus.filter((item) => item.state === 'data').length,
+    // 湖里有行、但不在启用窗口里的天（只存档，不参与计算）
+    archivedDayCount: dayStatus.filter((item) => item.state === 'data' && !item.active).length,
     coveredCount,
     ignoreDays: ignored,
     missingCount: uncoveredDays.length,
@@ -118,8 +169,8 @@ export function buildSalesCoverage({ entries = [], ignoreDays = [], systemDay = 
   }
 }
 
-export function emptySalesCoverage(systemDay = localDateKey()) {
-  return buildSalesCoverage({ entries: [], ignoreDays: [], systemDay })
+export function emptySalesCoverage(systemDay = localDateKey(), dataDate = '') {
+  return buildSalesCoverage({ entries: [], ignoreDays: [], systemDay, dataDate })
 }
 
 /** 共享的清单状态：主面板页头胶囊与明细湖子面板读同一份，刷新一次两边都变。 */
@@ -128,12 +179,21 @@ export const salesCoverage = shallowRef(emptySalesCoverage())
 /**
  * 重算清单：启动 / 导入成功 / 补导 / 勾选忽略 / 打开面板时调用。
  * 顺手把滑出窗口的忽略日期清掉（保留窗口内的）。
+ * `dataDate` 缺省时从业务日推（数据日 = 业务日 − 1）；业务日为空（还没导入）就交给
+ * buildSalesCoverage 退回「湖内最大天」，所以 6 处调用不用逐个改签名。
  */
-export async function refreshSalesCoverage({ systemDay = localDateKey() } = {}) {
+export async function refreshSalesCoverage({ systemDay = localDateKey(), dataDate } = {}) {
+  const resolvedDataDate =
+    dataDate ?? (businessDate.value ? addDaysToDateKey(businessDate.value, -1) : '')
   try {
     const summary = await readSalesLedgerSummary()
     const stored = await readSalesLedgerIgnore()
-    const next = buildSalesCoverage({ entries: summary.entries, ignoreDays: stored, systemDay })
+    const next = buildSalesCoverage({
+      entries: summary.entries,
+      ignoreDays: stored,
+      systemDay,
+      dataDate: resolvedDataDate,
+    })
     // 忽略清单自愈：滑出窗口的天、以及湖里已经有数据的天，都从落盘清单里去掉。
     if (next.ignoreDays.length !== stored.length) {
       await writeSalesLedgerIgnore(next.ignoreDays)
@@ -142,7 +202,7 @@ export async function refreshSalesCoverage({ systemDay = localDateKey() } = {}) 
     return next
   } catch (error) {
     console.warn('计算销售明细覆盖情况失败，按空湖处理', error)
-    const fallback = emptySalesCoverage(systemDay)
+    const fallback = emptySalesCoverage(systemDay, resolvedDataDate)
     salesCoverage.value = fallback
     return fallback
   }

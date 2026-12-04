@@ -331,6 +331,22 @@ function normalizeColumns(columns, role) {
 // 月桶上限：滚动过去一年只用得到 12~13 个，留一倍余量够跨年环比与以后做同比。
 const MONTH_BUCKET_LIMIT = 24
 
+// 启用窗口长度（自然月）：参与计算的明细只取「数据月 + 往前 12 个整月」。
+// 湖存 16 个月（多 3 个月当回退容差），但存档月不进聚合，否则「累积销量 / 订单 / 客户 / CR5」
+// 的含义会被悄悄改成「近 16 个月」，模式还会在 30 / 10 / 3 条/月 的边界上翻档。
+const ACTIVE_MONTHS = 13
+
+/** 启用窗口：`{ activeFrom, activeTo }`，上界是数据日，下界是数据月往前 12 个整月的 1 号 */
+function resolveActiveWindow(day) {
+  const text = String(day ?? '')
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) return { activeFrom: '', activeTo: '' }
+  const [year, month] = text.slice(0, 7).split('-').map(Number)
+  if (!Number.isFinite(year) || !Number.isFinite(month)) return { activeFrom: '', activeTo: text }
+  const total = year * 12 + (month - 1) - (ACTIVE_MONTHS - 1)
+  const startMonth = `${Math.floor(total / 12)}-${String((total % 12) + 1).padStart(2, '0')}`
+  return { activeFrom: `${startMonth}-01`, activeTo: text }
+}
+
 /** 按月列：模板保留 {月} 占位，读完一遍后再按数据实际覆盖范围展开成连续月桶 */
 function expandMonthlyColumns(config, role) {
   if (!config) return []
@@ -1530,50 +1546,72 @@ export async function runCleaning({ readRecords, onProgress, ledger } = {}) {
   let ledgerDays = []
   // 明细的数据日上限，以及被剔除的半成品天（界面据此提示「已跳过今天 N 行」）
   let ledgerCutoff = null
+  // 启用窗口（参与计算的明细区间）：数据日上限确定后就能算，有湖 / 没湖都一样过滤
+  let ledgerWindow = null
   for (const source of joinSourcesList) {
     const aggregator = createAggregator(source, base)
     const ledgered = Boolean(source.ledger && ledger?.collect && ledger?.replay)
     const collectedDays = new Set()
 
-    if (ledgered) {
+    if (source.ledger) {
       const cutoff = resolveLedgerCutoff(dataDays.get('生产排单'), todayDaySerial())
+      const window = resolveActiveWindow(cutoff.day)
       const droppedDays = new Set()
       let droppedRows = 0
+      let archivedRows = 0
+      // 统一的「数据日上限 + 启用窗口」过滤：晚于数据日的丢掉，早于启用窗口的只存档不聚合。
+      // 没接湖（命令行 clean-merge）走同一套，否则网页和命令行会算出两套数。
+      const accept = (row) => {
+        const day = daySerialToDateText(toDaySerial(row[DAY_FIELD]))
+        if (!day) return true
+        if (day > cutoff.day) {
+          droppedRows += 1
+          droppedDays.add(day)
+          return false
+        }
+        if (window.activeFrom && day < window.activeFrom) {
+          archivedRows += 1
+          return false
+        }
+        return true
+      }
       // 先读本次文件：一边收进湖、一边照常汇总。日期集用于回放时跳过，避免同一天算两遍。
       await readWithRate(
         source,
         sourceFields(source),
         (row) => {
           const day = daySerialToDateText(toDaySerial(row[DAY_FIELD]))
-          // 晚于数据日的行 = 当天还没结束的半成品：不进湖、不参与汇总，等它明天整天再来
-          if (day && day > cutoff.day) {
-            droppedRows += 1
-            droppedDays.add(day)
-            return
-          }
-          if (day) {
+          if (day && day <= cutoff.day) {
             collectedDays.add(day)
-            ledger.collect(row, day)
+            ledgered && ledger.collect(row, day)
           }
-          aggregator.add(row)
+          if (accept(row)) aggregator.add(row)
         },
         (ratio) => report(source, ratio, `汇总 ${source.label}`),
       )
-      // 再把湖里其余天回放进来；回放同样要注入出码率，口径才与「一次读一整年」完全一致。
-      // maxDay：过去按旧口径进过湖的半成品天，回放时同样只认到数据日为止。
-      await ledger.replay({
-        skipDays: collectedDays,
-        maxDay: cutoff.day,
-        handle: (row) => aggregator.add(injectRate(row)),
-        onProgress: (ratio) => report(source, ratio, `回放明细湖 ${source.label}`),
-      })
-      ledgerDays = [...collectedDays].sort()
-      ledgerCutoff = {
-        day: cutoff.day,
-        fromSchedule: cutoff.fromSchedule,
-        cappedByToday: cutoff.cappedByToday,
-        droppedRows,
-        droppedDays: [...droppedDays].sort(),
+      if (ledgered) {
+        // 再把湖里其余天回放进来；回放同样要注入出码率，口径才与「一次读一整年」完全一致。
+        // maxDay：过去按旧口径进过湖的半成品天不回放；minDay：启用窗口前的存档天不回放。
+        await ledger.replay({
+          skipDays: collectedDays,
+          maxDay: cutoff.day,
+          minDay: window.activeFrom,
+          handle: (row) => aggregator.add(injectRate(row)),
+          onProgress: (ratio) => report(source, ratio, `回放明细湖 ${source.label}`),
+        })
+        ledgerDays = [...collectedDays].sort()
+        ledgerCutoff = {
+          day: cutoff.day,
+          fromSchedule: cutoff.fromSchedule,
+          cappedByToday: cutoff.cappedByToday,
+          droppedRows,
+          droppedDays: [...droppedDays].sort(),
+        }
+      }
+      ledgerWindow = {
+        activeFrom: window.activeFrom,
+        activeTo: window.activeTo,
+        archivedRows,
       }
     } else {
       await readWithRate(
@@ -1676,6 +1714,8 @@ export async function runCleaning({ readRecords, onProgress, ledger } = {}) {
     ledgerDayCount: ledgerDays.length,
     // 数据日上限与被剔除的半成品天（没接明细湖时为 null）
     ledgerCutoff,
+    // 启用窗口（参与计算的明细区间）与「本次文件里被存档、不参与计算」的行数
+    ledgerWindow,
     stats: {
       rowCount: keptLines.length,
       base: {
@@ -1713,9 +1753,11 @@ export async function runLedgerMerge({ readRecords, ledger } = {}) {
 
   // 只有明细、没有排期，排期能说明的那一天不存在：上限直接取「昨天」，今天永远不算完整的一天。
   const cutoff = resolveLedgerCutoff(null, todayDaySerial())
+  const window = resolveActiveWindow(cutoff.day)
   const days = new Set()
   const droppedDays = new Set()
   let droppedRows = 0
+  let archivedRows = 0
   await readRecords(source, sourceFields(source), (row) => {
     const day = daySerialToDateText(toDaySerial(row[DAY_FIELD]))
     if (!day) return
@@ -1724,11 +1766,17 @@ export async function runLedgerMerge({ readRecords, ledger } = {}) {
       droppedDays.add(day)
       return
     }
+    // 与 runCleaning 同一套启用窗口：更早的天只存档、不进聚合（这里连湖都不收，只并湖时它们本来也没参与计算）
+    if (window.activeFrom && day < window.activeFrom) {
+      archivedRows += 1
+      return
+    }
     days.add(day)
     ledger.collect(row, day)
   })
   return {
     days: [...days].sort(),
     cutoff: { day: cutoff.day, droppedRows, droppedDays: [...droppedDays].sort() },
+    window: { activeFrom: window.activeFrom, activeTo: window.activeTo, archivedRows },
   }
 }

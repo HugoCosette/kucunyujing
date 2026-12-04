@@ -16,6 +16,10 @@ const props = defineProps({
   disabled: { type: Boolean, default: false },
   // 系统日：窗口只到昨天，今天落在窗外，这一格把日号换成「今」
   today: { type: String, default: '' },
+  // 参与计算的整月（'YYYY-MM'）：矩形虚线框只圈这些行，框内仍可能有只存档的日子
+  activeMonths: { type: Array, default: () => [] },
+  // 数据日：晚于它的天（排期已安排、明细还没有）在 tooltip 里单独说明
+  dataDate: { type: String, default: '' },
 })
 const emit = defineEmits(['select'])
 
@@ -25,21 +29,25 @@ const TITLES = {
   missing: ' · 缺，点击忽略',
 }
 
-function titleOf(day, state) {
-  const now = day === props.today
-  if (now) return `${day} · 今天（数据明天导入后才会出现在这里）`
-  return `${day}${TITLES[state] ?? ' · 窗口外'}`
+function titleOf(day, state, active) {
+  if (day === props.today) return `${day} · 今天（数据明天导入后才会出现在这里）`
+  const base = `${day}${TITLES[state] ?? ' · 窗口外'}`
+  if (props.dataDate && day > props.dataDate) return `${base} · 晚于数据日`
+  return active ? base : `${base} · 仅存档，不参与计算`
 }
 
 const order = computed(() => new Map(props.days.map((item, index) => [item.day, index])))
-const stateOf = computed(() => new Map(props.days.map((item) => [item.day, item.state])))
+const stateOf = computed(
+  () => new Map(props.days.map((item) => [item.day, { state: item.state, active: item.active !== false }])),
+)
+const activeMonthSet = computed(() => new Set(props.activeMonths))
 
 const rows = computed(() => {
   const byMonth = new Map()
   for (const item of props.days) {
     const month = item.day.slice(0, 7)
     if (!byMonth.has(month)) byMonth.set(month, new Map())
-    byMonth.get(month).set(Number(item.day.slice(8, 10)), item.state)
+    byMonth.get(month).set(Number(item.day.slice(8, 10)), item)
   }
   const out = []
   for (const [month, states] of byMonth) {
@@ -52,17 +60,28 @@ const rows = computed(() => {
         continue
       }
       const day = `${month}-${String(date).padStart(2, '0')}`
+      const item = states.get(date)
       cells.push({
         key: day,
         day,
         date,
         // 今天用「今」代替日号：位置本身已经表达了是几号
         text: day === props.today ? '今' : String(date),
-        state: states.get(date) ?? 'void',
+        state: item?.state ?? 'void',
+        active: item?.active !== false,
       })
     }
     out.push({ month, cells })
   }
+  // 矩形虚线框按「整月行」画：首行封顶、末行封底，左右竖线每行都画，天然闭合。
+  const framed = out.map((row) => activeMonthSet.value.has(row.month))
+  const first = framed.indexOf(true)
+  const last = framed.lastIndexOf(true)
+  out.forEach((row, index) => {
+    row.frame = framed[index]
+    row.frameStart = index === first
+    row.frameEnd = index === last
+  })
   return out
 })
 
@@ -86,7 +105,7 @@ function onPointerDown(event) {
   const cell = event.target.closest?.('[data-day]')
   if (!cell) return
   const day = cell.dataset.day
-  const state = stateOf.value.get(day)
+  const state = stateOf.value.get(day)?.state
   if (!toggleable(state)) return
   event.preventDefault()
   drag.value = { start: day, last: day, target: state === 'missing' ? 'ignored' : 'missing' }
@@ -97,7 +116,7 @@ function onPointerOver(event) {
   if (!drag.value) return
   const cell = event.target.closest?.('[data-day]')
   if (!cell) return
-  if (!toggleable(stateOf.value.get(cell.dataset.day))) return
+  if (!toggleable(stateOf.value.get(cell.dataset.day)?.state)) return
   drag.value.last = cell.dataset.day
   preview.value = scopeOf(drag.value.start, drag.value.last)
 }
@@ -111,7 +130,7 @@ function finishDrag() {
   if (!scope) return
   const days = []
   for (const day of scope) {
-    const state = stateOf.value.get(day)
+    const state = stateOf.value.get(day)?.state
     if (toggleable(state) && state !== target) days.push(day)
   }
   if (days.length) emit('select', { days, state: target })
@@ -130,8 +149,15 @@ onBeforeUnmount(() => window.removeEventListener('pointerup', finishDrag))
     @pointerleave="finishDrag"
   >
     <template v-for="row in rows" :key="row.month">
-      <span class="heat__month">{{ row.month }}</span>
-      <span class="heat__cells">
+      <span class="heat__month" :class="{ 'is-active': row.frame }">{{ row.month }}</span>
+      <span
+        class="heat__cells"
+        :class="{
+          'is-frame': row.frame,
+          'is-frame-start': row.frameStart,
+          'is-frame-end': row.frameEnd,
+        }"
+      >
         <i
           v-for="cell in row.cells"
           :key="cell.key"
@@ -139,10 +165,11 @@ onBeforeUnmount(() => window.removeEventListener('pointerup', finishDrag))
           :class="{
             'is-picked': !cell.blank && preview && preview.has(cell.day),
             'is-today': !cell.blank && cell.day === today,
+            'is-archived': !cell.blank && !cell.active,
           }"
           :data-state="cell.blank ? 'blank' : cell.state"
           :data-day="cell.blank ? null : cell.day"
-          :title="cell.blank ? null : titleOf(cell.day, cell.state)"
+          :title="cell.blank ? null : titleOf(cell.day, cell.state, cell.active)"
           >{{ cell.blank ? '' : cell.text }}</i
         >
       </span>
@@ -168,10 +195,30 @@ onBeforeUnmount(() => window.removeEventListener('pointerup', finishDrag))
   white-space: nowrap;
 }
 
+/* 参与计算的月份：月份标签加重，配合右侧虚线框 */
+.heat__month.is-active {
+  color: #3f4e57;
+  font-weight: 600;
+}
+
 .heat__cells {
   display: grid;
   grid-template-columns: repeat(31, minmax(0, 1fr));
   gap: 2px;
+}
+
+/* 矩形虚线框：圈住启用窗口涉及的整月行（框内仍允许有只存档的日子） */
+.heat__cells.is-frame {
+  border-right: 1px dashed #5a6b78;
+  border-left: 1px dashed #5a6b78;
+}
+
+.heat__cells.is-frame-start {
+  border-top: 1px dashed #5a6b78;
+}
+
+.heat__cells.is-frame-end {
+  border-bottom: 1px dashed #5a6b78;
 }
 
 .heat__cell {
@@ -246,6 +293,11 @@ onBeforeUnmount(() => window.removeEventListener('pointerup', finishDrag))
 
 .heat.is-disabled .heat__cell {
   cursor: default;
+}
+
+/* 只存档、不参与计算的天：颜色语义不变，整体压淡（不新增第五种颜色） */
+.heat__cell.is-archived:not(.is-today) {
+  opacity: 0.45;
 }
 
 .heat__cell.is-picked {

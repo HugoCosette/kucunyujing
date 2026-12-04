@@ -27,7 +27,7 @@ function seedUrlAbsolute() {
   }
 }
 
-function runSeedWorker() {
+function runSeedWorker(mode = 'seed') {
   return new Promise((resolve) => {
     let worker
     try {
@@ -55,7 +55,7 @@ function runSeedWorker() {
       }
     }
     worker.onerror = (event) => finish({ seeded: false, error: new Error(event.message || '灌入失败') })
-    worker.postMessage({ type: 'seed', url: seedUrlAbsolute() })
+    worker.postMessage({ type: 'seed', mode, url: seedUrlAbsolute() })
   })
 }
 
@@ -84,6 +84,16 @@ export async function ensureSalesLedgerSeed() {
 export async function restoreSalesLedgerSeed() {
   await clearSalesLedger()
   const result = await runSeedWorker()
+  if (result.seeded) await refreshSalesCoverage()
+  return result
+}
+
+/**
+ * 「补入更早的历史」：只把种子里有、湖里没有的天写进去（老库升级用）。
+ * 与「恢复内置明细」的区别：那个是清空重灌，这个是纯增量，已有天一行都不动。
+ */
+export async function importMissingSalesLedgerDays() {
+  const result = await runSeedWorker('missing')
   if (result.seeded) await refreshSalesCoverage()
   return result
 }

@@ -12,8 +12,9 @@
 | 构建（改完至少过这一步） | `npm run build` |
 | 预览构建产物 | `npm run preview` |
 | 备货口径自检（校验当前方案 + 跑样例断言，不符即非零退出） | `node tools/check-stocking.mjs` |
-| 销售明细湖自检（清单 / 忽略 / 并入幂等 / 数据日上限 / 13 个月裁剪 / 种子灌入 / 缺出码率 / 导出 / 快照往返） | `node tools/check-ledger.mjs` |
-| 生成内置明细湖种子（读 `tools/cleaning/data/<目录>/出库明细表*.xlsx`，写 `cache/ledgerSeed.json.gz` + `ledgerSeedMeta.json`） | `cd tools/cleaning; node --max-old-space-size=6144 build-ledger-seed.mjs` |
+| 销售明细湖自检（清单 / 忽略 / 并入幂等 / 数据日上限 / 存 16 算 13 / 种子灌入 / 补入更早历史 / 缺出码率 / 导出 / 快照往返） | `node tools/check-ledger.mjs` |
+| 生成内置明细湖种子（读 `tools/cleaning/data/<目录>/出库明细表*.xlsx`，写 `cache/ledgerSeed.json.gz` + `ledgerSeedMeta.json`，16 个月） | `cd tools/cleaning; node --max-old-space-size=6144 build-ledger-seed.mjs --data-date YYYY-MM-DD` |
+| 生成真实 11 月 10 天滚动演示（真实明细 + 反推结存 + 剧本排期，含自检） | `cd tools/cleaning; node --max-old-space-size=6144 build-real-rolling-demo.mjs` |
 | 生产中按行比对自检（停留 / 退出 / 新进 / 分批 / 重复行待核实） | `node tools/check-production-diff.mjs` |
 | 滚动导入回放（1000 SKU × 7 天，验在途口径） | `cd tools/cleaning; node simulate-rolling.mjs` |
 | 日增量造数（N 天 × 每天只含当天的三张表，真实表当底座，验明细湖随导入日期变化） | `cd tools/cleaning; node --max-old-space-size=6144 simulate-daily.mjs --days 10` |
@@ -41,7 +42,7 @@
    | 分单选项（染厂 / 分类 / 人员） | `src/purchase/resolve.js` | 同上 |
    | 品名父行聚合 | `src/utils/productGroups.js` | [前端视图与交互.md](./docs/specs/前端视图与交互.md) |
    | 在途（生产中 + 今日已下单） | `src/purchase/inTransit.js`（生产中来自排期快照；业务日来自导入数据） | [滚动备货策略.md](./docs/specs/滚动备货策略.md) 口径 1–4 |
-   | 销售明细湖（累积 / 回放 / 只收数据日及以前 / 13 个月裁剪 / 一年覆盖日历与忽略） | `src/data/salesLedger.js`、`src/data/salesCoverage.js`（引擎侧是 `engine.mjs` 的 `ledger` 适配器 + `resolveLedgerCutoff`） | [销售明细湖.md](./docs/specs/销售明细湖.md) |
+   | 销售明细湖（累积 / 回放 / 只收数据日及以前 / 存 16 算 13 / 一年覆盖日历与忽略 / 数据日回退防护） | `src/data/salesLedger.js`、`src/data/salesCoverage.js`、`src/data/debugMode.js`（引擎侧是 `engine.mjs` 的 `ledger` 适配器 + `resolveLedgerCutoff` / `resolveActiveWindow`） | [销售明细湖.md](./docs/specs/销售明细湖.md) |
    | 内置明细湖种子 + 缺出码率面板（四档分类 / 面板只列缺系数 / 导出可回导 / 增量补字典） | `src/data/salesLedgerSeed.js`、`src/utils/dictDiff.js`、`src/utils/dictionaryPatch.js` | [销售明细湖.md](./docs/specs/销售明细湖.md) 口径 17–18 |
    | 导入后「SKU 数据变动」（生产中 → 进仓 / 昨日已下单 → 生产中 / →作废） | `src/data/importDiff.js`、`src/data/productionDiff.js` | [前端视图与交互.md](./docs/specs/前端视图与交互.md) 口径 11 |
 
@@ -72,7 +73,7 @@
 | `tools/check-stocking.mjs` | 备货口径自检脚本 |
 | `tools/check-ledger.mjs` | 销售明细湖自检脚本（清单 / 忽略 / 并入幂等 / 裁剪 / 导出 / 快照） |
 | `electron/` | 桌面外壳：`main.cjs`（`app://` 固定 origin + 窗口）、`dev.mjs`（开发态起 Vite 再拉 Electron）、`make-update.mjs`（生成前端热更新包），配置在 `electron-builder.json` |
-| `docs/` | `specs/` 是各域口径（**以它为准**）；`guides/` 是给人读的功能指南（业务与数据流，不含公式，**不是事实源**）；`需求文档/` 是需求原文；`prototype/` 是视觉原型；`测试数据/` 下四套演示：`滚动导入演示2.0/` 是**16 个纯模拟 SKU × 5 天**的快照教学数据（不合并真实 2 万 SKU，不含欠货分表；场景A/B 是阶梯，场景C 6 色覆盖外单、没下成、少排、多排、分批、新老交替），`滚动导入演示1.5.9/` 是旧版快照剧本，`滚动导入演示/` 是 128 SKU × 7 天的混合模式数据，`滚动导入演示-2w/` 是基于 2026-10-21 真实导出的 2 万 SKU × 7 天（约 419 MB）。各自 README 有剧本 |
+| `docs/` | `specs/` 是各域口径（**以它为准**）；`guides/` 是给人读的功能指南（业务与数据流，不含公式，**不是事实源**）；`需求文档/` 是需求原文；`prototype/` 是视觉原型；`测试数据/` 下四套演示：| `docs/测试数据/滚动导入演示2.0/` 是**16 个纯模拟 SKU × 5 天**的快照教学数据（不合并真实 2 万 SKU，不含欠货分表；场景A/B 是阶梯，场景C 6 色覆盖外单、没下成、少排、多排、分批、新老交替），`滚动导入演示1.5.9/` 是旧版快照剧本，`滚动导入-真实11月/` 是**真实 12 个月销售 + 反推结存 + 剧本排期**的 10 天（数据日 11-23 → 12-02，12 个演员 SKU，生成器 `tools/cleaning/build-real-rolling-demo.mjs`），`滚动导入演示/` 是 128 SKU × 7 天的混合模式数据，`滚动导入演示-2w/` 是基于 2026-10-21 真实导出的 2 万 SKU × 7 天（约 419 MB）。各自 README 有剧本 |
 
 ## 3. 最容易被改错的几件事
 

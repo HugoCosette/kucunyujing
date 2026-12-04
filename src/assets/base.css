@@ -1280,3 +1280,19 @@ input[type='number']::-webkit-inner-spin-button {
 .chip__remove:hover {
   color: var(--industrial-danger);
 }
+
+/* ---------- 调试模式常驻徽标（主面板页头 / 明细湖状态条共用） ---------- */
+.ledger-debug-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid #e3d3ad;
+  border-left: 3px solid #b8860b;
+  border-radius: 2px;
+  background: #fdf9f0;
+  color: #8a6a24;
+  font-size: 11.5px;
+  white-space: nowrap;
+  cursor: default;
+}

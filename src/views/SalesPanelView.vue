@@ -1,6 +1,14 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
-import { ElButton, ElInput, ElMessage } from 'element-plus'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import {
+  ElButton,
+  ElCheckbox,
+  ElCheckboxGroup,
+  ElInput,
+  ElMessage,
+  ElOption,
+  ElSelect,
+} from 'element-plus'
 import PanelNavigation from '@/components/PanelNavigation.vue'
 import SalesTabs from '@/components/SalesTabs.vue'
 import SkuDetailDialog from '@/components/SkuDetailDialog.vue'
@@ -9,39 +17,120 @@ import TableHeaderHint from '@/components/TableHeaderHint.vue'
 import { checkSalesColumnHints, salesColumnHint } from '@/data/columnHints'
 import { HEAT_FACTOR_FIELDS } from '@/data/quantityFields'
 import { schedulePlanPersist } from '@/data/persistence'
-import { SALES_RATIO_COLUMNS, createSalesTableColumns, monthLabel, salesMonthFields } from '@/data/salesFields'
+import { refreshSalesCoverage, salesCoverage } from '@/data/salesCoverage'
+import { SALES_RATIO_COLUMNS, createSalesTableColumns, monthLabel } from '@/data/salesFields'
 import { useInventoryStore } from '@/stores/inventory'
-import { groupTableRowsByProduct } from '@/utils/productGroups'
+import { groupTableRowsByProduct, toQuantityValue } from '@/utils/productGroups'
 import { businessTodayKey } from '@/utils/businessClock'
 
-// 销售表：品名、颜色与 4 个动销指标取主面板数据，按月条数 / 销量由「导入销售表」叠加进来。
+// 销售表：品名、颜色与 5 个动销指标取主面板数据，按月条数 / 销量 / 订单数由「导入销售表」叠加进来。
 // 月份是滚动月桶（YYYY-MM，旧 → 新），列头带年份，跨年不会出现两个「1月」。
 const inventoryStore = useInventoryStore()
 const inventoryItems = inventoryStore.inventoryItems
 const salesSheet = computed(() => inventoryStore.salesSheet)
-const monthKeys = computed(() => salesSheet.value?.monthKeys ?? [])
+const sheetMonthKeys = computed(() => salesSheet.value?.monthKeys ?? [])
 const productCollator = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' })
+
+// 月列 = 销售明细湖「参与计算」窗口（数据湖日历上框选的范围）：
+// 业务日近一年 = 当前不完整月 + 往前 12 个整月，最多 13 个月，与明细湖口径一一对应。
+// 湖索引还没就绪时（首帧 / 隐私模式）退回销售表自己的月桶。
+const windowMonthKeys = computed(() => {
+  const active = salesCoverage.value?.activeMonthKeys ?? []
+  return active.length ? active : sheetMonthKeys.value
+})
+
+// —— 列筛选：月份区间 + 指标类型（只展示某些月 / 某些指标）——
+const METRIC_OPTIONS = [
+  { kind: 'count', label: '条数' },
+  { kind: 'sales', label: '销量' },
+  { kind: 'order', label: '订单数' },
+]
+const monthFrom = ref('')
+const monthTo = ref('')
+const shownMetrics = ref(METRIC_OPTIONS.map((option) => option.kind))
+
+// 起止月按窗口下标取：留空贴到窗口两端，选反了自动对调。
+const monthBounds = computed(() => {
+  const keys = windowMonthKeys.value
+  const fromIndex = keys.indexOf(monthFrom.value)
+  const toIndex = keys.indexOf(monthTo.value)
+  const from = fromIndex >= 0 ? fromIndex : 0
+  const to = toIndex >= 0 ? toIndex : keys.length - 1
+  return from <= to ? { from, to } : { from: to, to: from }
+})
+
+const monthKeys = computed(() => {
+  const keys = windowMonthKeys.value
+  if (!keys.length) return keys
+  const { from, to } = monthBounds.value
+  return keys.slice(from, to + 1)
+})
+
+// 销售表自己的月桶 → 数组下标（月份可能超出数据湖窗口，取值时按月份名对齐）。
+const sheetMonthIndex = computed(() => {
+  const index = new Map()
+  sheetMonthKeys.value.forEach((key, offset) => index.set(key, offset))
+  return index
+})
 
 const PRODUCT_INDEX = 0
 const COLOR_INDEX = 1
 const MONTH_COLUMN_WIDTH = 92
-const tableColumns = computed(() =>
-  createSalesTableColumns(monthKeys.value).map((column, index) => ({
+const tableColumns = computed(() => {
+  const shown = new Set(shownMetrics.value)
+  // 只过滤月度列（带 monthKey）；客户CR5率虽然也有 kind（percent），但不是月度指标。
+  const columns = createSalesTableColumns(monthKeys.value).filter(
+    (column) => !column.monthKey || shown.has(column.kind),
+  )
+  return columns.map((column, index) => ({
     ...column,
     index,
     hint: salesColumnHint(column),
+    // 品名 / 颜色是维度列，不排序；派生数据与月数据都可点列头排序。
+    sortable: index > COLOR_INDEX,
     width:
       index === PRODUCT_INDEX
         ? 170
-        : index === 1
+        : index === COLOR_INDEX
           ? 130
           : column.kind
             ? MONTH_COLUMN_WIDTH
             : 96,
-  })),
+  }))
+})
+
+// —— 表头分组：原始数据（品名 / 颜色）/ 派生数据 / 详细数据（年-月 → 条数·销量·订单数）——
+const INFO_COLUMN_COUNT = 2
+const staticColumns = computed(() => tableColumns.value.filter((column) => !column.monthKey))
+const monthColumns = computed(() => tableColumns.value.filter((column) => column.monthKey))
+const derivedColumnCount = computed(() =>
+  Math.max(0, staticColumns.value.length - INFO_COLUMN_COUNT),
 )
-// 第一个月份列：表头在它左侧画分隔线。
-const MONTH_START_INDEX = computed(() => tableColumns.value.findIndex((column) => column.kind))
+// 有月列时静态列跨「大表头 + 分组」两行，没有月列只跨「大表头」一行。
+const headerRowCount = computed(() => (monthColumns.value.length ? 3 : 2))
+const monthHeaderGroups = computed(() =>
+  monthKeys.value
+    .map((monthKey) => {
+      const columns = monthColumns.value.filter((column) => column.monthKey === monthKey)
+      if (!columns.length) return null
+      return {
+        key: monthKey,
+        label: monthLabel(monthKey),
+        index: columns[0].index,
+        span: columns.length,
+      }
+    })
+    .filter(Boolean),
+)
+const METRIC_SHORT_LABELS = { count: '条数', sales: '销量', order: '订单数' }
+// 三个大列的分界列下标：原始数据 | 派生数据 | 详细数据，表头与单元格都在这些列的左侧画粗竖线。
+const groupDividerIndexes = computed(() => {
+  const indexes = new Set()
+  if (derivedColumnCount.value > 0) indexes.add(INFO_COLUMN_COUNT)
+  const detailStart = tableColumns.value.find((column) => column.monthKey)?.index
+  if (detailStart !== undefined) indexes.add(detailStart)
+  return indexes
+})
 // 开发态自检：列增删后忘了补 / 清表头说明时在控制台点名（生产构建不执行）。
 if (import.meta.env.DEV) {
   watch(
@@ -91,24 +180,29 @@ function formatCell(row, column) {
   return formatValue(row.cells?.[column.index], column)
 }
 
-function buildSalesCells(item, sales) {
-  const cells = [
-    item.product,
-    item.color,
-    // 动销指标保留主面板导入值，销售表文件里的同名列不参与。
-    ...HEAT_FACTOR_FIELDS.map(({ field }) => toCellValue(item[field])),
+// 月度指标的取值数组：条数（换算值）/ 销量（公斤）/ 订单数，都按销售表自己的月桶下标对齐。
+const MONTH_CELL_ARRAYS = { count: 'counts', sales: 'sales', order: 'orders' }
+
+// 单元格按当前可见列逐个取值：月份列按月份名回查销售表下标，
+// 数据湖窗口里有、销售表没覆盖的月份留空，不冒充 0。
+function buildSalesCells(item, sales, monthIndex) {
+  const byKey = {
+    product: item.product,
+    color: item.color,
     // 客户CR5率只来自销售表，不进主面板与评分。
-    toCellValue(sales?.cr5 ?? null),
-  ]
-  for (const { index } of salesMonthFields(monthKeys.value)) {
-    // 每月三列：条数（换算值）+ 销量（公斤）+ 订单数
-    cells.push(
-      toCellValue(sales?.counts?.[index] ?? null),
-      toCellValue(sales?.sales?.[index] ?? null),
-      toCellValue(sales?.orders?.[index] ?? null),
-    )
+    customerCr5: sales?.cr5 ?? null,
   }
-  return cells
+  // 动销指标保留主面板导入值，销售表文件里的同名列不参与。
+  for (const { field } of HEAT_FACTOR_FIELDS) byKey[field] = item[field]
+  return tableColumns.value.map((column) => {
+    // 月度列靠 monthKey 识别（客户CR5率也有 kind，但不是月度指标）。
+    if (column.monthKey) {
+      const index = monthIndex.get(column.monthKey)
+      if (index === undefined) return ''
+      return toCellValue(sales?.[MONTH_CELL_ARRAYS[column.kind]]?.[index] ?? null)
+    }
+    return toCellValue(byKey[column.key] ?? null)
+  })
 }
 
 // 3 万行量级：一次性构建普通对象数组（shallowRef），不做逐行深度响应式。
@@ -116,6 +210,7 @@ const tableRows = shallowRef([])
 
 function rebuildRows() {
   const bySku = salesSheet.value?.bySku ?? null
+  const monthIndex = sheetMonthIndex.value
   // 品名按聚合月均条数排序，与主面板一致：高动销品名在前，且同一品名不被拆散。
   const productMonthlyAvg = new Map()
   for (const item of inventoryItems) {
@@ -139,7 +234,7 @@ function rebuildRows() {
       return productCollator.compare(first.color, second.color) || first.id - second.id
     })
     .map((item) => {
-      const cells = buildSalesCells(item, bySku?.get(item.skuId))
+      const cells = buildSalesCells(item, bySku?.get(item.skuId), monthIndex)
       return {
         id: item.id,
         // 保留原始 SKU 行，颜色单元格的详情弹窗按它现算模式与系数。
@@ -152,9 +247,11 @@ function rebuildRows() {
 }
 
 rebuildRows()
-// 主面板导入会替换全部库存行，销售表导入会替换叠加数据，两种情况都重建。
+// 主面板导入会替换全部库存行，销售表导入会替换叠加数据；列范围（月份窗口 / 指标类型）变了
+// 单元格数组的长度和顺序也跟着变，三种情况都要重建。
 watch(() => inventoryItems.length, rebuildRows)
 watch(salesSheet, rebuildRows)
+watch(tableColumns, rebuildRows)
 
 // 当前主面板中命中销售表的 SKU 数：主面板重新导入后可能与导入时不同，按实际匹配展示。
 const matchedSkuCount = computed(() => {
@@ -286,10 +383,75 @@ function toggleAllProductGroups() {
     collapsedProductIds.value.size > 0 ? new Set() : new Set(groupIds)
 }
 
+// —— 排序：点派生数据 / 月数据列头，降序 → 升序 → 取消 ——
+const sortState = ref({ key: '', dir: '' })
+const sortColumn = computed(() => {
+  const { key, dir } = sortState.value
+  if (!key || !dir) return null
+  return tableColumns.value.find((column) => column.key === key) ?? null
+})
+
+function toggleSort(column) {
+  if (!column?.sortable) return
+  const { key, dir } = sortState.value
+  if (key !== column.key) sortState.value = { key: column.key, dir: 'desc' }
+  else if (dir === 'desc') sortState.value = { key: column.key, dir: 'asc' }
+  else sortState.value = { key: '', dir: '' }
+}
+
+function ariaSortOf(column) {
+  if (!column?.sortable) return undefined
+  if (sortState.value.key !== column.key) return 'none'
+  return sortState.value.dir === 'asc' ? 'ascending' : 'descending'
+}
+
+function sortIndicatorOf(column) {
+  if (!column?.sortable || sortState.value.key !== column.key) return ''
+  return sortState.value.dir === 'asc' ? '▲' : '▼'
+}
+
+// 排序比较：空值永远垫底，不随升 / 降序翻转；数值按单元格原文解析。
+function compareByColumn(column, dir) {
+  return (first, second) => {
+    const left = toQuantityValue(first.cells?.[column.index])
+    const right = toQuantityValue(second.cells?.[column.index])
+    if (left === null && right === null) return 0
+    if (left === null) return 1
+    if (right === null) return -1
+    return dir === 'asc' ? left - right : right - left
+  }
+}
+
+// 父行按聚合值排，子行在组内按同一列排；没有排序时保持原有「品名聚合月均条数」顺序。
+const orderedGroups = computed(() => {
+  const groups = productGroups.value
+  const column = sortColumn.value
+  if (!column) return groups
+  const compare = compareByColumn(column, sortState.value.dir)
+  return [...groups]
+    .sort(compare)
+    .map((group) =>
+      group.isProductGroup ? { ...group, children: [...group.children].sort(compare) } : group,
+    )
+})
+
+// 列被筛掉（例如排序用的「订单数」被关掉）时清掉排序，避免停留在看不见的列上。
+watch(tableColumns, (columns) => {
+  const { key } = sortState.value
+  if (key && !columns.some((column) => column.key === key)) {
+    sortState.value = { key: '', dir: '' }
+  }
+})
+
+// 列范围变化会重建表头，重新量一次「详细数据」标签的居中位置。
+watch(tableColumns, () => {
+  void nextTick(syncDetailLabel)
+})
+
 const visibleRows = computed(() => {
   const collapsed = collapsedProductIds.value
   const rows = []
-  for (const group of productGroups.value) {
+  for (const group of orderedGroups.value) {
     if (!group.isProductGroup) {
       rows.push(group)
       continue
@@ -304,14 +466,40 @@ const visibleRows = computed(() => {
 const tableScrollRef = ref(null)
 const tableScrollTop = ref(0)
 const tableViewportHeight = ref(600)
+// 「详细数据」横跨几十列，标签要跟着横向滚动居停在「本段左边界 ~ 视口右边」的中间。
+const detailBandRef = ref(null)
+const detailLabelRef = ref(null)
 let tableScrollFrame = 0
 let tableResizeObserver = null
+
+function syncDetailLabel() {
+  const band = detailBandRef.value
+  const label = detailLabelRef.value
+  const scroller = tableScrollRef.value
+  if (!band || !label || !scroller) return
+  const bandRect = band.getBoundingClientRect()
+  const viewRect = scroller.getBoundingClientRect()
+  const visibleLeft = Math.max(bandRect.left, viewRect.left)
+  const visibleRight = Math.min(bandRect.right, viewRect.right)
+  // 本段完全划出视口时不显示，避免标签浮在别的区段上。
+  if (visibleRight <= visibleLeft + 8) {
+    label.style.visibility = 'hidden'
+    return
+  }
+  const half = (label.offsetWidth || 48) / 2
+  const center = (visibleLeft + visibleRight) / 2 - bandRect.left
+  const minLeft = half + 4
+  const maxLeft = Math.max(minLeft, bandRect.width - half - 4)
+  label.style.left = `${Math.min(Math.max(center, minLeft), maxLeft)}px`
+  label.style.visibility = 'visible'
+}
 
 function handleTableScroll() {
   if (tableScrollFrame) return
   tableScrollFrame = requestAnimationFrame(() => {
     tableScrollFrame = 0
     tableScrollTop.value = tableScrollRef.value?.scrollTop ?? 0
+    syncDetailLabel()
   })
 }
 
@@ -319,6 +507,12 @@ function handleTableScroll() {
 watch([appliedProductFilter, appliedColorFilter], () => {
   tableScrollTop.value = 0
   if (tableScrollRef.value) tableScrollRef.value.scrollTop = 0
+})
+
+// 窗口随导入 / 明细湖刷新而变化时，把已经不在窗口里的起止月清空（回落到窗口两端）。
+watch(windowMonthKeys, (keys) => {
+  if (monthFrom.value && !keys.includes(monthFrom.value)) monthFrom.value = ''
+  if (monthTo.value && !keys.includes(monthTo.value)) monthTo.value = ''
 })
 
 const tableVirtualRows = computed(() => {
@@ -347,12 +541,24 @@ const filteredProductCountText = computed(() =>
   filteredProductCount.value.toLocaleString('zh-CN'),
 )
 const totalRowCountText = computed(() => totalRowCount.value.toLocaleString('zh-CN'))
-const monthRangeText = computed(() => {
-  const keys = monthKeys.value
+function rangeTextOf(keys) {
   if (!keys.length) return ''
   const first = monthLabel(keys[0])
   const last = monthLabel(keys[keys.length - 1])
   return keys.length > 1 ? `${first} ~ ${last}（${keys.length} 个月）` : first
+}
+// 当前可见的月份范围（列筛选之后），页头据此说明看的是哪一段。
+const monthRangeText = computed(() => rangeTextOf(monthKeys.value))
+// 销售表文件本身覆盖的月份；比数据湖窗口窄时（比如只导了本年度）标出来，避免误以为窗口缺数。
+const sheetMonthRangeText = computed(() => rangeTextOf(sheetMonthKeys.value))
+const sheetRangeNarrower = computed(() => {
+  const windowKeys = windowMonthKeys.value
+  const sheetKeys = sheetMonthKeys.value
+  if (!windowKeys.length || !sheetKeys.length) return false
+  return (
+    sheetKeys[0] > windowKeys[0] ||
+    sheetKeys[sheetKeys.length - 1] < windowKeys[windowKeys.length - 1]
+  )
 })
 const businessDayText = computed(() => businessTodayKey())
 // 销售表带动销指标列时以它为准，否则沿用总表（或上一次）的值。
@@ -360,7 +566,22 @@ const metricSourceText = computed(() =>
   salesSheet.value?.metricFields?.length ? '动销指标取自销售表' : '动销指标沿用总表',
 )
 
+const columnsNarrowed = computed(
+  () =>
+    Boolean(monthFrom.value || monthTo.value) ||
+    shownMetrics.value.length < METRIC_OPTIONS.length,
+)
+
+function resetColumnFilters() {
+  monthFrom.value = ''
+  monthTo.value = ''
+  shownMetrics.value = METRIC_OPTIONS.map((option) => option.kind)
+}
+
 onMounted(() => {
+  // 月列按明细湖框选范围取，直接进 /sales（深层链接）时清单还没算过，先刷一次（只读索引）。
+  void refreshSalesCoverage()
+  void nextTick(syncDetailLabel)
   const element = tableScrollRef.value
   if (!element) return
   tableViewportHeight.value = element.clientHeight || tableViewportHeight.value
@@ -368,6 +589,7 @@ onMounted(() => {
 
   tableResizeObserver = new ResizeObserver((entries) => {
     tableViewportHeight.value = entries[0]?.contentRect.height ?? tableViewportHeight.value
+    syncDetailLabel()
   })
   tableResizeObserver.observe(element)
 })
@@ -417,6 +639,62 @@ onBeforeUnmount(() => {
           clearable
         />
         <span class="toolbar__sep"></span>
+        <span class="sales-columns-label">月份</span>
+        <ElSelect
+          v-model="monthFrom"
+          class="sales-month-select"
+          size="small"
+          placeholder="起始月"
+          aria-label="月份范围起始"
+          clearable
+        >
+          <ElOption
+            v-for="key in windowMonthKeys"
+            :key="key"
+            :label="monthLabel(key)"
+            :value="key"
+          />
+        </ElSelect>
+        <span class="sales-month-dash">~</span>
+        <ElSelect
+          v-model="monthTo"
+          class="sales-month-select"
+          size="small"
+          placeholder="结束月"
+          aria-label="月份范围结束"
+          clearable
+        >
+          <ElOption
+            v-for="key in windowMonthKeys"
+            :key="key"
+            :label="monthLabel(key)"
+            :value="key"
+          />
+        </ElSelect>
+        <ElCheckboxGroup
+          v-model="shownMetrics"
+          class="sales-metrics"
+          size="small"
+          aria-label="显示哪些月度指标"
+        >
+          <ElCheckbox
+            v-for="option in METRIC_OPTIONS"
+            :key="option.kind"
+            :value="option.kind"
+          >
+            {{ option.label }}
+          </ElCheckbox>
+        </ElCheckboxGroup>
+        <ElButton
+          v-if="columnsNarrowed"
+          class="sales-columns-reset"
+          size="small"
+          link
+          @click="resetColumnFilters"
+        >
+          恢复全部列
+        </ElButton>
+        <span class="toolbar__sep"></span>
         <span class="sales-count">
           共 {{ filteredRowCountText }} 行 · {{ filteredProductCountText }} 个品名
         </span>
@@ -424,12 +702,14 @@ onBeforeUnmount(() => {
           总计 {{ totalRowCountText }} 行
         </span>
         <span v-if="salesSheet" class="sales-hint">
-          已叠加销售表“{{ salesSheet.fileName }}”：工作表“{{ salesSheet.sheetName }}”{{
+          已叠加销售表“{{ salesSheet.fileName }}”：工作表“{{ salesSheet.sheetName }}” · 月列按业务日近一年（数据湖框选范围）{{
             monthRangeText
-          }} · 当前匹配 {{ matchedSkuCount.toLocaleString('zh-CN') }} 个SKU；{{ metricSourceText }}
+          }} · 当前匹配 {{ matchedSkuCount.toLocaleString('zh-CN') }} 个SKU；{{ metricSourceText }}<template
+            v-if="sheetRangeNarrower"
+          >；销售表本身只覆盖 {{ sheetMonthRangeText }}</template>
         </span>
         <span v-else class="sales-hint">
-          未导入销售表：请在需求表用「导入分表」清洗后导入，动销指标与 1-12 月数据都来自销售表
+          未导入销售表：请在需求表用「导入分表」清洗后导入，动销指标与按月条数 / 销量 / 订单数都来自销售表
         </span>
       </div>
     </div>
@@ -444,20 +724,94 @@ onBeforeUnmount(() => {
       <div class="sales-vtable__canvas" :style="{ width: `max(100%, ${tableTotalWidth}px)` }">
         <div class="sales-vtable__head">
           <div
-            class="sales-vtable__row sales-vtable__row--header"
+            class="sales-vtable__head-grid"
             :style="{ gridTemplateColumns: tableGridTemplate }"
           >
+            <!-- 第一行：三个大表头 -->
             <div
-              v-for="column in tableColumns"
+              class="sales-vtable__band"
+              :style="{ gridRow: 1, gridColumn: `1 / span ${INFO_COLUMN_COUNT}` }"
+            >
+              原始数据
+            </div>
+            <div
+              v-if="derivedColumnCount > 0"
+              class="sales-vtable__band sales-vtable__band--divider"
+              :style="{
+                gridRow: 1,
+                gridColumn: `${INFO_COLUMN_COUNT + 1} / span ${derivedColumnCount}`,
+              }"
+            >
+              派生数据
+            </div>
+            <div
+              v-if="monthHeaderGroups.length"
+              ref="detailBandRef"
+              class="sales-vtable__band sales-vtable__band--start sales-vtable__band--divider"
+              :style="{
+                gridRow: 1,
+                gridColumn: `${staticColumns.length + 1} / span ${monthColumns.length}`,
+              }"
+            >
+              <span ref="detailLabelRef" class="sales-vtable__band-label">详细数据</span>
+            </div>
+
+            <!-- 第二行起：维度列与派生列纵向合并；月列再分「年-月 → 条数·销量·订单数」两层 -->
+            <div
+              v-for="column in staticColumns"
               :key="column.key"
               class="sales-vtable__head-cell"
               :class="{
-                'sales-vtable__cell--divider': column.index === MONTH_START_INDEX,
+                'sales-vtable__cell--divider': groupDividerIndexes.has(column.index),
                 'sales-vtable__head-cell--product': column.index === PRODUCT_INDEX,
+                'sales-vtable__head-cell--sortable': column.sortable,
+              }"
+              :style="{ gridRow: `2 / span ${headerRowCount - 1}`, gridColumn: column.index + 1 }"
+              role="columnheader"
+              :aria-sort="ariaSortOf(column)"
+              :title="column.sortable ? '点击排序：降序 → 升序 → 取消' : undefined"
+              @click="toggleSort(column)"
+            >
+              <TableHeaderHint :label="column.label" :hint="column.hint" />
+              <span v-if="sortIndicatorOf(column)" class="sales-vtable__sort">
+                {{ sortIndicatorOf(column) }}
+              </span>
+            </div>
+
+            <div
+              v-for="group in monthHeaderGroups"
+              :key="group.key"
+              class="sales-vtable__head-cell sales-vtable__head-cell--month"
+              :class="{ 'sales-vtable__cell--divider': groupDividerIndexes.has(group.index) }"
+              :style="{
+                gridRow: 2,
+                gridColumn: `${group.index + 1} / span ${group.span}`,
               }"
               role="columnheader"
             >
-              <TableHeaderHint :label="column.label" :hint="column.hint" />
+              {{ group.label }}
+            </div>
+            <div
+              v-for="column in monthColumns"
+              :key="column.key"
+              class="sales-vtable__head-cell"
+              :class="{
+                'sales-vtable__cell--divider': groupDividerIndexes.has(column.index),
+                'sales-vtable__head-cell--sortable': column.sortable,
+              }"
+              :style="{ gridRow: 3, gridColumn: column.index + 1 }"
+              role="columnheader"
+              :aria-sort="ariaSortOf(column)"
+              :title="`${column.label}：点击排序（降序 → 升序 → 取消）`"
+              @click="toggleSort(column)"
+            >
+              <TableHeaderHint
+                :label="METRIC_SHORT_LABELS[column.kind] ?? column.label"
+                :hint="column.hint"
+              />
+              <span v-if="sortIndicatorOf(column)" class="sales-vtable__sort">
+                {{ sortIndicatorOf(column) }}
+              </span>
             </div>
           </div>
         </div>
@@ -485,7 +839,7 @@ onBeforeUnmount(() => {
                 :key="column.key"
                 class="sales-vtable__cell"
                 :class="{
-                  'sales-vtable__cell--divider': column.index === MONTH_START_INDEX,
+                  'sales-vtable__cell--divider': groupDividerIndexes.has(column.index),
                   'sales-vtable__cell--product': column.index === PRODUCT_INDEX,
                   'sales-vtable__cell--color': column.index === COLOR_INDEX,
                 }"
@@ -569,11 +923,49 @@ onBeforeUnmount(() => {
   width: 150px;
 }
 
+.sales-columns-label,
+.sales-month-dash {
+  color: var(--industrial-muted);
+  font-size: 12px;
+}
+
+.sales-month-select {
+  width: 92px;
+}
+
+.sales-metrics {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.sales-metrics :deep(.el-checkbox) {
+  height: 26px;
+  margin-right: 0;
+}
+
+.sales-metrics :deep(.el-checkbox__label) {
+  padding-left: 4px;
+  font-size: 12px;
+}
+
 .page-toolbar :deep(.el-input__wrapper) {
   min-height: 26px;
   padding: 0 8px;
   border-radius: 3px;
   box-shadow: 0 0 0 1px var(--industrial-grid) inset;
+}
+
+.page-toolbar :deep(.el-select__wrapper) {
+  min-height: 26px;
+  padding: 0 8px;
+  border-radius: 3px;
+  box-shadow: 0 0 0 1px var(--industrial-grid) inset;
+  font-size: 12px;
+}
+
+.page-toolbar :deep(.el-select__wrapper.is-focused) {
+  box-shadow: 0 0 0 1px var(--industrial-primary) inset;
 }
 
 .page-toolbar :deep(.el-input__wrapper.is-focus) {
@@ -631,6 +1023,72 @@ onBeforeUnmount(() => {
   background: var(--industrial-header);
 }
 
+.sales-vtable__head-grid {
+  display: grid;
+  grid-auto-rows: 26px;
+  background: var(--industrial-header);
+}
+
+.sales-vtable__band {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  padding: 0 4px;
+  overflow: hidden;
+  border-right: 1px solid var(--industrial-grid);
+  /* 大表头行下沿加粗，与三段之间的粗竖线连成框 */
+  border-bottom: 2px solid var(--industrial-text);
+  color: var(--industrial-text);
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  white-space: nowrap;
+}
+
+/* 「详细数据」横跨几十列：标签绝对定位，由 syncDetailLabel() 按「本段左边界 ~ 视口右边」居中停放 */
+.sales-vtable__band--start {
+  position: relative;
+}
+
+.sales-vtable__band-label {
+  position: absolute;
+  top: 50%;
+  left: 8px;
+  visibility: hidden;
+  white-space: nowrap;
+  transform: translate(-50%, -50%);
+}
+
+/* 信息 | 派生数据 | 详细数据 三段之间的粗竖线，表头三层与数据行对齐成一条 */
+.sales-vtable__band--divider {
+  border-left: 2px solid var(--industrial-text);
+}
+
+.sales-vtable__head-cell--month {
+  font-weight: 600;
+}
+
+.sales-vtable__head-cell--sortable {
+  cursor: pointer;
+  user-select: none;
+}
+
+.sales-vtable__head-cell--sortable:hover {
+  color: var(--industrial-primary);
+}
+
+.sales-vtable__sort {
+  flex: 0 0 auto;
+  margin-left: 2px;
+  color: var(--industrial-primary);
+  font-size: 9px;
+}
+
+.sales-vtable__head-grid > :last-child {
+  border-right: 0;
+}
+
 .sales-vtable__row {
   display: grid;
   align-items: stretch;
@@ -646,6 +1104,7 @@ onBeforeUnmount(() => {
   overflow: hidden;
   color: var(--industrial-text);
   border-right: 1px solid var(--industrial-grid);
+  border-bottom: 1px solid var(--industrial-grid-light);
   font-size: 12px;
   font-weight: 500;
   white-space: nowrap;
@@ -671,7 +1130,7 @@ onBeforeUnmount(() => {
   background: var(--industrial-surface);
 }
 
-/* 动销指标与销售月份之间的粗竖线分隔 */
+/* 信息 / 派生数据 / 详细数据 三段的粗竖线分隔（表头与数据行同一列对齐） */
 .sales-vtable__head-cell.sales-vtable__cell--divider,
 .sales-vtable__cell.sales-vtable__cell--divider {
   border-left: 2px solid var(--industrial-text);

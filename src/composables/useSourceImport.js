@@ -3,10 +3,11 @@ import { useInventoryStore } from '@/stores/inventory'
 import { usePurchaseStore } from '@/stores/purchase'
 import { writeSplitSourceSnapshot } from '@/data/splitSourceSnapshot'
 import { applySourceImport } from '@/utils/applySourceImport'
-import { localDateKey } from '@/utils/dayRange'
+import { debugMode, setDebugMode } from '@/data/debugMode'
+import { addDaysToDateKey, localDateKey } from '@/utils/dayRange'
 
 // 导入写入：分表清洗（useSplitImport）拿到总表 + 销售表后直接写库，不再弹预览确认框。
-// 只有两种情况会在写入前拦一道：销售窗口不足一年、数据日晚于系统日期。
+// 只有三种情况会在写入前拦一道：销售窗口不足一年、数据日晚于系统日期、数据日比现有更早。
 export function useSourceImport({ onApplied }) {
   const inventoryStore = useInventoryStore()
   const purchaseStore = usePurchaseStore()
@@ -48,6 +49,26 @@ export function useSourceImport({ onApplied }) {
     return false
   }
 
+  // 数据日比现有更早：业务上没有任何合法用途（补缺天有「补导销售表Excel」，它不动日期），
+  // 默认直接拒绝；只有调试模式（测试重放）才放行。与「未来数据日」一样在写湖之前判，
+  // 否则湖与快照会先落一份旧数据，回退就修不回来了。
+  function rejectBackwardDataDate(dataDate) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(dataDate ?? ''))) return true
+    const previous = String(inventoryStore.dataDate ?? '')
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(previous) || dataDate >= previous) return true
+    if (debugMode.value) return true
+    const days = Math.round((new Date(previous) - new Date(dataDate)) / 86400000)
+    ElMessage.error({
+      message:
+        `本次数据日 ${dataDate} 比现有数据日 ${previous} 更早 ${days} 天，已拒绝导入（不会写入任何数据）。` +
+        '如果真的缺那几天的明细，请用「销售表 → 销售明细湖 → 补导销售表Excel」（它不会改数据日）；' +
+        '如果要重放流程（测试用），请先在「清理存储 → 调试模式」打开开关。',
+      duration: 6000,
+      showClose: true,
+    })
+    return false
+  }
+
   // 明细湖覆盖核对：某天本次行数不到已存行数的一半，多半是导出被截断或被筛选过。
   // 按日覆盖是整段替换，一旦写入旧行就没了，所以这一条必须在落湖之前问。
   async function confirmLedgerShrink(ledger) {
@@ -81,10 +102,11 @@ export function useSourceImport({ onApplied }) {
     )
   }
 
-  /** 写入前统一确认：不足一年 / 数据日在未来（直接拒绝）/ 明细湖覆盖异常。返回 false 表示不要写。 */
+  /** 写入前统一确认：不足一年 / 数据日在未来（直接拒绝）/ 数据日回退（默认拒绝）/ 明细湖覆盖异常。返回 false 表示不要写。 */
   async function confirmSummary(summary) {
     // 数据日在未来不是「确认」而是「拒绝」：它会把结算日推到未来，且没有单日回滚入口
     if (!rejectFutureDataDate(summary?.dataDate)) return false
+    if (!rejectBackwardDataDate(summary?.dataDate)) return false
     if (!(await confirmShortSalesRange(resolveSalesRange(summary)))) return false
     if (!(await confirmLedgerShrink(summary?.ledger))) return false
     return true
@@ -97,7 +119,20 @@ export function useSourceImport({ onApplied }) {
     }
     if (!skipConfirm && !(await confirmSummary(summary))) return
 
+    const previousDataDate = String(inventoryStore.dataDate ?? '')
     const { persisted, diff } = applySourceImport(inventoryStore, summary, { purchaseStore })
+
+    // 调试模式只是「放行一次回退」：数据日追上「本机日期 − 1」就自动关掉，别让人忘了它还开着。
+    if (debugMode.value) {
+      if (previousDataDate && previousDataDate > String(summary.dataDate ?? '')) {
+        summary.dataDateRollback = { from: previousDataDate, to: summary.dataDate }
+      }
+      const target = addDaysToDateKey(localDateKey(), -1)
+      if (summary.dataDate && summary.dataDate >= target) {
+        setDebugMode(false)
+        ElMessage.info('数据日已追平本机日期，调试模式已自动关闭')
+      }
+    }
 
     // 留一份「库存结存 / 欠货 / 生产排单」的原始行：以后只有历史明细时，补导靠它凑齐 5 张表重算。
     // 写失败不影响这次导入（补导退化为「只并湖」），所以不 await、不报错。
