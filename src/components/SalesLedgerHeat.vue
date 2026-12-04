@@ -5,13 +5,17 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 // 它就是「缺口」的唯一操作面：
 //   有数据 = 深绿（不可点）
 //   已忽略 = 蓝（点一下恢复提醒）
-//   缺     = 白（点一下忽略这天）
+//   缺     = 白 + 描边（点一下忽略这天）
+//   窗口外 = 浅灰（今天及以后、以及窗口起点之前，不可点）
+// 今天不另用颜色（绿/蓝/白/红在这张图里都已有确定含义），直接把日号换成「今」+ 石墨描边。
 // 支持按住拖动整段切换（春节那种连续几十天不用点几十下）。
 // 性能：365 个格子一次渲染，事件挂在容器上做委托，不逐格绑监听。
 
 const props = defineProps({
   days: { type: Array, default: () => [] },
   disabled: { type: Boolean, default: false },
+  // 系统日：窗口只到昨天，今天落在窗外，这一格把日号换成「今」
+  today: { type: String, default: '' },
 })
 const emit = defineEmits(['select'])
 
@@ -19,6 +23,12 @@ const TITLES = {
   data: ' · 有数据',
   ignored: ' · 已忽略，点击恢复',
   missing: ' · 缺，点击忽略',
+}
+
+function titleOf(day, state) {
+  const now = day === props.today
+  if (now) return `${day} · 今天（数据明天导入后才会出现在这里）`
+  return `${day}${TITLES[state] ?? ' · 窗口外'}`
 }
 
 const order = computed(() => new Map(props.days.map((item, index) => [item.day, index])))
@@ -42,7 +52,14 @@ const rows = computed(() => {
         continue
       }
       const day = `${month}-${String(date).padStart(2, '0')}`
-      cells.push({ key: day, day, date, state: states.get(date) ?? 'void' })
+      cells.push({
+        key: day,
+        day,
+        date,
+        // 今天用「今」代替日号：位置本身已经表达了是几号
+        text: day === props.today ? '今' : String(date),
+        state: states.get(date) ?? 'void',
+      })
     }
     out.push({ month, cells })
   }
@@ -119,11 +136,14 @@ onBeforeUnmount(() => window.removeEventListener('pointerup', finishDrag))
           v-for="cell in row.cells"
           :key="cell.key"
           class="heat__cell"
-          :class="{ 'is-picked': !cell.blank && preview && preview.has(cell.day) }"
+          :class="{
+            'is-picked': !cell.blank && preview && preview.has(cell.day),
+            'is-today': !cell.blank && cell.day === today,
+          }"
           :data-state="cell.blank ? 'blank' : cell.state"
           :data-day="cell.blank ? null : cell.day"
-          :title="cell.blank ? null : `${cell.day}${TITLES[cell.state] ?? ''}`"
-          >{{ cell.blank ? '' : cell.date }}</i
+          :title="cell.blank ? null : titleOf(cell.day, cell.state)"
+          >{{ cell.blank ? '' : cell.text }}</i
         >
       </span>
     </template>
@@ -207,6 +227,21 @@ onBeforeUnmount(() => window.removeEventListener('pointerup', finishDrag))
   border-color: var(--industrial-grid-light);
   background: #fff;
   color: #c2cbd1;
+}
+
+/* 窗口外（今天及以后 / 窗口起点之前）：浅灰，不可点，也不计入缺口 */
+.heat__cell[data-state='void'] {
+  background: #f4f6f8;
+  color: #b7c0c7;
+}
+
+/* 今天：不占彩色语义，日号换成「今」+ 石墨描边，一眼是「日历上的今天」而不是「有数据」 */
+.heat__cell.is-today {
+  background: #eef2f5;
+  border-color: #5a6b78;
+  color: #3f4e57;
+  font-weight: 700;
+  letter-spacing: 0;
 }
 
 .heat.is-disabled .heat__cell {

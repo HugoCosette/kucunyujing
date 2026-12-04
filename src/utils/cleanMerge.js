@@ -155,7 +155,8 @@ export async function cleanSplitTables({ files, onProgress, ledger, snapshot } =
 /**
  * 只把一份出入库明细并进明细湖，不跑清洗、不动主面板。
  * 补导兜底里「没有可复用的分表快照」时用（见 src/composables/useSalesLedgerBackfill.js）。
- * @returns {Promise<{days: string[]}>} 本次文件覆盖的业务日（升序）
+ * @returns {Promise<{days: string[], cutoff: {day: string, droppedRows: number, droppedDays: string[]}}>}
+ *   覆盖的业务日（升序）+ 数据日上限与「当天半成品」被剔除的行数
  */
 export async function mergeLedgerFile(file, ledger) {
   return runLedgerMerge({

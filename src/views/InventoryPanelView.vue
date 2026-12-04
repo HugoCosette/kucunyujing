@@ -1905,29 +1905,30 @@ function handleProductCellClick(row) {
   selectedRowId.value = row.id
 }
 
-// 页头「销售明细」胶囊：明细湖覆盖到哪一天、缺几天；点开进「销售表 → 销售明细湖」子面板。
+// 页头「销售表」胶囊：只说够不够一年、要不要补，区间与缺口细节放 tooltip；点开进「销售表 → 销售明细湖」子面板。
 const ledgerPill = computed(() => {
   const one = salesCoverage.value
+  const window = `${one.windowStart} ~ ${one.windowEnd}`
   if (one.empty) {
     return {
-      text: '未导入',
+      text: '销售表未导入',
       tone: 'is-muted',
-      title:
-        '明细湖还没有数据：导入一次带出入库明细的分表就开始累积，之后每天只导昨天一天也能算满一年',
+      title: `明细湖还没有数据（期望窗口 ${window}）：导入一次带出入库明细的分表就开始累积，之后每天只导昨天一天也能算满一年`,
     }
   }
   const range = `${one.from} ~ ${one.to}`
   if (one.ok) {
+    const ignored = one.ignoreDays.length > 0 ? `，已忽略 ${one.ignoreDays.length} 天` : ''
     return {
-      text: `${range} ✓`,
+      text: '销售表已完备 ✓',
       tone: 'is-ok',
-      title: `明细湖覆盖 ${range}，期望窗口内没有缺口（点击查看一年覆盖）`,
+      title: `明细湖覆盖 ${range}，期望窗口 ${window} 内没有缺口${ignored}（点击查看一年覆盖）`,
     }
   }
   return {
-    text: `${range} · 缺 ${one.missingCount} 天`,
+    text: `销售表缺 ${one.missingCount} 天，请导入`,
     tone: 'is-warn',
-    title: `明细湖覆盖 ${range}；期望窗口 ${one.windowStart} ~ ${one.windowEnd} 内缺 ${one.missingCount} 天（点击查看一年覆盖）`,
+    title: `明细湖覆盖 ${range}；期望窗口 ${window} 内缺 ${one.missingCount} 天（点击查看一年覆盖）`,
   }
 })
 
@@ -1973,6 +1974,18 @@ async function handleSourcesImported(summary, diff) {
       : ''
     const replaced = ledger.replacedDays > 0 ? `，覆盖 ${ledger.replacedDays} 天` : ''
     messages.push(`明细湖补入 ${ledger.addedDays} 天${months}${replaced}`)
+  }
+  // 数据日之后的行是「导出那一刻还没结束的那天」，剔除掉，明天整天导入时再进来
+  const cutoff = summary.ledgerCutoff
+  if (cutoff?.droppedRows > 0) {
+    const days = (cutoff.droppedDays ?? []).join('、')
+    messages.push(
+      `已跳过 ${days} 的 ${cutoff.droppedRows} 行（当天未结束，明天导入自动补全）`,
+    )
+  }
+  // 排期里出现今天 / 未来的下单日期属于异常：明细会被收紧到昨天，说清楚为什么少了
+  if (cutoff?.cappedByToday) {
+    messages.push(`排期里有今天之后的安排，明细只收到 ${cutoff.day}`)
   }
   // 码单位但缺出码率的 SKU 会被剔除：这是「少了几个 SKU」的唯一解释，必须说出来并给出跳转。
   const missingRateSkuCount = Number(summary.stats?.rates?.missingSkuCount) || 0
@@ -2052,7 +2065,7 @@ async function handleSourcesImported(summary, diff) {
           :title="ledgerPill.title"
           @click="openSalesLedger"
         >
-          销售明细 {{ ledgerPill.text }}
+          {{ ledgerPill.text }}
         </button>
         <div class="page-head__actions">
           <ElButton
@@ -3162,7 +3175,7 @@ async function handleSourcesImported(summary, diff) {
   --el-button-hover-border-color: var(--industrial-primary);
 }
 
-/* 「销售明细」胶囊：明细湖覆盖区间 + 缺口，点开进「销售表 → 销售明细湖」 */
+/* 「销售表」胶囊：只说已完备 / 缺几天，区间细节在 tooltip，点开进「销售表 → 销售明细湖」 */
 .ledger-pill {
   display: inline-flex;
   align-items: center;

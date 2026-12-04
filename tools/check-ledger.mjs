@@ -78,7 +78,7 @@ const server = await createServer({
   plugins: [stub],
 })
 
-const { SALES_LEDGER_FIELDS } = await server.ssrLoadModule('/src/cleaning/engine.js')
+const { SALES_LEDGER_FIELDS, runCleaning } = await server.ssrLoadModule('/src/cleaning/engine.js')
 const ledger = await server.ssrLoadModule('/src/data/salesLedger.js')
 const coverageMod = await server.ssrLoadModule('/src/data/salesCoverage.js')
 const snapshotMod = await server.ssrLoadModule('/src/data/splitSourceSnapshot.js')
@@ -135,6 +135,9 @@ console.log('一年覆盖日历')
 {
   const all = daysBetween(WINDOW.start, WINDOW.end)
   same('期望窗口天数', all.length, 365)
+  // 窗口只到昨天：今天（系统日）落在窗外，日历上用绿框标出来，不算缺口
+  same('窗口终点是昨天', WINDOW.end, '2026-12-02')
+  same('窗口不含今天', WINDOW.end < SYSTEM_DAY, true)
 
   const full = coverageMod.buildSalesCoverage({
     entries: [{ month: 'x', rowCount: all.length, days: all, minDay: all[0], maxDay: all.at(-1), bytes: 1 }],
@@ -144,6 +147,7 @@ console.log('一年覆盖日历')
   same('整年完整 · ok', full.ok, true)
   same('整年完整 · 缺口数', full.missingCount, 0)
   same('整年完整 · 日历全绿', full.dayStatus.every((item) => item.state === 'data'), true)
+  same('日历不含今天（今天在窗外）', full.dayStatus.some((item) => item.day === SYSTEM_DAY), false)
 
   const partialDays = all.filter((day) => day >= '2026-02-01' && day <= '2026-10-31')
   const partial = coverageMod.buildSalesCoverage({
@@ -361,6 +365,91 @@ console.log('\n差异对照计算')
   same('缺出码率导出 · 品名', gap[0].rows[1][0], '布C')
   same('缺出码率导出 · 出码率留空', gap[0].rows[1][3], '')
   await ledger.clearSalesLedger()
+}
+
+// —— 9. 数据日上限：导出当天那几个小时的流水不进湖、不参与汇总 ——
+console.log('\n数据日上限')
+{
+  const pad = (value) => String(value).padStart(2, '0')
+  const today = () => {
+    const now = new Date()
+    return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
+  }
+  const shift = (day, delta) => {
+    const [year, month, date] = day.split('-').map(Number)
+    const next = new Date(Date.UTC(year, month - 1, date + delta))
+    return `${next.getUTCFullYear()}-${pad(next.getUTCMonth() + 1)}-${pad(next.getUTCDate())}`
+  }
+  const readAll = (rowsByLabel) => async (source, fields, handle) => {
+    for (const row of rowsByLabel[source.label] ?? []) handle({ ...row })
+  }
+  const baseRow = { 品名: '布A', 颜色: '白', 单位: '公斤' }
+  const saleRow = (day, qty) => ({
+    品名: '布A',
+    颜色: '白',
+    单位: '公斤',
+    出库数量: qty,
+    做账日期: day,
+    客户: '客一',
+  })
+  const runWith = async (scheduleRows, detailRows) => {
+    const collected = []
+    const replays = []
+    const result = await runCleaning({
+      readRecords: readAll({
+        产品资料: [baseRow],
+        库存结存表: [{ 品名: '布A', 颜色: '白', 数量: 100 }],
+        生产排单: scheduleRows,
+        出入库明细: detailRows,
+      }),
+      ledger: {
+        collect: (row, day) => collected.push(day),
+        replay: async (options) => replays.push(options),
+      },
+    })
+    const columns = result.tables.总表.columns
+    const at = (name) => columns.indexOf(name)
+    return { result, collected, replays, outbound: result.tables.总表.rows.map((line) => line[at('总出库数量')]) }
+  }
+
+  // 排期到 2026-12-02，明细多带了 12-03（导出当天上午的 2 行）
+  {
+    const { result, collected, replays, outbound } = await runWith(
+      [{ 品名: '布A', 颜色: '白', 实际胚布用量: 0, 下单日期: '2026-12-02' }],
+      [saleRow('2026-12-02', 10), saleRow('2026-12-03', 7), saleRow('2026-12-03', 5)],
+    )
+    same('数据日上限 · 取排期下单日期', result.ledgerCutoff.day, '2026-12-02')
+    same('数据日上限 · 来源是排期', result.ledgerCutoff.fromSchedule, true)
+    same('数据日上限 · 剔除行数', result.ledgerCutoff.droppedRows, 2)
+    same('数据日上限 · 剔除的天', result.ledgerCutoff.droppedDays, ['2026-12-03'])
+    same('数据日上限 · 只有数据日那天进湖', collected, ['2026-12-02'])
+    same('数据日上限 · 回放只认到数据日', replays[0].maxDay, '2026-12-02')
+    same('数据日上限 · 半成品不计销量', outbound, [10])
+    same('数据日 · 由排期日期决定', result.dataDate, '2026-12-02')
+  }
+
+  // 排期缺「下单日期」列：上限退回「系统日 − 1」，今天的数据一律不算
+  {
+    const { result, collected } = await runWith(
+      [{ 品名: '布A', 颜色: '白', 实际胚布用量: 0 }],
+      [saleRow(today(), 9), saleRow('2020-01-02', 3)],
+    )
+    same('缺下单日期 · 来源不是排期', result.ledgerCutoff.fromSchedule, false)
+    same('缺下单日期 · 上限 = 本地昨天', result.ledgerCutoff.day, shift(today(), -1))
+    same('缺下单日期 · 今天不进湖', collected, ['2020-01-02'])
+    same('缺下单日期 · 剔除行数', result.ledgerCutoff.droppedRows, 1)
+  }
+
+  // 排期里有今天的安排（异常）：上限收紧到昨天，并标记 cappedByToday
+  {
+    const { result } = await runWith(
+      [{ 品名: '布A', 颜色: '白', 实际胚布用量: 0, 下单日期: today() }],
+      [saleRow(today(), 4)],
+    )
+    same('排期有今天 · 收紧到昨天', result.ledgerCutoff.day, shift(today(), -1))
+    same('排期有今天 · 打上标记', result.ledgerCutoff.cappedByToday, true)
+    same('排期有今天 · 今天的天被剔掉', result.ledgerCutoff.droppedDays, [today()])
+  }
 }
 
 await server.close()

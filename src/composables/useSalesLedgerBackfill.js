@@ -66,13 +66,16 @@ export function useSalesLedgerBackfill({ onApplied } = {}) {
     progress.message = '并入明细湖…'
     try {
       const session = createSalesLedgerSession()
-      const { days } = await mergeLedgerFile(file, session)
+      const { days, cutoff } = await mergeLedgerFile(file, session)
       const committed = await session.commit()
       await refreshSalesCoverage()
+      const skipped = cutoff?.droppedRows ? `；跳过 ${cutoff.droppedRows} 行当天未完成数据` : ''
       ElMessage.success(
-        committed
-          ? `已补入明细湖 ${days.length} 天；主面板数字要等下次正常导入才更新`
-          : '明细湖没有写入（浏览器禁用了存储或空间不足），请先导出留底',
+        !committed
+          ? '明细湖没有写入（浏览器禁用了存储或空间不足），请先导出留底'
+          : days.length
+            ? `已补入明细湖 ${days.length} 天${skipped}；主面板数字要等下次正常导入才更新`
+            : `文件里没有可并入的完整天${skipped}；主面板数字要等下次正常导入才更新`,
       )
     } catch (error) {
       ElMessage.error(`并入明细湖失败：${error?.message ?? error}`)
@@ -99,8 +102,17 @@ export function useSalesLedgerBackfill({ onApplied } = {}) {
     const ledger = summary.ledger ?? {}
     const added = ledger.addedDays ?? 0
     const replaced = ledger.replacedDays ?? 0
+    const skipped = summary.ledgerCutoff?.droppedRows ?? 0
+    const merged = added + replaced > 0
+    const skippedText = skipped ? `跳过 ${skipped} 行当天未完成数据` : ''
     ElMessage.success(
-      `补导完成：明细湖补入 ${added} 天${replaced ? `、覆盖 ${replaced} 天` : ''}，主面板与销售表已按最新明细重算`,
+      merged
+        ? `补导完成：明细湖补入 ${added} 天${replaced ? `、覆盖 ${replaced} 天` : ''}${
+            skippedText ? `、${skippedText}` : ''
+          }，主面板与销售表已按最新明细重算`
+        : skipped
+          ? `补导完成：文件里没有可并入的完整天（${skippedText}），主面板已按现有明细重算`
+          : '补导完成：文件里没有新的日期，主面板已按现有明细重算',
     )
   }
 

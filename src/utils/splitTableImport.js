@@ -110,6 +110,7 @@ export async function runSplitTableImport(files, { onProgress, ledger, snapshot 
     salesRange,
     productionRows,
     ledgerDays,
+    ledgerCutoff,
     sourceSnapshot,
   } = await cleanSplitTables({ files, onProgress, ledger, snapshot })
 
@@ -148,6 +149,8 @@ export async function runSplitTableImport(files, { onProgress, ledger, snapshot 
     productionRows: Array.isArray(productionRows) ? productionRows : [],
     // 本次出入库明细覆盖的业务日（有明细湖时才有值），导入结果据此提示「补入 / 覆盖」
     ledgerDays: Array.isArray(ledgerDays) ? ledgerDays : [],
+    // 明细的数据日上限与被剔除的「当天半成品」行数（导入结果提示用；不接湖时为 null）
+    ledgerCutoff: ledgerCutoff ?? null,
     // 「库存结存 / 欠货 / 生产排单」的原始行：正常导入成功后留一份给补导用
     sourceSnapshot: sourceSnapshot ?? null,
     // 清洗统计：missingSkuCount（码单位但缺出码率、被剔除的 SKU 数）要上界面

@@ -1,13 +1,13 @@
 {
-  "generatedAt": "2026-12-03T10:05:21.422Z",
+  "generatedAt": "2026-12-04T04:04:58.061Z",
   "source": "出库明细表_2025年9月-2026年12月.xlsx",
-  "dataDate": "2026-12-03",
+  "dataDate": "2026-12-02",
   "keepFrom": "2025-12",
   "months": 13,
-  "rowCount": 557032,
-  "dayCount": 354,
+  "rowCount": 556959,
+  "dayCount": 353,
   "from": "2025-12-01",
-  "to": "2026-12-03",
+  "to": "2026-12-02",
   "ignoreDays": 14,
-  "bytes": 6066964
+  "bytes": 6066264
 }

@@ -265,8 +265,9 @@ export function createSalesLedgerSession() {
       newDays.add(day)
     },
 
-    /** 回放湖里其余天：跳过本次文件已覆盖的日期，避免同一天算两遍 */
-    async replay({ skipDays = new Set(), handle, onProgress } = {}) {
+    /** 回放湖里其余天：跳过本次文件已覆盖的日期，避免同一天算两遍；
+     *  `maxDay` 是数据日上限，湖里多出来的半成品天（旧口径写进去的当天）同样不回放。 */
+    async replay({ skipDays = new Set(), maxDay = '', handle, onProgress } = {}) {
       const entries = await index()
       const total = Math.max(1, entries.length)
       let done = 0
@@ -277,6 +278,7 @@ export function createSalesLedgerSession() {
             const day = values[DAY_INDEX]
             existingDayCounts.set(day, (existingDayCounts.get(day) ?? 0) + 1)
             if (skipDays.has(day)) continue
+            if (maxDay && day > maxDay) continue
             handle?.(toRecord(values))
           }
         }

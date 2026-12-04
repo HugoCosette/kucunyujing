@@ -36,7 +36,9 @@ const businessDay = computed(() => businessDate.value || '')
 const percent = computed(() => {
   const total = coverage.value.windowDays || 0
   if (!total) return 0
-  return Math.min(100, Math.round(((coverage.value.coveredCount ?? 0) / total) * 100))
+  const ratio = ((coverage.value.coveredCount ?? 0) / total) * 100
+  // 保留一位：缺 1 天时显示 99.7%，而不是四舍五入成 100% 和「缺 1 天」自相矛盾
+  return Math.min(100, Math.round(ratio * 10) / 10)
 })
 
 const tone = computed(() => {
@@ -243,6 +245,7 @@ onBeforeUnmount(() => {
       <div class="ledger-card__body">
         <SalesLedgerHeat
           :days="coverage.dayStatus"
+          :today="coverage.systemDay"
           :disabled="busy || progress.running"
           @select="handleSelect"
         />
@@ -250,10 +253,9 @@ onBeforeUnmount(() => {
           <span class="lg"><i class="sw sw--data"></i>有数据</span>
           <span class="lg"><i class="sw sw--ignored"></i>已忽略</span>
           <span class="lg"><i class="sw sw--missing"></i>缺</span>
+          <span class="lg"><i class="sw sw--today"></i>今天</span>
           <span class="sep">|</span>
-          <span>{{
-            coverage.empty ? '导入后显示每天覆盖情况' : '点格子可以忽略该天，再次点击恢复'
-          }}</span>
+          <span>{{ coverage.empty ? '导入后显示每天覆盖情况' : '点白格忽略该天，再点恢复；灰格是窗口外' }}</span>
         </div>
       </div>
     </section>
@@ -569,6 +571,21 @@ onBeforeUnmount(() => {
 .sw--missing {
   border: 1px solid #8195a0;
   background: #fff;
+}
+
+.sw--today {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  background: #eef2f5;
+  border: 1px solid #5a6b78;
+  color: #3f4e57;
+  font-size: 9px;
+  font-style: normal;
+  font-weight: 700;
+  line-height: 1;
 }
 
 .ledger-heat-foot .sep {

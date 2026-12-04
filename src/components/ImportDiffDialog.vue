@@ -67,19 +67,15 @@ const current = computed(() => props.entries[index.value] ?? null)
 const summary = computed(() => current.value?.summary ?? null)
 const rows = computed(() => current.value?.rows ?? [])
 
-// 对比对象 = 列表里的下一份（更新的在前）；最老的一份被滚动丢弃时就没有对比数据日。
-const compareEntry = computed(() => props.entries[index.value + 1] ?? null)
-
-// 页头只留两段：业务日 20261026 · 数据日 1024-1025（数据日 = 上一份 → 本次）。
+// 页头只留两段：业务日 20261026 · 数据日 20261025，日期一律 YYYYMMDD。
 const headMeta = computed(() => {
   const entry = current.value
   if (!entry) return ''
   const parts = []
   if (entry.businessDate) parts.push(`业务日 ${digitsOf(entry.businessDate)}`)
-  const from = compareEntry.value?.dataDate
   const to = entry.dataDate
   if (to) {
-    parts.push(`数据日 ${from && from !== to ? `${monthDayOf(from)}-${monthDayOf(to)}` : monthDayOf(to)}`)
+    parts.push(`数据日 ${digitsOf(to)}`)
   } else {
     parts.push(formatFullMoment(entry.at))
   }

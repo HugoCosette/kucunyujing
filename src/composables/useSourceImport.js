@@ -3,7 +3,7 @@ import { useInventoryStore } from '@/stores/inventory'
 import { usePurchaseStore } from '@/stores/purchase'
 import { writeSplitSourceSnapshot } from '@/data/splitSourceSnapshot'
 import { applySourceImport } from '@/utils/applySourceImport'
-import { addDaysToDateKey, localDateKey } from '@/utils/dayRange'
+import { localDateKey } from '@/utils/dayRange'
 
 // 导入写入：分表清洗（useSplitImport）拿到总表 + 销售表后直接写库，不再弹预览确认框。
 // 只有两种情况会在写入前拦一道：销售窗口不足一年、数据日晚于系统日期。
@@ -32,23 +32,20 @@ export function useSourceImport({ onApplied }) {
     }
   }
 
-  // 数据日晚于系统日期：业务日会走到未来，订单时间戳与「今日已下单」都会落在未来。
-  async function confirmFutureDataDate(dataDate) {
+  // 数据日晚于系统日期：直接拒绝，不做「确认放行」。
+  // 放行的代价不是多一天脏数据，而是把 settledDataDate 推到未来——此后真实日期的导入
+  // 一律不再结算（订单永远卡在「已下单」），生产排期基线也会被替换成那份未来快照；
+  // 而湖没有「删某一天」的入口，污染只能靠清空本机数据或导回备份修复。
+  // 两种情况会走到这里：排期表混进了今天/明天的下单日期，或者这台机器的系统时间不对。
+  function rejectFutureDataDate(dataDate) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(String(dataDate ?? ''))) return true
-    if (dataDate <= localDateKey()) return true
-    try {
-      await ElMessageBox.confirm(
-        `本次数据日是 ${dataDate}，晚于系统日期 ${localDateKey()}，业务日（${addDaysToDateKey(
-          dataDate,
-          1,
-        )}）会落在未来。确认继续导入？`,
-        '数据日晚于系统日期',
-        { confirmButtonText: '继续导入', cancelButtonText: '取消', type: 'warning' },
-      )
-      return true
-    } catch {
-      return false
-    }
+    const systemDay = localDateKey()
+    if (dataDate <= systemDay) return true
+    ElMessage.error(
+      `数据日是 ${dataDate}，晚于本机日期 ${systemDay}，已拒绝导入（不会写入任何数据）。` +
+        '请检查：① 生产排期表里是否混进了今天 / 明天的下单日期；② 这台机器的系统时间是否正确。',
+    )
+    return false
   }
 
   // 明细湖覆盖核对：某天本次行数不到已存行数的一半，多半是导出被截断或被筛选过。
@@ -84,10 +81,11 @@ export function useSourceImport({ onApplied }) {
     )
   }
 
-  /** 写入前统一确认：不足一年 / 数据日在未来 / 明细湖覆盖异常。返回 false 表示不要写。 */
+  /** 写入前统一确认：不足一年 / 数据日在未来（直接拒绝）/ 明细湖覆盖异常。返回 false 表示不要写。 */
   async function confirmSummary(summary) {
+    // 数据日在未来不是「确认」而是「拒绝」：它会把结算日推到未来，且没有单日回滚入口
+    if (!rejectFutureDataDate(summary?.dataDate)) return false
     if (!(await confirmShortSalesRange(resolveSalesRange(summary)))) return false
-    if (!(await confirmFutureDataDate(summary?.dataDate))) return false
     if (!(await confirmLedgerShrink(summary?.ledger))) return false
     return true
   }

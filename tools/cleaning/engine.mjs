@@ -1413,6 +1413,34 @@ function clampRatio(value) {
   return Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : 0
 }
 
+/** 系统日 → 天序号。只用于「排期说明不了日期」时的兜底，业务日仍只由数据日推导。 */
+function todayDaySerial() {
+  return toDaySerial(new Date())
+}
+
+/**
+ * 出入库明细可用的最后一天（= 数据日上限）。
+ *
+ * 排期 / 库存结存都只到「昨天 23:59」，而明细导出的最后一天永远是「导出那一刻」——
+ * 早上 10 点导，当天那几个小时的流水会一起带进来（实测 12-03 只有 73 行，正常一天 1,987 行）。
+ * 这种半成品天会让周销量 / 当月桶偏低、把日历上的「昨天」误标成已导入，所以一律剔除：
+ * 上限取排期「下单日期」最大值；它晚于系统日（排期里出现今天 / 未来的安排）时收紧到「系统日 − 1」，
+ * 排期缺「下单日期」列时直接取「系统日 − 1」——今天永远不算完整的一天。
+ *
+ * @see docs/specs/销售明细湖.md 口径 5
+ */
+function resolveLedgerCutoff(scheduleDay, todaySerial) {
+  const yesterday = todaySerial - 1
+  const hasSchedule = Number.isFinite(scheduleDay) && scheduleDay > 0
+  const serial = hasSchedule ? Math.min(scheduleDay, yesterday) : yesterday
+  return {
+    day: daySerialToDateText(serial),
+    fromSchedule: hasSchedule,
+    // 排期说有今天 / 未来的安排 → 明细被收紧到昨天，界面据此提示一句
+    cappedByToday: hasSchedule && scheduleDay > yesterday,
+  }
+}
+
 /**
  * 执行一次分表清洗，返回总表与销售表（含表头的数据行）。
  * @param {object} options
@@ -1429,7 +1457,11 @@ export async function runCleaning({ readRecords, onProgress, ledger } = {}) {
   const sources = normalizeSources()
   const baseSource = sources.find((source) => source.role === 'base')
   const lookupSourcesList = sources.filter((source) => source.role === 'lookup')
-  const joinSourcesList = sources.filter((source) => source.role === 'join')
+  // 出入库明细排最后：它是唯一的大表，而且要先从排期（小表）算出数据日上限，才知道该读到哪天。
+  const joinSourcesList = [
+    ...sources.filter((source) => source.role === 'join' && !source.ledger),
+    ...sources.filter((source) => source.role === 'join' && source.ledger),
+  ]
   const totalSteps = sources.length
   let step = 0
 
@@ -1496,18 +1528,29 @@ export async function runCleaning({ readRecords, onProgress, ledger } = {}) {
   let productionRows = []
   // 明细湖：本次文件覆盖了哪些业务日（YYYY-MM-DD，升序）
   let ledgerDays = []
+  // 明细的数据日上限，以及被剔除的半成品天（界面据此提示「已跳过今天 N 行」）
+  let ledgerCutoff = null
   for (const source of joinSourcesList) {
     const aggregator = createAggregator(source, base)
     const ledgered = Boolean(source.ledger && ledger?.collect && ledger?.replay)
     const collectedDays = new Set()
 
     if (ledgered) {
+      const cutoff = resolveLedgerCutoff(dataDays.get('生产排单'), todayDaySerial())
+      const droppedDays = new Set()
+      let droppedRows = 0
       // 先读本次文件：一边收进湖、一边照常汇总。日期集用于回放时跳过，避免同一天算两遍。
       await readWithRate(
         source,
         sourceFields(source),
         (row) => {
           const day = daySerialToDateText(toDaySerial(row[DAY_FIELD]))
+          // 晚于数据日的行 = 当天还没结束的半成品：不进湖、不参与汇总，等它明天整天再来
+          if (day && day > cutoff.day) {
+            droppedRows += 1
+            droppedDays.add(day)
+            return
+          }
           if (day) {
             collectedDays.add(day)
             ledger.collect(row, day)
@@ -1516,13 +1559,22 @@ export async function runCleaning({ readRecords, onProgress, ledger } = {}) {
         },
         (ratio) => report(source, ratio, `汇总 ${source.label}`),
       )
-      // 再把湖里其余天回放进来；回放同样要注入出码率，口径才与「一次读一整年」完全一致
+      // 再把湖里其余天回放进来；回放同样要注入出码率，口径才与「一次读一整年」完全一致。
+      // maxDay：过去按旧口径进过湖的半成品天，回放时同样只认到数据日为止。
       await ledger.replay({
         skipDays: collectedDays,
+        maxDay: cutoff.day,
         handle: (row) => aggregator.add(injectRate(row)),
         onProgress: (ratio) => report(source, ratio, `回放明细湖 ${source.label}`),
       })
       ledgerDays = [...collectedDays].sort()
+      ledgerCutoff = {
+        day: cutoff.day,
+        fromSchedule: cutoff.fromSchedule,
+        cappedByToday: cutoff.cappedByToday,
+        droppedRows,
+        droppedDays: [...droppedDays].sort(),
+      }
     } else {
       await readWithRate(
         source,
@@ -1622,6 +1674,8 @@ export async function runCleaning({ readRecords, onProgress, ledger } = {}) {
     // 本次文件覆盖的业务日（有明细湖时才非空）：导入结果与日期清单据此算「补入 / 覆盖」
     ledgerDays,
     ledgerDayCount: ledgerDays.length,
+    // 数据日上限与被剔除的半成品天（没接明细湖时为 null）
+    ledgerCutoff,
     stats: {
       rowCount: keptLines.length,
       base: {
@@ -1657,12 +1711,24 @@ export async function runLedgerMerge({ readRecords, ledger } = {}) {
   const source = normalizeSources().find((entry) => entry.ledger)
   if (!source) throw new Error('清洗配置里没有出入库明细')
 
+  // 只有明细、没有排期，排期能说明的那一天不存在：上限直接取「昨天」，今天永远不算完整的一天。
+  const cutoff = resolveLedgerCutoff(null, todayDaySerial())
   const days = new Set()
+  const droppedDays = new Set()
+  let droppedRows = 0
   await readRecords(source, sourceFields(source), (row) => {
     const day = daySerialToDateText(toDaySerial(row[DAY_FIELD]))
     if (!day) return
+    if (day > cutoff.day) {
+      droppedRows += 1
+      droppedDays.add(day)
+      return
+    }
     days.add(day)
     ledger.collect(row, day)
   })
-  return { days: [...days].sort() }
+  return {
+    days: [...days].sort(),
+    cutoff: { day: cutoff.day, droppedRows, droppedDays: [...droppedDays].sort() },
+  }
 }
