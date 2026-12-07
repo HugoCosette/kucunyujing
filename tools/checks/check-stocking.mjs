@@ -1,8 +1,8 @@
-// 备货口径自检：直接读 src/stocking/config.json 里当前启用的方案，
+﻿// 备货口径自检：直接读 src/stocking/config.json 里当前启用的方案，
 // 用固定的样例 SKU 跑一遍「模式判定 → 加权月销量 → 三档库存 → 预警灯 → 建议需安排」，
 // 逐项与手算值比对；任何一项不符就以非零码退出，改完口径可以一键回归。
 //
-// 用法：node tools/check-stocking.mjs
+// 用法：node tools/checks/check-stocking.mjs（任意目录执行均可）
 //
 // 样例的库存一律按「公斤」给：码单位用 kgFactor = 1 / 出码率 换算（与清洗口径一致）。
 
@@ -13,14 +13,14 @@ import {
   evaluateItem,
   resolveBaseMonthIndex,
   weightedMonthlySales,
-} from '../src/stocking/engine.js'
-import { computeGrowthRate, resolveGrowthMonths } from '../src/stocking/scoring.js'
-import { getActiveProfile, normalizeProfileFile, validateConfig } from '../src/stocking/validate.js'
-import { calculateInventoryRow, getSuggestedPlanned } from '../src/utils/inventory.js'
-import { reconcileSku } from '../src/purchase/inTransit.js'
-import { buildOrderIndex, pendingOrderTotalsOf } from '../src/purchase/resolve.js'
+} from '../../src/stocking/engine.js'
+import { computeGrowthRate, resolveGrowthMonths } from '../../src/stocking/scoring.js'
+import { getActiveProfile, normalizeProfileFile, validateConfig } from '../../src/stocking/validate.js'
+import { calculateInventoryRow, getSuggestedPlanned } from '../../src/utils/inventory.js'
+import { reconcileSku } from '../../src/purchase/inTransit.js'
+import { buildOrderIndex, pendingOrderTotalsOf } from '../../src/purchase/resolve.js'
 
-const CONFIG_PATH = fileURLToPath(new URL('../src/stocking/config.json', import.meta.url))
+const CONFIG_PATH = fileURLToPath(new URL('../../src/stocking/config.json', import.meta.url))
 
 const failures = []
 function record(ok, message) {

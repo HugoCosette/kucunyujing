@@ -1,0 +1,18 @@
+{
+  "name": "mesh-demo-data",
+  "version": "1.0.0",
+  "private": true,
+  "description": "造数与演示数据生成器（调用 tools/cleaning/engine.mjs 与 src 口径，不参与网页构建）",
+  "type": "module",
+  "scripts": {
+    "ladder": "node simulate-ladder.mjs",
+    "rolling": "node simulate-rolling.mjs",
+    "real-rolling": "node --max-old-space-size=6144 simulate-real-rolling.mjs --skus 20000 --days 7",
+    "daily": "node --max-old-space-size=6144 simulate-daily.mjs --days 10",
+    "real-november": "node --max-old-space-size=6144 build-real-rolling-demo.mjs"
+  },
+  "dependencies": {
+    "fflate": "^0.8.3",
+    "xlsx": "^0.18.5"
+  }
+}

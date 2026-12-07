@@ -10,6 +10,7 @@
     "dev": "vite --open",
     "build": "vite build",
     "preview": "vite preview",
+    "test": "node tests/unit/core-logic.test.mjs",
     "desktop:dev": "node electron/dev.mjs",
     "build:desktop": "vite build --mode desktop",
     "web-update": "npm run build:desktop && node electron/make-update.mjs",

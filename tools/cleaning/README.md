@@ -1,7 +1,7 @@
 # 网布总表清洗合并工具
 
 以【产品资料】为 SKU 全集，按唯一标识左连接各分表（出入库明细、库存结存表、欠货表、生产排单），输出总表。
-每一列的计算口径见下方「总表每一列怎么算」，业务规则原文见 [清洗提示词.txt](./清洗提示词.txt)。
+每一列的计算口径见下方「总表每一列怎么算」，口径的事实源是 [数据清洗规则.md](../../docs/specs/数据清洗规则.md)。
 
 > **清洗口径只有这一份**：[engine.mjs](./engine.mjs)。
 > 网页的「导入分表」通过 `src/cleaning/engine.js`（一行转发）引用同一个文件；
@@ -14,8 +14,8 @@
 tools/cleaning/
 ├─ engine.mjs            ★ 清洗口径（配置 / 唯一标识 / 汇总 / 关联 / 宽松合并），网页与脚本共用
 ├─ clean-merge.js        命令行入口（定位 data/ 文件 → SheetJS 读表 → 写 output/）
+├─ build-ledger-seed.mjs 生成内置明细湖种子 cache/ledgerSeed.json.gz（产品启动时加载）
 ├─ package.json
-├─ 清洗提示词.txt         清洗 / 合并业务规则
 ├─ cache/                稳定字典（随代码走，网页与脚本共用）
 │  ├─ productMaster.json  产品资料：只保留能换算成公斤的 SKU（品名/颜色/单位/树形分类）
 │  ├─ rates.json          出码率：品名 → 码/公斤
@@ -43,6 +43,9 @@ npm run clean    # 读取 data\，输出 output\总表_清洗结果.xlsx 和 out
 
 > 注意：网页侧通过 `src/cleaning/engine.js` 引用本目录的 `engine.mjs`，
 > 所以**本目录不要从应用仓库里删除或改名**；要改位置就同步改那一行转发。
+>
+> 同级的 [`../checks/`](../checks/) 是口径自检，[`../demo-data/`](../demo-data/README.md) 是造数脚本，
+> 都不属于本目录；总索引见 [`../README.md`](../README.md)。
 
 ## 快速开始
 
@@ -204,22 +207,8 @@ npm run clean -- --update-cache   # 清洗后把产品资料 / 出码率写回 c
 
 ## 模拟「客户」列（只用于测试数据）
 
-`simulate-customers.js` 给明细表补一列 `客户`，让销售表的 `累计客户` 有数据可算（真实业务表不需要跑这个脚本）：
-
-```bash
-node simulate-customers.js                          # 就地写回 docs/测试数据/演示数据 的出入库明细
-node simulate-customers.js <输入.xlsx> [输出.xlsx]   # 指定文件；省略输出则覆盖输入
-node simulate-customers.js --dry-run                # 只打印统计，不写文件
-node simulate-customers.js --seed 20261109 --customers 3000
-```
-
-造数规律：
-
-- 客户按**单号**赋值，一张销售单只有一个客户；同一单的多行 SKU 共用该客户；
-- `加工出库` 填加工厂（染整/定型/印花…，因为 `订单总数` 把这些行也算作订单），`销售退货*` 留空；
-- 去重客户数随订单数次线性增长：1~2 单只给 1 个客户，之后 ≈ `round(订单数 ^ 0.58)`，上限 200；
-- 热销 SKU 由少数大客户反复下单（复购比可达 10~20 单/客户），冷门 SKU 多是一单一个散户；
-- 固定随机种子，重跑结果一致；除新增的 `客户` 列外不改任何单元格（日期/数字格式、列宽都保留，写回后重新压包，体积与原始导出相当）。
+已移到 [`../demo-data/`](../demo-data/README.md)：`simulate-customers.cjs` 给明细表补一列 `客户`，
+让销售表的 `累计客户` 有数据可算。本目录只保留清洗口径与命令行入口。
 
 ## 新增分表
 

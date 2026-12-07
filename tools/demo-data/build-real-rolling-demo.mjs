@@ -1,4 +1,4 @@
-/**
+﻿/**
  * 真实 11 月滚动导入演示（10 天 × 3 张分表）
  * ==================================================================
  * 用 `tools/cleaning/data/1203/` 里的真实导出当原料：
@@ -12,7 +12,7 @@
  *   12 个演员 SKU（6 个正常链路 + 6 个异常场景）从真实数据里按条件自动挑，
  *   结存按「需安排 = n 缸」反推，保证打开页面就是红灯 + 正好 n 缸。
  *
- * 用法（在 tools/cleaning 下执行）：
+ * 用法（在 tools/demo-data 下执行）：
  *   node --max-old-space-size=6144 build-real-rolling-demo.mjs
  *   node --max-old-space-size=6144 build-real-rolling-demo.mjs --out ../../docs/测试数据/xxx --no-check
  *   node --max-old-space-size=6144 build-real-rolling-demo.mjs --check-only   # 只跑自检
@@ -22,11 +22,11 @@
  */
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
+import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import XLSX from 'xlsx'
 
-import { runCleaning } from './engine.mjs'
+import { runCleaning } from '../cleaning/engine.mjs'
 import { createEvaluator, evaluateItem, resolveBaseMonthIndex } from '../../src/stocking/engine.js'
 import { normalizeConfig } from '../../src/stocking/validate.js'
 import configFile from '../../src/stocking/config.json' with { type: 'json' }
@@ -36,10 +36,12 @@ import { planOrderQuantity, resolveVatRule } from '../../src/purchase/vat.js'
 import { buildInTransitIndex } from '../../src/purchase/inTransit.js'
 import { buildOrderIndex, pendingOrderTotalsOf } from '../../src/purchase/resolve.js'
 
-const HERE = dirname(fileURLToPath(import.meta.url))
-const DATA_DIR = join(HERE, 'data', '1203')
-const CACHE_DIR = join(HERE, 'cache')
-const DEFAULT_OUT = join(HERE, '..', '..', 'docs', '测试数据', '滚动导入-真实11月')
+const HERE = fileURLToPath(new URL('.', import.meta.url))
+const CLEANING = join(HERE, '..', 'cleaning')
+const REPO = join(HERE, '..', '..')
+const DATA_DIR = join(CLEANING, 'data', '1203')
+const CACHE_DIR = join(CLEANING, 'cache')
+const DEFAULT_OUT = join(REPO, 'docs', '测试数据', '滚动导入-真实11月')
 
 const SRC = {
   detail: join(DATA_DIR, '出库明细表_2025年9月-2026年12月.xlsx'),

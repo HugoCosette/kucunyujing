@@ -1,4 +1,4 @@
-/**
+﻿/**
  * 日增量造数：每天一套「昨天截至」的三张分表，用来手动验证销售明细湖随日期变化
  * ==================================================================
  * 和 simulate-rolling.mjs 的区别：
@@ -7,7 +7,7 @@
  *  - 那边自己造 200~1000 个 SKU；这里**以真实导出为底座**（库存结存表 / 生产排期 / 出入库明细），
  *    只在真实数据上替换 100 多个测试 SKU，所以导入后其余 2 万个 SKU 的库存、在产不会被清零。
  *
- * 用法（在 tools/cleaning 下执行）：
+ * 用法（在 tools/demo-data 下执行）：
  *   node simulate-daily.mjs                          # 10 天，默认 11-23 ~ 12-02
  *   node simulate-daily.mjs --start 2026-11-23 --days 10
  *   node simulate-daily.mjs --skus 200 --out output/daily-10
@@ -21,15 +21,16 @@
  *    另外真实导出最后一天往往只有半天（12-03 实测 73 行），所以默认最后一天取系统日 − 2。
  */
 
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { gzipSync, gunzipSync } from 'node:zlib'
 import XLSX from 'xlsx'
 
-import { runCleaning } from './engine.mjs'
+import { runCleaning } from '../cleaning/engine.mjs'
 
-const HERE = dirname(fileURLToPath(import.meta.url))
+const HERE = fileURLToPath(new URL('.', import.meta.url))
+const CLEANING = join(HERE, '..', 'cleaning')
 
 /* ---------------------------------------------------------------- */
 /* 一、参数                                                          */
@@ -131,6 +132,15 @@ function readSheetRows(file) {
   return { header, rows: rows.slice(1).filter((row) => row.some((cell) => cell !== null && cell !== '')) }
 }
 
+function resolveDataFile(dir, matcher, label) {
+  const hit = readdirSync(dir)
+    .filter((name) => /\.xlsx$/i.test(name) && !name.startsWith('~$'))
+    .filter(matcher)
+    .sort()
+  if (!hit.length) throw new Error(`${label}：${dir} 里没有匹配的文件，换导出后请更新 data 目录`)
+  return join(dir, hit[hit.length - 1])
+}
+
 function loadReference({ dataDir, dayKeys, refresh }) {
   // 缓存放在被 git 忽略的 output/ 下：它只是 40MB 明细表的中间产物，不该跟着代码发布
   const cacheFile = join(HERE, 'output', '.cache', `daily10Base-${dayKeys[0]}_${dayKeys[dayKeys.length - 1]}.json.gz`)
@@ -138,14 +148,14 @@ function loadReference({ dataDir, dayKeys, refresh }) {
     return JSON.parse(gunzipSync(readFileSync(cacheFile)).toString('utf8'))
   }
 
-  const dir = resolve(HERE, dataDir)
-  const productMaster = JSON.parse(readFileSync(join(HERE, 'cache', 'productMaster.json'), 'utf8'))
+  const dir = resolve(CLEANING, dataDir)
+  const productMaster = JSON.parse(readFileSync(join(CLEANING, 'cache', 'productMaster.json'), 'utf8'))
   const dict = new Set(
     productMaster.map((row) => `${String(row.品名 ?? '').trim()}|${String(row.颜色 ?? '').trim()}`),
   )
 
   // 1) 出入库明细：只留这 N 天的行（40MB 的表只读这一次）
-  const detailSource = readSheetRows(join(dir, '出库明细表_2025年9月-2026年12月.xlsx'))
+  const detailSource = readSheetRows(resolveDataFile(dir, (name) => name.startsWith('出库明细表'), '出库明细表'))
   const detailHeader = detailSource.header
   const dayIndex = detailHeader.indexOf('做账日期')
   const detailByDay = {}
@@ -156,7 +166,7 @@ function loadReference({ dataDir, dayKeys, refresh }) {
   }
 
   // 2) 库存结存：作为底座，只留能挂上产品资料的行（挂不上的导入也会被忽略）
-  const stockSource = readSheetRows(join(dir, '库存结存表20261203.xlsx'))
+  const stockSource = readSheetRows(resolveDataFile(dir, (name) => name.startsWith('库存结存表'), '库存结存表'))
   const stockHeader = stockSource.header
   const stockProduct = stockHeader.indexOf('品名')
   const stockColor = stockHeader.indexOf('颜色')
@@ -166,7 +176,7 @@ function loadReference({ dataDir, dayKeys, refresh }) {
 
   // 3) 生产排期：当日快照，只留「还没回货」且能挂上产品资料的行
   const scheduleSource = readSheetRows(
-    join(dir, '1796283957127productionScheduling.xlsx'),
+    resolveDataFile(dir, (name) => /productionScheduling/i.test(name), '生产排期'),
   )
   const scheduleHeader = scheduleSource.header
   const sProduct = scheduleHeader.indexOf('品名')
@@ -227,8 +237,8 @@ const BANDS = [
 ]
 
 function buildCatalog({ skus: wanted, random }) {
-  const productMaster = JSON.parse(readFileSync(join(HERE, 'cache', 'productMaster.json'), 'utf8'))
-  const rates = JSON.parse(readFileSync(join(HERE, 'cache', 'rates.json'), 'utf8'))
+  const productMaster = JSON.parse(readFileSync(join(CLEANING, 'cache', 'productMaster.json'), 'utf8'))
+  const rates = JSON.parse(readFileSync(join(CLEANING, 'cache', 'rates.json'), 'utf8'))
   const rateByProduct = new Map(rates.map((row) => [String(row.品名 ?? '').trim(), Number(row.出码率)]))
 
   const groups = new Map()
@@ -717,8 +727,8 @@ async function main() {
 
   if (options.verify) {
     const dictionary = {
-      产品资料: JSON.parse(readFileSync(join(HERE, 'cache', 'productMaster.json'), 'utf8')),
-      出码率: JSON.parse(readFileSync(join(HERE, 'cache', 'rates.json'), 'utf8')),
+      产品资料: JSON.parse(readFileSync(join(CLEANING, 'cache', 'productMaster.json'), 'utf8')),
+      出码率: JSON.parse(readFileSync(join(CLEANING, 'cache', 'rates.json'), 'utf8')),
     }
     console.log('\n引擎自检：')
     for (const plan of summary) {

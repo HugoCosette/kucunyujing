@@ -1,5 +1,7 @@
 # 滚动导入 · 真实 11 月（10 天）
 
+> **本目录的 Excel 不入库**（`.gitignore` 已挡）：克隆后只有这份 README，先生成一次：`cd tools/demo-data; node --max-old-space-size=6144 build-real-rolling-demo.mjs`（读 `tools/cleaning/data/1203`）。
+>
 > 真实 12 个月销售 + 反推结存 + 剧本排期。数据日 2026-11-23 → 2026-12-02（业务日 11-24 → 12-03）。
 > 产品资料与出码率走系统字典，文件夹里只有明细 / 结存 / 排期三张表；导入时产品资料选「系统缓存」。
 

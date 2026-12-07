@@ -1,5 +1,5 @@
 import { ref } from 'vue'
-import { localDateKey } from './dayRange'
+import { localDateKey } from './dayRange.js'
 
 // 业务日时钟：导入哪一天的数据，就按“数据截止日 + 1 天”办公，不再看系统时间。
 // 订单确认 / 撤销 / 到货都用它打时间戳，保证测试连续导入历史数据时，日期和待排期对得上。

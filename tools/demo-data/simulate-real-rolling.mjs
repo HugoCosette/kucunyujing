@@ -1,4 +1,4 @@
-/**
+﻿/**
  * 真实数据滚动导入演示（20k SKU × 7 天）
  * ==================================================================
  * 用 `tools/cleaning/data/` 里的**真实六张分表**当基底：
@@ -7,7 +7,7 @@
  *   - 在真实数据最后一天之后接 7 天窗口（默认 10-22 ~ 10-28），每天写一份「截止当天」的累计快照
  *   - 窗口内按真实月销量给每个 SKU 补 0~2 笔出库；另加 6 个场景 SKU（A~F）演 下单→排单→入库
  *
- * 用法（在 tools/cleaning 下执行）：
+ * 用法（在 tools/demo-data 下执行）：
  *   node simulate-real-rolling.mjs                      # 20,000 SKU × 7 天
  *   node simulate-real-rolling.mjs --skus 2000 --days 3
  *   node simulate-real-rolling.mjs --check              # 生成后跑一遍清洗 + 场景断言
@@ -22,7 +22,7 @@ import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import XLSX from 'xlsx'
 
-import { runCleaning } from './engine.mjs'
+import { runCleaning } from '../cleaning/engine.mjs'
 import { createEvaluator, evaluateItem } from '../../src/stocking/engine.js'
 import { createDefaultConfig } from '../../src/stocking/defaults.js'
 import { calculateInventoryRow, getSuggestedPlanned } from '../../src/utils/inventory.js'
@@ -30,8 +30,10 @@ import { buildInTransitIndex } from '../../src/purchase/inTransit.js'
 import { buildOrderIndex, pendingOrderTotalsOf } from '../../src/purchase/resolve.js'
 
 const HERE = fileURLToPath(new URL('.', import.meta.url))
-const DATA_DIR = join(HERE, 'data')
-const DEFAULT_OUT = join(HERE, '..', '..', 'docs', '测试数据', '滚动导入演示-2w')
+const CLEANING = join(HERE, '..', 'cleaning')
+const REPO = join(HERE, '..', '..')
+const DATA_DIR = join(CLEANING, 'data')
+const DEFAULT_OUT = join(REPO, 'docs', '测试数据', '滚动导入演示-2w')
 
 /* ---------------------------------------------------------------- */
 /* 一、参数与文件认领                                                */
@@ -113,7 +115,7 @@ function resolveDataFiles() {
       .sort((a, b) => b.length - a.length)
       .map((name) => join(DATA_DIR, name))
     // 生产排期与历史回货流水同名：只认带「实际胚布用量」的快照
-    const hit = candidates.find(isScheduleFile)
+    const hit = role === '生产排单' ? candidates.find(isScheduleFile) : candidates[0]
     if (!hit) throw new Error(`data 目录里找不到「${role}」分表`)
     found.set(role, hit)
   }

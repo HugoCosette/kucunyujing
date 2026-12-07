@@ -30,6 +30,14 @@ jobs:
 
       - run: npm ci
 
+      - run: npm test
+
+      - name: 口径自检
+        run: |
+          node tools/checks/check-stocking.mjs
+          node tools/checks/check-ledger.mjs
+          node tools/checks/check-production-diff.mjs
+
       - run: npm run build
 
       # 路由使用 HTML5 History 模式，深链接刷新时 GitHub Pages 会走到 404.html；

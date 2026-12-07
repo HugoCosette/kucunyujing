@@ -1,4 +1,4 @@
-/**
+﻿/**
  * 九日滚动演示数据（16 个纯模拟 SKU）
  * ==================================================================
  * 每组日文件只包含 16 个模拟 SKU，用来演「下单 → 进排期 → 进仓 / 作废」这条链路；
@@ -23,7 +23,7 @@
  * 演示 SKU 要排在主面板最上面：阶梯用「码」单位 + 出码率 50，
  * 场景C 是公斤单位，条数天然远低于阶梯，便于打开后直接看到主流程。
  *
- * 用法（在 tools/cleaning 下执行）：
+ * 用法（在 tools/demo-data 下执行）：
  *   node simulate-ladder.mjs            # 生成 9 天 + 自检
  *   node simulate-ladder.mjs --no-check # 只生成
  *   node simulate-ladder.mjs --out <目录>
@@ -34,7 +34,7 @@ import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import XLSX from 'xlsx'
 
-import { runCleaning } from './engine.mjs'
+import { runCleaning } from '../cleaning/engine.mjs'
 import { createEvaluator, evaluateItem, weightedMonthlySales } from '../../src/stocking/engine.js'
 import { createDefaultConfig } from '../../src/stocking/defaults.js'
 import { calculateInventoryRow, getSuggestedPlanned } from '../../src/utils/inventory.js'
@@ -50,7 +50,8 @@ import { dayRangeOf } from '../../src/utils/dayRange.js'
 /* ---------------------------------------------------------------- */
 
 const HERE = fileURLToPath(new URL('.', import.meta.url))
-const DEFAULT_OUT = join(HERE, '..', '..', 'docs', '测试数据', '滚动导入演示2.0')
+const REPO = join(HERE, '..', '..')
+const DEFAULT_OUT = join(REPO, 'docs', '测试数据', '滚动导入演示2.0')
 
 const DAYS = 9
 // 窗口第一天 = 业务日（数据截止日 + 1）；分表的「截止」日期 = 前一天。

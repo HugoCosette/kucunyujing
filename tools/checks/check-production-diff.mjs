@@ -1,10 +1,10 @@
-// 生产中按行比对自检：node tools/check-production-diff.mjs
+﻿// 生产中按行比对自检：node tools/checks/check-production-diff.mjs（任意目录执行均可）
 // 覆盖：停留 / 退出 / 新进入 / 部分到账 / 同日新进 + 老出 / 重复行待核实 / 少排 / 多排。
-import { buildImportDiff, captureImportBaseline } from '../src/data/importDiff.js'
-import { diffProductionRows } from '../src/data/productionDiff.js'
-import { applyAutoVoid } from '../src/purchase/autoVoid.js'
-import { ORDER_STATUS } from '../src/purchase/validate.js'
-import { runCleaning } from '../tools/cleaning/engine.mjs'
+import { buildImportDiff, captureImportBaseline } from '../../src/data/importDiff.js'
+import { diffProductionRows } from '../../src/data/productionDiff.js'
+import { applyAutoVoid } from '../../src/purchase/autoVoid.js'
+import { ORDER_STATUS } from '../../src/purchase/validate.js'
+import { runCleaning } from '../cleaning/engine.mjs'
 
 const failures = []
 function check(label, actual, expected) {

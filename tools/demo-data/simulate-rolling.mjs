@@ -1,10 +1,10 @@
-/**
+﻿/**
  * 滚动导入回放（在途口径验收 + 可导入的演示数据）
  * ==================================================================
  * 造 N 个 SKU × D 天的六张分表，逐日跑一遍**真实的**清洗引擎 + 在途对账，
  * 断言「同一批货在 需安排 → 已安排 → 生产中 → 在仓 之间迁移时，预计库存不跳动」。
  *
- * 用法（在 tools/cleaning 下执行）：
+ * 用法（在 tools/demo-data 下执行）：
  *   node simulate-rolling.mjs                     # 1000 SKU × 7 天，写到 output/rolling-sim
  *   node simulate-rolling.mjs --skus 200 --days 5
  *   node simulate-rolling.mjs --no-files          # 只在内存里造数回放，不落 xlsx
@@ -24,7 +24,7 @@ import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import XLSX from 'xlsx'
 
-import { runCleaning } from './engine.mjs'
+import { runCleaning } from '../cleaning/engine.mjs'
 import { createEvaluator, evaluateItem } from '../../src/stocking/engine.js'
 import { createDefaultConfig } from '../../src/stocking/defaults.js'
 import { calculateInventoryRow, getSuggestedPlanned } from '../../src/utils/inventory.js'

@@ -2,7 +2,7 @@
 // 这里只保证结构稳定与去重，不做业务校验，页面可以放心地把任意脏数据丢进来。
 
 import { VAT_RULE_NONE, normalizeVatRules } from './vat.js'
-import { businessNowIso } from '@/utils/businessClock'
+import { businessNowIso } from '../utils/businessClock.js'
 
 export const SETTINGS_VERSION = 3
 export const ORDERS_VERSION = 2

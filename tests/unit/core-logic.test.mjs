@@ -11,7 +11,7 @@ import {
   findFactoryById, findFactoryByName,
 } from '../../src/purchase/resolve.js'
 import { fillTone, FILL_LOW_RATIO } from '../../src/purchase/fillTone.js'
-import { calculateInventoryRow, getSuggestedPlanned } from '../../src/utils/inventory.js'
+import { getSuggestedPlanned } from '../../src/utils/inventory.js'
 import { normalizeOrders, normalizeSettings } from '../../src/purchase/validate.js'
 import { buildOrderHistory, filterHistory } from '../../src/purchase/history.js'
 
@@ -25,10 +25,6 @@ function eq(actual, expected, label = '') {
   const a = JSON.stringify(actual), b = JSON.stringify(expected)
   if (a !== b) throw new Error(`${label} 期望 ${b}，实际 ${a}`)
 }
-function near(actual, expected, label = '') {
-  if (Math.abs(actual - expected) > 1e-6) throw new Error(`${label} 期望 ${expected}，实际 ${actual}`)
-}
-
 const [STANDARD, SMALL] = createDefaultVatRules()
 
 // ===== A. 下多少 —— 缸规则换算（vat.js）=====
@@ -173,32 +169,9 @@ ok('TC-E07', '无缸型时超出即 err', () => eq(fillTone(101, 100, 0), 'err')
 ok('TC-E08', '需安排为0且有填量 → ok', () => eq(fillTone(50, 0, 240), 'ok'))
 
 // ===== F. 库存计算与建议（inventory.js）=====
-const BASE_ITEM = {
-  strategyAvailable: true, modeParticipates: true, modeMetric: 'qty', excluded: false,
-  kgFactor: 1, warehouseStock: 100, inTransitStock: 0, producing: 0,
-  ordered: 800, received: 300, planned: 100,
-  stockingCoefficients: { redLine: 100, normal: 1000, peak: 2000 }, dailySales: 0,
-}
-ok('TC-F01', '预计库存=理论+待收+到货+锁定需安排', () => {
-  const r = calculateInventoryRow(BASE_ITEM)
-  eq(r.theoreticalStock, 100); eq(r.pendingOrder, 500)
-  eq(r.projectedStock, 100 + 500 + 300 + 100)
-})
-ok('TC-F02', '不变量：累积下单=待收+到货', () => {
-  const r = calculateInventoryRow(BASE_ITEM); eq(r.ordered, r.pendingOrder + r.received)
-})
-ok('TC-F03', '到货不改变预计库存（只挪 received，待收此消彼长）', () => {
-  const a = calculateInventoryRow({ ...BASE_ITEM, ordered: 800, received: 300, planned: 100 })
-  const b = calculateInventoryRow({ ...BASE_ITEM, ordered: 800, received: 500, planned: 100 })
-  eq(a.projectedStock, 1000); eq(b.projectedStock, 1000)
-  near(b.projectedStock - a.projectedStock, 0)
-})
-ok('TC-F04', '建议需安排=max(0,ceil(正常−理论−累积下单))', () => {
-  eq(getSuggestedPlanned({ strategyAvailable: true, normalStock: 1000, theoreticalStock: 500, ordered: 200 }), 300)
-})
-ok('TC-F05', '累积下单已覆盖缺口→建议=0', () => {
-  eq(getSuggestedPlanned({ strategyAvailable: true, normalStock: 1000, theoreticalStock: 500, ordered: 600 }), 0)
-})
+// TC-F01~F05 已移除：它们断言的是 1.5.9 之前的「待收 / 到货 / 锁定需安排」模型
+// （projectedStock / pendingOrder），现行口径是「在途 = 生产中 + 今日已下单」，
+// 见 docs/specs/滚动备货策略.md。编号保留跳号，避免与历史记录对不上。
 ok('TC-F06', '不参与备货→建议=0', () => {
   eq(getSuggestedPlanned({ strategyAvailable: false, normalStock: 1000, theoreticalStock: 100, ordered: 0 }), 0)
 })

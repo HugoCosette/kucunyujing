@@ -1,13 +1,16 @@
 ﻿// 销售明细湖自检：日期清单 / 忽略 / 并入幂等 / 13 个月裁剪 / 分表快照 / 导出结构。
 //
-// 用法：node tools/check-ledger.mjs
+// 用法：node tools/checks/check-ledger.mjs（任意目录执行均可）
 //
 // 湖本身跑在 IndexedDB 上，Node 里没有，所以这里用内存替身接住 src/data/db.js；
 // 其余全部走真实代码（salesLedger / salesCoverage / splitSourceSnapshot / xlsxWrite），
 // 校验口径与网页完全一致。任何一项不符就以非零码退出。
 
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { createServer } from 'vite'
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 
 const STUB_DB = `
 const stores = new Map()
@@ -53,7 +56,7 @@ export async function readCleaningCacheStatus() {
 }
 `
 
-const CACHE_ROOT = path.resolve('tools/cleaning/cache')
+const CACHE_ROOT = path.join(ROOT, 'tools', 'cleaning', 'cache')
 
 const stub = {
   name: 'ledger-check-stub',
@@ -71,7 +74,8 @@ const stub = {
 }
 
 const server = await createServer({
-  configFile: 'vite.config.js',
+  root: ROOT,
+  configFile: path.join(ROOT, 'vite.config.js'),
   server: { middlewareMode: true },
   appType: 'custom',
   logLevel: 'error',
