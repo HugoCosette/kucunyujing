@@ -1,13 +1,16 @@
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useInventoryStore } from '@/stores/inventory'
 import { usePurchaseStore } from '@/stores/purchase'
+import { showImportToast } from '@/composables/useImportToast'
 import { writeSplitSourceSnapshot } from '@/data/splitSourceSnapshot'
 import { applySourceImport } from '@/utils/applySourceImport'
 import { debugMode, setDebugMode } from '@/data/debugMode'
+import { readSalesLedgerSummary } from '@/data/salesLedger'
+import { readLedgerGaps } from '@/data/ledgerGaps'
 import { addDaysToDateKey, localDateKey } from '@/utils/dayRange'
 
 // 导入写入：分表清洗（useSplitImport）拿到总表 + 销售表后直接写库，不再弹预览确认框。
-// 只有三种情况会在写入前拦一道：销售窗口不足一年、数据日晚于系统日期、数据日比现有更早。
+// 只有三种情况会在写入前拦一道：销售窗口不足一年、数据日晚于系统日期、数据日比现有（首次则取湖内最新天）更早。
 export function useSourceImport({ onApplied }) {
   const inventoryStore = useInventoryStore()
   const purchaseStore = usePurchaseStore()
@@ -33,6 +36,11 @@ export function useSourceImport({ onApplied }) {
     }
   }
 
+  // 拒绝类提示统一成「结论 + ① + ②」三行，和导入成功那条共用带进度条的 toast（停留 20 秒，可手动关）
+  function rejectToast(title, actions) {
+    showImportToast([title, ...actions].join('\n'), null, { tone: 'error', duration: 20000 })
+  }
+
   // 数据日晚于系统日期：直接拒绝，不做「确认放行」。
   // 放行的代价不是多一天脏数据，而是把 settledDataDate 推到未来——此后真实日期的导入
   // 一律不再结算（订单永远卡在「已下单」），生产排期基线也会被替换成那份未来快照；
@@ -42,30 +50,41 @@ export function useSourceImport({ onApplied }) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(String(dataDate ?? ''))) return true
     const systemDay = localDateKey()
     if (dataDate <= systemDay) return true
-    ElMessage.error(
-      `数据日是 ${dataDate}，晚于本机日期 ${systemDay}，已拒绝导入（不会写入任何数据）。` +
-        '请检查：① 生产排期表里是否混进了今天 / 明天的下单日期；② 这台机器的系统时间是否正确。',
-    )
+    rejectToast(`本次导入数据日为${dataDate}，晚于本机日期 ${systemDay}，已拒绝导入`, [
+      '① 请检查生产排期里是否混进了今天 / 明天的下单日期',
+      '② 请检查这台机器的系统时间',
+    ])
     return false
+  }
+
+  // 回退的基准：正常是工作区已导入的数据日；首次导入（工作区还是空的）时看湖——
+  // 内置种子 / 「补入更早的历史」可能已经把湖堆到比空白工作区更晚的一天，
+  // 这时再灌一份更早的数据，湖里比它新的那几天会被标成「晚于数据日」，只存档、不参与计算。
+  async function resolveDataDateBaseline() {
+    const stored = String(inventoryStore.dataDate ?? '')
+    if (/^\d{4}-\d{2}-\d{2}$/.test(stored)) return stored
+    try {
+      const { to } = await readSalesLedgerSummary()
+      const lakeDay = String(to ?? '')
+      return /^\d{4}-\d{2}-\d{2}$/.test(lakeDay) ? lakeDay : ''
+    } catch {
+      return ''
+    }
   }
 
   // 数据日比现有更早：业务上没有任何合法用途（补缺天有「补导销售表Excel」，它不动日期），
   // 默认直接拒绝；只有调试模式（测试重放）才放行。与「未来数据日」一样在写湖之前判，
   // 否则湖与快照会先落一份旧数据，回退就修不回来了。
-  function rejectBackwardDataDate(dataDate) {
+  // 首次导入也要拦：那时没有「上一次数据日」，基准取湖内最新天。
+  async function rejectBackwardDataDate(dataDate) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(String(dataDate ?? ''))) return true
-    const previous = String(inventoryStore.dataDate ?? '')
+    const previous = await resolveDataDateBaseline()
     if (!/^\d{4}-\d{2}-\d{2}$/.test(previous) || dataDate >= previous) return true
     if (debugMode.value) return true
-    const days = Math.round((new Date(previous) - new Date(dataDate)) / 86400000)
-    ElMessage.error({
-      message:
-        `本次数据日 ${dataDate} 比现有数据日 ${previous} 更早 ${days} 天，已拒绝导入（不会写入任何数据）。` +
-        '如果真的缺那几天的明细，请用「销售表 → 销售明细湖 → 补导销售表Excel」（它不会改数据日）；' +
-        '如果要重放流程（测试用），请先在「清理存储 → 调试模式」打开开关。',
-      duration: 6000,
-      showClose: true,
-    })
+    rejectToast(`本次导入数据日为${dataDate}，比最新数据日早，已拒绝导入`, [
+      '① 若想补缺天，销售表 › 销售明细湖 › 补导销售表',
+      '② 若想重放测试，请开启调试模式',
+    ])
     return false
   }
 
@@ -106,7 +125,7 @@ export function useSourceImport({ onApplied }) {
   async function confirmSummary(summary) {
     // 数据日在未来不是「确认」而是「拒绝」：它会把结算日推到未来，且没有单日回滚入口
     if (!rejectFutureDataDate(summary?.dataDate)) return false
-    if (!rejectBackwardDataDate(summary?.dataDate)) return false
+    if (!(await rejectBackwardDataDate(summary?.dataDate))) return false
     if (!(await confirmShortSalesRange(resolveSalesRange(summary)))) return false
     if (!(await confirmLedgerShrink(summary?.ledger))) return false
     return true
@@ -119,8 +138,11 @@ export function useSourceImport({ onApplied }) {
     }
     if (!skipConfirm && !(await confirmSummary(summary))) return
 
-    const previousDataDate = String(inventoryStore.dataDate ?? '')
+    const previousDataDate = await resolveDataDateBaseline()
     const { persisted, diff } = applySourceImport(inventoryStore, summary, { purchaseStore })
+
+    // 启用窗口里还缺的天：这些天按 0 计，会让加权月销量偏低，导入结果里要说出来
+    summary.ledgerGaps = await readLedgerGaps(summary.dataDate)
 
     // 调试模式只是「放行一次回退」：数据日追上「本机日期 − 1」就自动关掉，别让人忘了它还开着。
     if (debugMode.value) {

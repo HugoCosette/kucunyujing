@@ -12,7 +12,7 @@ import { debugMode } from '@/data/debugMode'
 import SalesLedgerHeat from '@/components/SalesLedgerHeat.vue'
 import SalesLedgerStorageDialog from '@/components/SalesLedgerStorageDialog.vue'
 
-// 销售明细湖子面板：一块只读状态条 + 一张「一年覆盖」日历 + 一个补导入口。
+// 销售明细湖子面板：一块只读状态条 + 一张「销售日历」+ 一个补导入口。
 // 日历本身就是操作面：点白格＝忽略这天，点蓝格＝恢复提醒，按住拖动＝整段切换；
 // 不再有单独的缺口清单，也不再有用来说明口径的长文字（需要解释的都进 ⓘ）。
 const router = useRouter()
@@ -31,6 +31,20 @@ const isSeedOnly = computed(() => {
 const { progress, backfill } = useSalesLedgerBackfill()
 const fileInput = ref(null)
 const storageVisible = ref(false)
+
+// 日历 hover 读数：格子里没有日号了，靠这一行把「哪一天 · 什么情况」读出来
+const hovered = ref(null)
+const hoverText = computed(() => {
+  const one = hovered.value
+  if (!one) return '点格子可忽略 / 恢复'
+  const role = { 今: '今天', 数: '数据日', 业: '业务日' }[one.role]
+  if (role) return `${one.day} · ${role}`
+  if (coverage.value.systemDay && one.day > coverage.value.systemDay) return `${one.day} · 未来日`
+  const state =
+    { data: '已导入', ignored: '已忽略 · 点恢复', missing: '尚未导入 · 点忽略' }[one.state] ??
+    '没有数据'
+  return `${one.day} · ${state}`
+})
 
 const businessDay = computed(() => businessDate.value || '')
 
@@ -53,9 +67,26 @@ const chip = computed(() => {
   return one.ok ? '✓ 一年完整' : `▲ 缺 ${one.missingCount} 天`
 })
 
-const footerHint = computed(() =>
-  coverage.value.ok ? '明细已完整，不需要补导' : '自动识别文件里的日期，补上图中白色格子',
-)
+// 状态条只留「缺几天 + 覆盖率 + 业务日」，其余口径都塞进这一个 ⓘ 的 title
+const infoText = computed(() => {
+  const one = coverage.value
+  const lines = [
+    `覆盖窗口 ${one.windowStart} ~ ${one.windowEnd}（今天往前一年到昨天，窗口外不算缺）`,
+    `业务日 ${businessDay.value || '—'} ＝ 导入数据日 + 1，全系统计算以它为准；数据日 ${one.dataDate || '—'}，晚于它的天视为排期已到、明细未到`,
+  ]
+  if (!one.empty) {
+    lines.push(
+      `参与计算 ${one.activeFrom} ~ ${one.activeTo}（虚线框内 ${one.activeMonths} 个月）；湖内存 ${one.months} 个月 / ${one.rowCount.toLocaleString('zh-CN')} 行，框外只存档、不参与计算`,
+    )
+    lines.push(
+      `有数据 ${one.dataDayCount} 天 · 已忽略 ${one.ignoreDays.length} 天（忽略只压提醒，不改任何数字）`,
+    )
+  }
+  if (isSeedOnly.value) {
+    lines.push(`内置历史明细截至 ${seedInfo.value.to}，正常导入一次即可按自己的数据出报表`)
+  }
+  return lines.join('\n')
+})
 
 function goImport() {
   router.push({ name: MAIN_PANEL.routeName })
@@ -209,47 +240,30 @@ onBeforeUnmount(() => {
 
 <template>
   <section class="ledger-panel">
-    <!-- 状态：只读展示 -->
+    <!-- 状态：一行说清「缺几天」，窗口 / 月份 / 行数等口径收进 ⓘ -->
     <section class="ledger-status" :data-tone="tone">
-      <div class="ledger-status__top">
-        <span class="ledger-status__chip">{{ chip }}</span>
-        <span class="ledger-status__dates">
-          <span>窗口 <b>{{ coverage.windowStart }} ~ {{ coverage.windowEnd }}</b></span>
-          <template v-if="businessDay">
-            <span class="dot">·</span>
-            <span>业务日 <b>{{ businessDay }}</b></span>
-          </template>
-          <i
-            class="ledger-info"
-            title="窗口＝今天往前一年到昨天；业务日＝导入数据日 + 1，全系统计算都以业务日为准。"
-            >i</i
-          >
+      <span class="ledger-status__chip">{{ chip }}</span>
+      <template v-if="!coverage.empty">
+        <span class="ledger-status__meter" aria-hidden="true">
+          <i :style="{ width: `${percent}%` }"></i>
         </span>
-        <span class="ledger-status__spacer"></span>
-        <span v-if="!coverage.empty" class="ledger-status__pct">已覆盖 <b>{{ percent }}%</b></span>
-      </div>
-      <div v-if="!coverage.empty" class="ledger-status__stats">
-        <span><b>{{ coverage.dataDayCount }}</b>天有数据</span>
-        <span><b>{{ coverage.ignoreDays.length }}</b>天已忽略</span>
-        <span class="ledger-status__window">
-          湖内 {{ coverage.months }} 个月 · 已存 {{ coverage.rowCount.toLocaleString('zh-CN') }} 行 ·
-          参与计算 {{ coverage.activeMonths }} 个月
-        </span>
-        <span v-if="isSeedOnly" class="ledger-status__note">
-          内置历史明细 · 截至 {{ seedInfo.to }}（导入一次即可按它出报表）
-        </span>
-      </div>
-      <div class="ledger-status__meter"><i :style="{ width: `${percent}%` }"></i></div>
+        <span class="ledger-status__pct">{{ percent }}%</span>
+      </template>
+      <i class="ledger-info" :title="infoText">i</i>
     </section>
 
-    <!-- 一年覆盖：日历就是操作面 -->
+    <!-- 销售日历：日历就是操作面 -->
     <section class="ledger-card">
       <header class="ledger-card__head">
-        <h2>一年覆盖</h2>
-        <span v-if="!coverage.empty" class="ledger-card__range">
-          参与计算 {{ coverage.activeFrom }} ~ {{ coverage.activeTo }}
-        </span>
+        <h2>销售日历</h2>
+        <span v-if="businessDay" class="ledger-card__day">业务日 <b>{{ businessDay }}</b></span>
         <span v-if="debugMode" class="ledger-debug-badge">调试模式 · 允许数据日回退</span>
+        <div v-if="!coverage.empty" class="ledger-legend">
+          <span class="lg"><i class="sw sw--data"></i>有数据</span>
+          <span class="lg"><i class="sw sw--missing"></i>缺</span>
+          <span class="lg"><i class="sw sw--ignored"></i>已忽略</span>
+          <span class="ledger-legend__hint">{{ hoverText }}</span>
+        </div>
       </header>
       <div class="ledger-card__body">
         <SalesLedgerHeat
@@ -257,18 +271,11 @@ onBeforeUnmount(() => {
           :today="coverage.systemDay"
           :active-months="coverage.activeMonthKeys"
           :data-date="coverage.dataDate"
+          :business-day="businessDay"
           :disabled="busy || progress.running"
           @select="handleSelect"
+          @hover="hovered = $event"
         />
-        <div class="ledger-heat-foot">
-          <span class="lg"><i class="sw sw--data"></i>有数据</span>
-          <span class="lg"><i class="sw sw--ignored"></i>已忽略</span>
-          <span class="lg"><i class="sw sw--missing"></i>缺</span>
-          <span class="lg"><i class="sw sw--today"></i>今天</span>
-          <span class="lg"><i class="sw sw--active"></i>参与计算</span>
-          <span class="sep">|</span>
-          <span>{{ coverage.empty ? '导入后显示每天覆盖情况' : '点白格忽略该天，再点恢复；灰格是窗口外，淡色是只存档' }}</span>
-        </div>
       </div>
     </section>
 
@@ -283,12 +290,12 @@ onBeforeUnmount(() => {
           type="button"
           class="btn btn--primary"
           :disabled="progress.running"
-          title="选一份销售表 Excel，自动识别里面有哪几天，只补这几天"
+          title="选一份销售表 Excel，自动识别里面有哪几天，只补这几天；白格补上就变绿"
           @click="pickFile"
         >
-          {{ progress.running ? '补导中…' : '补导销售表Excel' }}
+          {{ progress.running ? '补导中…' : '补导销售表' }}
         </button>
-        <span class="ledger-actions__hint">{{ footerHint }}</span>
+        <span v-if="coverage.ok" class="ledger-actions__hint">明细已完整</span>
       </template>
       <span class="ledger-actions__spacer"></span>
       <template v-if="!coverage.empty">
@@ -366,15 +373,20 @@ onBeforeUnmount(() => {
   flex-direction: column;
   gap: 10px;
   min-height: 0;
+  /* 正常情况下由日历区内部滚动；窗口矮到连卡片最小高度都放不下时才退回到整页滚动 */
   overflow: auto;
   overscroll-behavior: contain;
   padding-right: 2px;
 }
 
-/* —— 状态条（只读） —— */
+/* —— 状态条（只读，一行） —— */
 .ledger-status {
+  display: flex;
   flex: 0 0 auto;
-  padding: 9px 12px 10px;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  padding: 6px 12px;
   border: 1px solid var(--industrial-grid);
   border-left: 4px solid var(--industrial-primary);
   border-radius: 4px;
@@ -395,15 +407,8 @@ onBeforeUnmount(() => {
   border-left-color: var(--industrial-grid-light);
 }
 
-.ledger-status__top {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 14px;
-}
-
 .ledger-status__chip {
-  font-size: 15px;
+  font-size: 13px;
   font-weight: 600;
   letter-spacing: 0.2px;
   white-space: nowrap;
@@ -421,74 +426,19 @@ onBeforeUnmount(() => {
   color: var(--industrial-muted);
 }
 
-.ledger-status__dates {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 8px;
-  color: var(--industrial-muted);
-  font-size: 11.5px;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-.ledger-status__dates b {
-  color: var(--industrial-text);
-  font-weight: 600;
-}
-
-.ledger-status__dates .dot {
-  color: var(--industrial-grid-light);
-}
-
-.ledger-status__spacer {
-  flex: 1 1 auto;
-}
-
 .ledger-status__pct {
-  color: var(--industrial-muted);
+  color: var(--industrial-text);
   font-size: 12px;
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
-.ledger-status__pct b {
-  color: var(--industrial-text);
-  font-size: 14px;
-  font-weight: 600;
-}
-
-.ledger-status__stats {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 6px 22px;
-  margin-top: 8px;
-  color: var(--industrial-muted);
-  font-size: 12px;
-}
-
-.ledger-status__stats b {
-  margin-right: 4px;
-  color: var(--industrial-text);
-  font-size: 14px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-}
-
-.ledger-status__note {
-  color: var(--industrial-primary);
-  font-size: 12px;
-}
-
-/* 「湖内 16 个月 · 已存 N 行 · 参与计算 13 个月」：数字与月份都跟着变，等宽对齐 */
-.ledger-status__window {
-  font-variant-numeric: tabular-nums;
-}
-
+/* 覆盖率条撑满这一行剩余宽度（日历本身就是进度条，只剩这一处需要量化） */
 .ledger-status__meter {
+  flex: 1 1 80px;
+  min-width: 80px;
   height: 6px;
-  margin-top: 7px;
   overflow: hidden;
   border-radius: 3px;
   background: var(--industrial-unavailable);
@@ -509,12 +459,13 @@ onBeforeUnmount(() => {
   background: var(--industrial-grid-light);
 }
 
-/* 口径说明统一收进这个 ⓘ */
+/* 口径说明统一收进这个 ⓘ，靠右 */
 .ledger-info {
   display: inline-flex;
   flex: 0 0 auto;
   align-items: center;
   justify-content: center;
+  margin-left: auto;
   width: 15px;
   height: 15px;
   border: 1px solid var(--industrial-grid);
@@ -526,9 +477,13 @@ onBeforeUnmount(() => {
   cursor: help;
 }
 
-/* —— 一年覆盖卡片 —— */
+/* —— 销售日历卡片 —— */
 .ledger-card {
-  flex: 0 0 auto;
+  display: flex;
+  flex: 0 1 auto;
+  flex-direction: column;
+  min-height: 120px;
+  overflow: hidden;
   border: 1px solid var(--industrial-grid);
   border-radius: 4px;
   background: var(--industrial-surface);
@@ -550,40 +505,58 @@ onBeforeUnmount(() => {
   white-space: nowrap;
 }
 
-/* 卡片右上角：参与计算的精确区间（矩形框只能表达整月） */
-.ledger-card__range {
-  margin-left: auto;
+/* 业务日紧跟标题：日历的「今天 / 窗口」都以它为准 */
+.ledger-card__day {
   color: var(--industrial-muted);
-  font-size: 11px;
+  font-size: 11.5px;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
-.ledger-card__body {
-  padding: 8px 10px 9px;
+.ledger-card__day b {
+  color: var(--industrial-text);
+  font-weight: 600;
 }
 
-.ledger-heat-foot {
+/* 卡片右上角图例：把「图怎么读」放在图上，不再单独占一行 */
+.ledger-legend {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px 14px;
-  margin-top: 9px;
+  gap: 4px 12px;
+  margin-left: auto;
   color: var(--industrial-muted);
   font-size: 11px;
 }
 
-.ledger-heat-foot .lg {
+.ledger-legend .lg {
   display: inline-flex;
   align-items: center;
   gap: 4px;
   white-space: nowrap;
 }
 
-.ledger-heat-foot .sw {
+.ledger-legend .sw {
   width: 10px;
   height: 10px;
   border-radius: 2px;
+}
+
+/* hover 时这里换成「2026-03-14 · 数据日 · 有数据」，固定最小宽度避免图例左右跳动 */
+.ledger-legend__hint {
+  min-width: 152px;
+  padding-left: 12px;
+  border-left: 1px solid var(--industrial-grid-light);
+  text-align: right;
+  white-space: nowrap;
+}
+
+.ledger-card__body {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 8px 10px;
+  overflow: auto;
+  overscroll-behavior: contain;
 }
 
 .sw--data {
@@ -597,31 +570,6 @@ onBeforeUnmount(() => {
 .sw--missing {
   border: 1px solid #8195a0;
   background: #fff;
-}
-
-/* 参与计算：10×10 虚线描边方块，对应日历上的矩形框 */
-.sw--active {
-  border: 1px dashed #5a6b78;
-  background: transparent;
-}
-
-.sw--today {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 14px;
-  height: 14px;
-  background: #eef2f5;
-  border: 1px solid #5a6b78;
-  color: #3f4e57;
-  font-size: 9px;
-  font-style: normal;
-  font-weight: 700;
-  line-height: 1;
-}
-
-.ledger-heat-foot .sep {
-  color: var(--industrial-grid-light);
 }
 
 /* —— 底部操作 —— */

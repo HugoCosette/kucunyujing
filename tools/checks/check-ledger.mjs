@@ -134,8 +134,8 @@ async function mergeDays(days, perDay = 3) {
   return session.commit()
 }
 
-// —— 1. 一年覆盖日历（纯函数）——
-console.log('一年覆盖日历')
+// —— 1. 销售日历（纯函数）——
+console.log('销售日历')
 {
   const all = daysBetween(WINDOW.start, WINDOW.end)
   same('期望窗口天数', all.length, 365)
@@ -167,7 +167,9 @@ console.log('一年覆盖日历')
   same('网格 · 框住整月从 12-01 起', full.gridStart, '2025-12-01')
   same('网格 · 到昨天为止', full.gridEnd, '2026-12-02')
   same('参与计算的天仍是 active（哪怕在覆盖窗口外）', full.dayStatus.find((item) => item.day === '2025-12-01').active, true)
-  same('覆盖窗口外无行的天是 void', full.dayStatus.find((item) => item.day === '2025-12-01').state, 'void')
+  // 颜色只讲事实：过去的天没行就是缺（白格），哪怕它早于最近一年；只是不计入「缺 N 天」
+  same('覆盖窗口外、过去的天没行 → 仍是缺（白格）', full.dayStatus.find((item) => item.day === '2025-12-01').state, 'missing')
+  same('覆盖窗口外，但不计缺口（数字仍为 0）', full.missingCount, 0)
   same('启用窗口内的天标 active', full.dayStatus.find((item) => item.day === '2026-06-10').active, true)
 
   // 数据日超前（排期排到以后）：网格要画到数据日，不许截断；框外的天标存档
@@ -181,6 +183,8 @@ console.log('一年覆盖日历')
   same('数据日超前 · 启用窗口终点跟着走', ahead.activeTo, '2027-02-15')
   same('数据日超前 · 启用窗口起点', ahead.activeFrom, '2026-02-01')
   same('晚于覆盖窗口的天仍是 void', ahead.dayStatus.find((item) => item.day === '2026-12-10').state, 'void')
+  // 今天与以后 = 还没到（浅灰），不可点；只有「过去的天没行」才是缺
+  same('今天这一格不是缺', ahead.dayStatus.find((item) => item.day === SYSTEM_DAY).state, 'void')
   same(
     '数据日超前 · 早于启用窗口的存档天数',
     ahead.archivedDayCount,
@@ -255,10 +259,12 @@ console.log('\n并入与忽略')
   same('补上数据后忽略自动失效', coverage.ignoreDays, [])
   same('落盘清单也已清理', await ledger.readSalesLedgerIgnore(), [])
 
-  // 窗口外的忽略自动清理
-  await ledger.addSalesLedgerIgnore(['2024-01-05', '2026-11-28'])
+  // 网格起点之前的忽略没意义，自动清理；覆盖窗口外但还在网格里的过去天要留住（它也是「没数据」）
+  await ledger.addSalesLedgerIgnore(['2024-01-05', '2025-12-05', '2026-11-28'])
   coverage = await coverageMod.refreshSalesCoverage({ systemDay: SYSTEM_DAY })
-  same('窗口外忽略被清理', coverage.ignoreDays, ['2026-11-28'])
+  same('网格起点之前的忽略被清理、窗口外的过去天留住', coverage.ignoreDays, ['2025-12-05', '2026-11-28'])
+  same('覆盖窗口外的忽略也能上色', coverage.dayStatus.find((item) => item.day === '2025-12-05').state, 'ignored')
+  await ledger.addSalesLedgerIgnore([])
 }
 
 // —— 3. 存储窗口 16 个月 ——
@@ -401,6 +407,35 @@ console.log('\n补入更早的历史')
     beforeShard.rows.map((row) => row[3]),
   )
   same('补入后 · 只多了 11-02', afterShard.rows.map((row) => row[4]), ['2026-11-01', '2026-11-02'])
+}
+
+// —— 7.6 缺口与超前提示（启用窗口内还缺哪些天） ——
+console.log('\n缺口与超前提示')
+{
+  const gapsMod = await server.ssrLoadModule('/src/data/ledgerGaps.js')
+  await ledger.clearSalesLedger()
+  await ledger.writeSalesLedgerIgnore([])
+  await mergeDays(['2026-11-01', '2026-11-02', '2026-12-01'])
+  const gaps = await gapsMod.readLedgerGaps('2026-12-02')
+  same('缺口 · 只在湖的起点之后数', [gaps.from, gaps.to], ['2026-11-03', '2026-12-02'])
+  same('缺口 · 天数', gaps.count, 29)
+  same('缺口 · 没有晚于数据日的天', gaps.lateDays, [])
+
+  await ledger.addSalesLedgerIgnore(['2026-11-03'])
+  const ignored = await gapsMod.readLedgerGaps('2026-12-02')
+  same('缺口 · 忽略的天不再报', [ignored.count, ignored.from], [28, '2026-11-04'])
+  await ledger.removeSalesLedgerIgnore(['2026-11-03'])
+
+  await mergeDays(['2026-12-03'])
+  const late = await gapsMod.readLedgerGaps('2026-12-02')
+  same('超前 · 晚于数据日的天', late.lateDays, ['2026-12-03'])
+  same('超前 · 缺天数不变', late.count, 29)
+
+  same('缺口 · 数据日非法不报', await gapsMod.readLedgerGaps(''), null)
+
+  await ledger.clearSalesLedger()
+  const empty = await gapsMod.readLedgerGaps('2026-12-02')
+  same('缺口 · 湖为空不报', [empty.count, empty.days.length], [0, 0])
 }
 
 // —— 8. 差异对照计算 ——

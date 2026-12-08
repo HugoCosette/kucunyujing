@@ -5,6 +5,7 @@ import { usePurchaseStore } from '@/stores/purchase'
 import { useSourceImport } from '@/composables/useSourceImport'
 import { getStorageSummary, switchSnapshot } from '@/data/persistence'
 import { createSalesLedgerSession, readSalesLedgerSummary } from '@/data/salesLedger'
+import { readLedgerGaps } from '@/data/ledgerGaps'
 import { refreshSalesCoverage } from '@/data/salesCoverage'
 import { readSplitSourceSnapshot } from '@/data/splitSourceSnapshot'
 import { applySourceImport } from '@/utils/applySourceImport'
@@ -70,12 +71,17 @@ export function useSalesLedgerBackfill({ onApplied } = {}) {
       const committed = await session.commit()
       await refreshSalesCoverage()
       const skipped = cutoff?.droppedRows ? `；跳过 ${cutoff.droppedRows} 行当天未完成数据` : ''
+      const gaps = await readLedgerGaps(inventoryStore.dataDate)
+      const late = gaps?.lateDays?.length
+        ? `；其中 ${gaps.lateDays.length} 天晚于数据日，要等数据日追平后才参与计算`
+        : ''
+      const remain = gaps?.count ? `；启用窗口内仍缺 ${gaps.count} 天` : ''
       ElMessage.success(
         !committed
           ? '明细湖没有写入（浏览器禁用了存储或空间不足），请先导出留底'
           : days.length
-            ? `已补入明细湖 ${days.length} 天${skipped}；主面板数字要等下次正常导入才更新`
-            : `文件里没有可并入的完整天${skipped}；主面板数字要等下次正常导入才更新`,
+            ? `已补入明细湖 ${days.length} 天${skipped}${late}${remain}；主面板数字要等下次正常导入才更新`
+            : `文件里没有可并入的完整天${skipped}${remain}；主面板数字要等下次正常导入才更新`,
       )
     } catch (error) {
       ElMessage.error(`并入明细湖失败：${error?.message ?? error}`)
@@ -86,7 +92,7 @@ export function useSalesLedgerBackfill({ onApplied } = {}) {
     }
   }
 
-  function applyDone(summary) {
+  async function applyDone(summary) {
     const { persisted } = applySourceImport(inventoryStore, summary, {
       purchaseStore,
       recompute: true,
@@ -105,14 +111,22 @@ export function useSalesLedgerBackfill({ onApplied } = {}) {
     const skipped = summary.ledgerCutoff?.droppedRows ?? 0
     const merged = added + replaced > 0
     const skippedText = skipped ? `跳过 ${skipped} 行当天未完成数据` : ''
+    // 补导之后仍然缺 / 仍然超前：让人知道还差哪一段，不用自己翻日历
+    const gaps = await readLedgerGaps(summary.dataDate)
+    const remainText = gaps?.count
+      ? `；启用窗口内仍缺 ${gaps.count} 天（${gaps.from} ~ ${gaps.to}），可再补一份含这几天的明细`
+      : ''
+    const lateText = gaps?.lateDays?.length
+      ? `；湖内另有 ${gaps.lateDays.length} 天晚于数据日，只存档、不参与计算`
+      : ''
     ElMessage.success(
       merged
         ? `补导完成：明细湖补入 ${added} 天${replaced ? `、覆盖 ${replaced} 天` : ''}${
             skippedText ? `、${skippedText}` : ''
-          }，主面板与销售表已按最新明细重算`
+          }，主面板与销售表已按最新明细重算${remainText}${lateText}`
         : skipped
-          ? `补导完成：文件里没有可并入的完整天（${skippedText}），主面板已按现有明细重算`
-          : '补导完成：文件里没有新的日期，主面板已按现有明细重算',
+          ? `补导完成：文件里没有可并入的完整天（${skippedText}），主面板已按现有明细重算${remainText}${lateText}`
+          : `补导完成：文件里没有新的日期，主面板已按现有明细重算${remainText}${lateText}`,
     )
   }
 
@@ -194,7 +208,7 @@ export function useSalesLedgerBackfill({ onApplied } = {}) {
       }
       if (data.type === 'done') {
         finish()
-        applyDone(data.summary)
+        void applyDone(data.summary)
       }
     }
     worker.onerror = (event) => {

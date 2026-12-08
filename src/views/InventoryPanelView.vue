@@ -1,5 +1,5 @@
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useRouter } from 'vue-router'
 import {
@@ -25,6 +25,7 @@ import TableHeaderHint from '@/components/TableHeaderHint.vue'
 import VirtualList from '@/components/VirtualList.vue'
 import { useSourceImport } from '@/composables/useSourceImport'
 import { useSplitImport } from '@/composables/useSplitImport'
+import { showImportToast } from '@/composables/useImportToast'
 import { useInventoryStore } from '@/stores/inventory'
 import { useInventoryViewStore } from '@/stores/inventoryView'
 import { usePurchaseStore } from '@/stores/purchase'
@@ -248,44 +249,7 @@ function handleDialogPlannedDraft(value) {
   updatePlannedDraft(item.id, value)
 }
 
-// 导入 / 添加成功提示（带进度条）。action 有值时 toast 里带一个按钮，并把停留时间延长到 8 秒。
-const importToast = reactive({ visible: false, message: '', progress: 100, actionLabel: '' })
-let importToastTimer = null
-let importToastStart = 0
-let importToastAction = null
-
-function hideImportToast() {
-  if (importToastTimer) {
-    clearInterval(importToastTimer)
-    importToastTimer = null
-  }
-  importToast.visible = false
-  importToast.actionLabel = ''
-  importToastAction = null
-}
-
-function showImportToast(message, action = null) {
-  if (importToastTimer) clearInterval(importToastTimer)
-  importToastAction = action?.handler ?? null
-  importToast.actionLabel = action?.label ?? ''
-  importToast.message = message
-  importToast.progress = 100
-  importToast.visible = true
-  importToastStart = Date.now()
-  const duration = importToast.actionLabel ? 8000 : 5000
-  importToastTimer = setInterval(() => {
-    const elapsed = Date.now() - importToastStart
-    const remaining = Math.max(0, 1 - elapsed / duration)
-    importToast.progress = remaining * 100
-    if (elapsed >= duration) hideImportToast()
-  }, 50)
-}
-
-function runImportToastAction() {
-  const action = importToastAction
-  hideImportToast()
-  action?.()
-}
+// 导入 / 添加成功提示（带进度条）在全局组件 ImportToast，这里只负责发起。
 
 // 添加成功后：新 SKU 会按品名聚合排序（没有动销数据时还会沉到列表末尾），
 // 必须主动滚到该行并短暂高亮，否则用户会以为没有加上。
@@ -1355,7 +1319,6 @@ onBeforeUnmount(() => {
   productTransitionTimers.forEach((timer) => clearTimeout(timer))
   if (filterDebounceTimer) clearTimeout(filterDebounceTimer)
   if (tableScrollFrame) cancelAnimationFrame(tableScrollFrame)
-  if (importToastTimer) clearInterval(importToastTimer)
   if (highlightTimer) clearTimeout(highlightTimer)
   if (lockedHintTimer) clearTimeout(lockedHintTimer)
   tableResizeObserver?.disconnect()
@@ -1923,13 +1886,13 @@ const ledgerPill = computed(() => {
     return {
       text: '销售表已完备 ✓',
       tone: 'is-ok',
-      title: `明细湖覆盖 ${range}，期望窗口 ${window} 内没有缺口${ignored}（点击查看一年覆盖）`,
+      title: `明细湖覆盖 ${range}，期望窗口 ${window} 内没有缺口${ignored}（点击查看销售日历）`,
     }
   }
   return {
-    text: `销售表缺 ${one.missingCount} 天，请导入`,
+    text: `销售表缺 ${one.missingCount} 天，去补导`,
     tone: 'is-warn',
-    title: `明细湖覆盖 ${range}；期望窗口 ${window} 内缺 ${one.missingCount} 天（点击查看一年覆盖）`,
+    title: `明细湖覆盖 ${range}；期望窗口 ${window} 内缺 ${one.missingCount} 天（点击进「销售表 → 销售明细湖」补导）`,
   }
 })
 
@@ -1991,6 +1954,20 @@ async function handleSourcesImported(summary, diff) {
       `另有 ${window.archivedRows} 行早于 ${window.activeFrom} 的明细已存档，不参与计算`,
     )
   }
+  // 隔几天才导一次时，启用窗口里可能还缺几天：它们按 0 计，会压低加权月销量
+  const gaps = summary.ledgerGaps
+  if (gaps?.count > 0) {
+    messages.push(
+      `启用窗口内仍缺 ${gaps.count} 天（${gaps.from} ~ ${gaps.to}），这些天按 0 计；` +
+        '可到「销售表 → 销售明细湖 → 补导销售表」补上',
+    )
+  }
+  // 湖里比数据日新的天（种子 / 补导带上来的）只存档，数据日追平后才参与计算
+  if (Array.isArray(gaps?.lateDays) && gaps.lateDays.length) {
+    messages.push(
+      `湖内另有 ${gaps.lateDays.length} 天晚于数据日（至 ${gaps.lateDays[gaps.lateDays.length - 1]}），只存档、不参与计算`,
+    )
+  }
   // 调试模式下放行了一次回退：把「数据日 X → Y」写进提示，避免人以为数据导错了
   if (summary.dataDateRollback) {
     messages.push(`调试模式：数据日 ${summary.dataDateRollback.from} → ${summary.dataDateRollback.to}`)
@@ -2024,27 +2001,6 @@ async function handleSourcesImported(summary, diff) {
 
 <template>
   <main class="inventory-page">
-    <div v-if="importToast.visible" class="import-toast">
-      <span class="import-toast__icon" aria-hidden="true">
-        <svg viewBox="0 0 16 16">
-          <path d="M6.5 11.5 3 8l1.06-1.06 2.44 2.44 5.44-5.44L13 5l-6.5 6.5Z" fill="currentColor" />
-        </svg>
-      </span>
-      <span class="import-toast__message" role="status" aria-live="polite">
-        {{ importToast.message }}
-      </span>
-      <button
-        v-if="importToast.actionLabel"
-        type="button"
-        class="import-toast__action"
-        @click="runImportToastAction"
-      >
-        {{ importToast.actionLabel }}
-      </button>
-      <div class="import-toast__progress">
-        <div class="import-toast__progress-bar" :style="{ width: `${importToast.progress}%` }"></div>
-      </div>
-    </div>
     <div class="page-sticky-header">
       <PanelNavigation />
       <div class="page-head">
@@ -2772,88 +2728,6 @@ async function handleSourcesImported(summary, diff) {
   padding: 8px 14px 12px;
   overflow: hidden;
   background: var(--industrial-page);
-}
-
-.import-toast {
-  position: fixed;
-  top: 16px;
-  left: 50%;
-  z-index: 5000;
-  transform: translateX(-50%);
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 320px;
-  max-width: 560px;
-  padding: 12px 16px 10px;
-  color: var(--industrial-text);
-  border: 1px solid #e1f3d8;
-  border-radius: 4px;
-  background: #f0f9eb;
-  box-shadow: 0 4px 12px rgba(34, 57, 69, 0.15);
-  overflow: hidden;
-}
-
-.import-toast__icon {
-  flex: 0 0 auto;
-  width: 16px;
-  height: 16px;
-  color: #67c23a;
-}
-
-.import-toast__icon svg {
-  width: 16px;
-  height: 16px;
-}
-
-.import-toast__message {
-  flex: 1;
-  font-size: 14px;
-  line-height: 1.5;
-  text-align: left;
-}
-
-/* toast 里的动作按钮：与提示同色系、无填充，避免抢走「成功」本身的视觉重量。 */
-.import-toast__action {
-  flex: 0 0 auto;
-  padding: 2px 8px;
-  color: #4e9b34;
-  font-size: 13px;
-  line-height: 1.5;
-  background: transparent;
-  border: 1px solid #b7dfa4;
-  border-radius: 4px;
-  cursor: pointer;
-  transition:
-    color 120ms ease,
-    background 120ms ease,
-    border-color 120ms ease;
-}
-
-.import-toast__action:hover {
-  color: #fff;
-  background: #67c23a;
-  border-color: #67c23a;
-}
-
-.import-toast__action:focus-visible {
-  outline: 2px solid #67c23a;
-  outline-offset: 1px;
-}
-
-.import-toast__progress {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  height: 3px;
-  background: rgba(103, 194, 58, 0.15);
-}
-
-.import-toast__progress-bar {
-  height: 100%;
-  background: #67c23a;
-  transition: width 50ms linear;
 }
 
 .page-sticky-header {

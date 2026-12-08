@@ -18,7 +18,7 @@
 | 规格 | 管什么（口径范围） | 唯一实现 | 人读版 |
 | --- | --- | --- | --- |
 | [滚动备货策略.md](./滚动备货策略.md) | **先读这篇**：四个位置、在途 / 理论 / 预计库存、建议需安排 | `src/purchase/inTransit.js`、`src/utils/inventory.js` | [01-备货与预警](../guides/01-备货与预警.md) |
-| [销售明细湖.md](./销售明细湖.md) | 明细湖：存什么列、按月分片、按日整段替换、存 16 算 13 的三层窗口、回放等价性、一年覆盖日历与缺天忽略、补导重算、数据日回退防护 | `src/data/salesLedger.js`、`src/data/salesCoverage.js`、`src/data/debugMode.js` | [07-销售明细湖](../guides/07-销售明细湖.md) |
+| [销售明细湖.md](./销售明细湖.md) | 明细湖：存什么列、按月分片、按日整段替换、存 16 算 13 的三层窗口、回放等价性、销售日历与缺天忽略、补导重算、数据日回退防护 | `src/data/salesLedger.js`、`src/data/salesCoverage.js`、`src/data/debugMode.js` | [07-销售明细湖](../guides/07-销售明细湖.md) |
 | [数据清洗规则.md](./数据清洗规则.md) | 4 张必选分表（+ 欠货可选）→ 总表 / 销售表，单位换算与汇总 | `tools/cleaning/engine.mjs` | [03-数据导入与清洗](../guides/03-数据导入与清洗.md) |
 | [模式与系数设置.md](./模式与系数设置.md) | 模式判定、系数、预警、评分、补货风险、SPU 分级 | `src/stocking/engine.js`、`scoring.js` | [01-备货与预警](../guides/01-备货与预警.md) |
 | [采购下单流程.md](./采购下单流程.md) | 需安排 → 分订单 → 确认 → 到货，缸规则 | `src/purchase/vat.js`、`resolve.js` | [02-采购下单](../guides/02-采购下单.md) |

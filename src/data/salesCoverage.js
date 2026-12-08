@@ -90,12 +90,10 @@ export function buildSalesCoverage({
   const inWindow = (day) => day >= start && day <= end
 
   // 有数据的天优先：忽略清单里同时有数据的天不算忽略（导入已经补上了）。
-  const ignored = [
-    ...new Set((Array.isArray(ignoreDays) ? ignoreDays : []).filter(inWindow)),
-  ]
-    .filter((day) => !dataDays.has(day))
+  // 不再只留覆盖窗口内的：窗口外的过去天同样是「没数据」，点一下忽略也要能留住。
+  const ignoredRaw = [...new Set(Array.isArray(ignoreDays) ? ignoreDays : [])]
+    .filter((day) => day && day < systemDay && !dataDays.has(day))
     .sort()
-  const ignoredSet = new Set(ignored)
 
   const sortedDataDays = [...dataDays].sort()
   const lakeFrom = sortedDataDays[0] ?? ''
@@ -118,6 +116,10 @@ export function buildSalesCoverage({
   const gridEnd = activeTo > end ? activeTo : end
   const gridDays = windowDays(gridStart, gridEnd)
 
+  // 日历画不到的天（早于网格起点）忽略它没有意义，顺手清掉，免得清单无限增长
+  const ignored = ignoredRaw.filter((day) => day >= gridStart)
+  const ignoredSet = new Set(ignored)
+
   const empty = dataDays.size === 0
   const isActive = (day) => day >= activeFrom && day <= activeTo
   const dayStatus = gridDays.map((day) => {
@@ -125,11 +127,14 @@ export function buildSalesCoverage({
     if (empty) return { day, state: 'none', active }
     if (dataDays.has(day)) return { day, state: 'data', active }
     if (ignoredSet.has(day)) return { day, state: 'ignored', active }
-    return { day, state: inWindow(day) ? 'missing' : 'void', active }
+    // 颜色只讲事实：今天及以后是「还没到」（浅灰），过去的天没有行就是缺（白格），
+    // 不分在不在最近一年 —— 把口径画进颜色会把「真缺了一天」伪装成「这天不存在」。
+    return { day, state: day >= systemDay ? 'void' : 'missing', active }
   })
 
+  // 缺口数字仍只数覆盖窗口内：窗口外的白格是历史没导，不计入「缺 N 天」
   const uncoveredDays = dayStatus
-    .filter((item) => item.state === 'missing')
+    .filter((item) => item.state === 'missing' && inWindow(item.day))
     .map((item) => item.day)
   const coveredCount = dayStatus.filter(
     (item) => (item.state === 'data' || item.state === 'ignored') && item.day >= start && item.day <= end,

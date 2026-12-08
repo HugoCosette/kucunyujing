@@ -688,7 +688,7 @@ function buildReadme({ dayKeys, skus, summary }) {
     )
   }
   lines.push(
-    '- 想看湖区间「往前长」：换成最后一天是 12-03 的那套（`node simulate-daily.mjs --start 2026-11-24 --days 10 --out output/daily-10-to-1203`）。导入后页头胶囊会从 `销售表缺 1 天，请导入` 变成 `销售表已完备 ✓`。',
+    '- 想看湖区间「往前长」：换成最后一天是 12-03 的那套（`node simulate-daily.mjs --start 2026-11-24 --days 10 --out output/daily-10-to-1203`）。导入后页头胶囊会从 `销售表缺 1 天，去补导` 变成 `销售表已完备 ✓`。',
   )
   return `${lines.join('\n')}\n`
 }
