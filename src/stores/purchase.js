@@ -120,10 +120,12 @@ export const usePurchaseStore = defineStore('purchase', () => {
 
   // 确认下单：草稿 → 订单（只追加，不物理删除），同一批共用 batchId。
   // targets: [{ skuId, product, color, entries? }]；返回实际生成的订单与跳过原因。
-  function submitOrders(targets) {
+  function submitOrders(targets, options = {}) {
     const at = nowIso()
     const seed = Date.now().toString(36)
     const batchId = `bt-${seed}`
+    // 桌面离线版没有服务端发号，展示用批次号留空，由历史页按本地顺序派生。
+    const batchCode = String(options.batchCode ?? '').trim()
     const drafts = { ...orders.value.drafts }
     const created = []
     const skipped = []
@@ -151,6 +153,7 @@ export const usePurchaseStore = defineStore('purchase', () => {
         created.push({
           id: `so-${seed}-${created.length + 1}`,
           batchId,
+          batchCode,
           skuId,
           product: String(target?.product ?? '').trim(),
           color: String(target?.color ?? '').trim(),
@@ -180,7 +183,7 @@ export const usePurchaseStore = defineStore('purchase', () => {
 
     if (!created.length) return { batchId, at, items: [], skipped }
     commitOrders({ ...orders.value, drafts, orders: [...orders.value.orders, ...created] })
-    return { batchId, at, items: created, skipped }
+    return { batchId, batchCode, at, items: created, skipped }
   }
 
   // 批量撤销：保留流水（status=cancelled），一次提交；导入后自动作废也复用这里。

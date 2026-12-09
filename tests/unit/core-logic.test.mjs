@@ -314,6 +314,20 @@ ok('TC-G06', '专属品显式切「自动」→ 按普通模式备货', () => {
   eq(Boolean(result.coefficients), true, '取到流通品系数')
 })
 
+ok('TC-G07', '批次号：服务端发号优先，老数据回退本地派生', () => {
+  const base = { skuId: 'S1', product: '布', color: '黑', factoryName: '染厂A', quantity: 10, status: 'active' }
+  const orders = [
+    { ...base, id: 'o1', batchId: 'bt-a', batchCode: 'PO-20261209-07', submittedAt: '2026-12-09T10:00:00.000Z' },
+    { ...base, id: 'o2', batchId: 'bt-a', batchCode: 'PO-20261209-07', submittedAt: '2026-12-09T10:00:00.000Z' },
+    { ...base, id: 'o3', batchId: 'bt-b', submittedAt: '2026-12-09T09:00:00.000Z' },
+  ]
+  const { batches } = buildOrderHistory(orders)
+  const issued = batches.find((batch) => batch.batchId === 'bt-a')
+  const legacy = batches.find((batch) => batch.batchId === 'bt-b')
+  eq(issued.code, 'PO-20261209-07', '服务端批次号原样使用')
+  eq(/^PO-\d{8}-\d{2}$/.test(legacy.code), true, '老订单仍按本地顺序派生')
+})
+
 console.log('\n================ TEST SUMMARY ================')
 console.log(`TOTAL: ${passed + failed}  PASS: ${passed}  FAIL: ${failed}`)
 if (failures.length) {

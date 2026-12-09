@@ -166,6 +166,13 @@ function summarize(rows, base) {
  */
 export function buildOrderHistory(orders) {
   const rows = (orders ?? []).map(rowOf).filter((row) => row.batchId)
+  // 服务端发号的展示批次号：按 batchId 记一份，派生时优先用（老订单没有这个字段）。
+  const codeByBatch = new Map()
+  for (const order of orders ?? []) {
+    const key = text(order.batchId)
+    const code = text(order.batchCode)
+    if (key && code && !codeByBatch.has(key)) codeByBatch.set(key, code)
+  }
   const grouped = new Map()
   for (const row of rows) {
     const list = grouped.get(row.batchId) ?? []
@@ -203,7 +210,9 @@ export function buildOrderHistory(orders) {
     const day = localDayOf(batch.submittedAt).replace(/-/g, '') || '00000000'
     const sequence = (dayCounters.get(day) ?? 0) + 1
     dayCounters.set(day, sequence)
-    batch.code = `PO-${day.replace(/-/g, '')}-${String(sequence).padStart(2, '0')}`
+    // 服务端发过号就用它（两台电脑同时确认也不会撞号）；老数据没有 batchCode 才按本地顺序派生。
+    const issued = codeByBatch.get(batch.batchId)
+    batch.code = issued || `PO-${day.replace(/-/g, '')}-${String(sequence).padStart(2, '0')}`
   }
 
   const months = [...new Set(batches.map((batch) => batch.month).filter(Boolean))].sort((a, b) =>

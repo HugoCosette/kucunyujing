@@ -247,6 +247,8 @@ function normalizeOrder(order, index) {
   return {
     id: text(order.id) || `so-${index + 1}`,
     batchId: text(order.batchId),
+    // 服务端发号的展示用批次号（PO-20261209-01）；老订单没有这个字段，历史页会按本地顺序派生。
+    batchCode: text(order.batchCode),
     skuId,
     product: text(order.product),
     color: text(order.color),
