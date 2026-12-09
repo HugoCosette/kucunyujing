@@ -24,6 +24,7 @@ import {
 } from './serialize.js'
 import { primeInventoryState } from '@/stores/inventory'
 import { defaultSkuAliases } from '@/data/inventoryItems'
+import { pushActiveSnapshot, pushPlans } from '../cloud/sync.js'
 
 // 持久化的业务口径：事实层（导入数据）生成快照，计划层（需安排）按 skuId 单独存，
 // 两者加载时重新挂接，互不覆盖。写入一律先落 IndexedDB，不做任何 localStorage 兜底。
@@ -96,6 +97,7 @@ export function setWorkspaceRecord(record) {
   workspace.plans = next.plans
   workspace.undoHistory = next.undoHistory
   workspace.updatedAt = next.updatedAt
+  seedPlanBaseline(next.plans, next.undoHistory)
   ready = true
   return getWorkspace()
 }
@@ -123,6 +125,10 @@ export async function flushWorkspace() {
 
 // 需安排的四个写入口（批量补货 / 行内采纳 / 撤销 / 下单页撤销）统一调这里：
 // 只序列化「需安排 + 撤销快照」，几千条以内，不需要进 Worker。
+// 上次已推到云端的计划层快照，用来算出变化的 skuId（细粒度同步，不整份覆盖）。
+let pushedPlans = null
+let pushedUndo = null
+
 export function schedulePlanPersist(store) {
   if (store) planStore = store
   if (!planStore || !isIndexedDbAvailable()) return
@@ -133,7 +139,53 @@ export function schedulePlanPersist(store) {
   workspaceTimer = window.setTimeout(() => {
     workspaceTimer = 0
     void flushWorkspace()
+    pushPlanDiffToCloud()
   }, 400)
+}
+
+// 只推送变化的 skuId：改变 / 新增的写值，删除的放进 clearSkus。
+// 这样两个账号同时采纳不同 SKU 时互不覆盖（云端按 skuId  UPSERT）。
+function pushPlanDiffToCloud() {
+  const plans = { ...workspace.plans }
+  const undo = { ...workspace.undoHistory }
+  const changedPlans = {}
+  const changedUndo = {}
+  const clearSkus = new Set()
+
+  const keys = new Set([
+    ...Object.keys(pushedPlans ?? {}),
+    ...Object.keys(plans),
+    ...Object.keys(pushedUndo ?? {}),
+    ...Object.keys(undo),
+  ])
+  for (const skuId of keys) {
+    const planValue = plans[skuId]
+    const undoValue = undo[skuId]
+    const hadPlan = Object.prototype.hasOwnProperty.call(pushedPlans ?? {}, skuId)
+    const hadUndo = Object.prototype.hasOwnProperty.call(pushedUndo ?? {}, skuId)
+
+    if (planValue !== undefined || undoValue !== undefined) {
+      if (planValue !== undefined && planValue !== (pushedPlans ?? {})[skuId]) {
+        changedPlans[skuId] = planValue
+      }
+      if (undoValue !== undefined && JSON.stringify(undoValue) !== JSON.stringify((pushedUndo ?? {})[skuId])) {
+        changedUndo[skuId] = undoValue
+      }
+    } else if (hadPlan || hadUndo) {
+      clearSkus.add(skuId)
+    }
+  }
+
+  pushedPlans = { ...plans }
+  pushedUndo = JSON.parse(JSON.stringify(undo))
+  if (!Object.keys(changedPlans).length && !Object.keys(changedUndo).length && !clearSkus.size) return
+  pushPlans(changedPlans, changedUndo, [...clearSkus])
+}
+
+// 启动时以云端拉取到的 workspace 作为 diff 基线，避免把已存在的数据误判成新增。
+export function seedPlanBaseline(plans, undoHistory) {
+  pushedPlans = { ...(plans ?? {}) }
+  pushedUndo = JSON.parse(JSON.stringify(undoHistory ?? {}))
 }
 
 // ---------------------------------------------------------------------------
@@ -258,6 +310,9 @@ async function runFactJob() {
 
     workspace.activeSnapshotId = id
     await flushWorkspace()
+    // 「当前用哪份快照」必须单独同步：它不在 plans/undoHistory 的细粒度表里，
+    // 漏推的话别人和刷新后的自己都不知道该用哪份，只能退回种子数据。
+    pushActiveSnapshot(id)
     await pruneSnapshots()
     lastError = null
     snapshotId = id
@@ -323,6 +378,7 @@ export async function hydrateFromStorage() {
   workspace.plans = record.plans
   workspace.undoHistory = record.undoHistory
   workspace.updatedAt = record.updatedAt
+  seedPlanBaseline(record.plans, record.undoHistory)
 
   const importState = await readImportState()
   const hasPlans = Object.keys(record.plans).length > 0
@@ -378,6 +434,7 @@ export async function switchSnapshot(snapshotId) {
   if (!record) throw new Error('快照不存在或已被清理')
   workspace.activeSnapshotId = snapshotId
   await flushWorkspace()
+  pushActiveSnapshot(snapshotId)
   return record
 }
 

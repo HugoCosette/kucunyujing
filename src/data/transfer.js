@@ -9,6 +9,7 @@ import {
   writeSnapshot,
 } from './repo.js'
 import { STORE_SALES_LEDGER, dbClear, dbGetAll, dbPut } from './db.js'
+import { pushClearShards, pushDrafts, pushOrders, pushShard } from '@/cloud/sync.js'
 import { flushWorkspace, getWorkspace, setWorkspaceRecord } from './persistence.js'
 import {
   DOC_KEY_SALES_LEDGER_IGNORE,
@@ -139,14 +140,28 @@ export async function importAllData(text) {
   if (payload.cleaningDictionary) {
     await writeCleaningDictionaryOverride(payload.cleaningDictionary)
   }
-  if (payload.orders) await writeDocument(DOC_KEY_ORDERS, payload.orders)
+  if (payload.orders) {
+    await writeDocument(DOC_KEY_ORDERS, payload.orders)
+    // 订单走细粒度表，writeDocument 的整份推送被短路了；不显式推一次，
+    // 备份恢复就只恢复到这台机器，刷新后又被云端旧数据盖回去。
+    if (Array.isArray(payload.orders.orders) && payload.orders.orders.length) {
+      pushOrders(payload.orders.orders)
+    }
+    for (const [skuId, entries] of Object.entries(payload.orders.drafts ?? {})) {
+      pushDrafts(skuId, entries)
+    }
+  }
   if (payload.importState) await writeDocument(DOC_KEY_IMPORT_STATE, payload.importState)
 
   // 明细湖：先清再写，避免旧分片残留（分片按月份为键，不清的话没被覆盖的月份会留着）。
   if (payload.salesLedger) {
     await dbClear(STORE_SALES_LEDGER)
+    // 明细湖分片是直接写 IndexedDB 的，必须显式推云，否则恢复后只有本机有。
+    if ((payload.salesLedger.shards ?? []).length) pushClearShards()
     for (const shard of payload.salesLedger.shards ?? []) {
-      await dbPut(STORE_SALES_LEDGER, { ...shard, rows: fromBase64(shard.rows) })
+      const record = { ...shard, rows: fromBase64(shard.rows) }
+      await dbPut(STORE_SALES_LEDGER, record)
+      pushShard(record)
     }
     if (payload.salesLedger.index) {
       await writeDocument(DOC_KEY_SALES_LEDGER_INDEX, payload.salesLedger.index)

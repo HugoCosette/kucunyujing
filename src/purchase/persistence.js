@@ -1,5 +1,13 @@
 import fileSettings from './settings.json'
 import fileOrders from './orders.json'
+import {
+  flushNow,
+  logDiag,
+  pushDrafts,
+  pushOrders,
+  pushSetting,
+  pushSubmitOrder,
+} from '../cloud/sync.js'
 import { normalizeOrders, normalizeSettings } from './validate.js'
 import { defaultSkuAliases } from '@/data/inventoryItems'
 import { DOC_KEY_ORDERS, writeDocument } from '@/data/repo.js'
@@ -142,6 +150,8 @@ export function getOrders() {
 
 export function setOrdersRuntime(orders) {
   currentOrders = normalizePurchaseOrders(orders)
+  // 启动时以读回的文档作为 diff 基线，避免把已有订单误判成"新增"推上去。
+  seedOrderBaseline(currentOrders)
   return currentOrders
 }
 
@@ -150,23 +160,82 @@ export async function saveSettings(settings) {
   const next = normalizeSettings({ ...settings, updatedAt: new Date().toISOString() })
   currentSettings = next
   writeCache(SETTINGS_STORAGE_KEY, next)
+  pushSetting(SETTINGS_STORAGE_KEY, next)
   const written = await writeJsonFile(SETTINGS_SAVE_ENDPOINT, next)
   return { settings: next, written }
 }
 
+// 上次已推到云端的订单 / 草稿快照，用来做细粒度 diff（不整份覆盖）。
+let pushedOrders = null
+let pushedDrafts = null
+
+export function seedOrderBaseline(orders) {
+  pushedOrders = { ...(orders?.orders ?? []) }
+  pushedDrafts = JSON.parse(JSON.stringify(orders?.drafts ?? {}))
+}
+
+// 把订单变化推到云端：改动的按 id 更新，删除的按 id 删；草稿按 skuId 覆盖。
+// 确认下单那一次由 submitOrders 走 pushSubmitOrder 原子通道，这里跳过（submit: true）。
+function pushOrderDiff(next, { submit = false, submittedSkus = [] } = {}) {
+  if (submit) {
+    pushSubmitOrder(next.orders ?? [], submittedSkus)
+    pushedOrders = { ...(next.orders ?? []) }
+    pushedDrafts = JSON.parse(JSON.stringify(next.drafts ?? {}))
+    return
+  }
+
+  const currentById = new Map((next.orders ?? []).map((o) => [String(o.id), o]))
+  const previousById = new Map((pushedOrders ?? []).map((o) => [String(o.id), o]))
+  const updates = []
+  const deleteIds = []
+  for (const [id, order] of currentById) {
+    if (JSON.stringify(order) !== JSON.stringify(previousById.get(id))) updates.push(order)
+  }
+  for (const id of previousById.keys()) if (!currentById.has(id)) deleteIds.push(id)
+
+  for (const [skuId, entries] of Object.entries(next.drafts ?? {})) {
+    if (JSON.stringify(entries) !== JSON.stringify((pushedDrafts ?? {})[skuId])) {
+      pushDrafts(skuId, entries)
+    }
+  }
+  for (const skuId of Object.keys(pushedDrafts ?? {})) {
+    if (!Object.prototype.hasOwnProperty.call(next.drafts ?? {}, skuId)) pushDrafts(skuId, [])
+  }
+
+  pushedOrders = { ...(next.orders ?? []) }
+  pushedDrafts = JSON.parse(JSON.stringify(next.drafts ?? {}))
+  if (updates.length || deleteIds.length) pushOrders(updates, deleteIds)
+}
+
 // 保存：先更新运行时，再落 IndexedDB（唯一真相），开发态顺手写回 src/purchase/orders.dev.json。
 // persisted=false 表示本机数据没存住（例如隐私模式禁用 IndexedDB），调用方要提示用户。
-export async function saveOrders(orders) {
+export async function saveOrders(orders, options = {}) {
   const next = normalizePurchaseOrders({ ...orders, updatedAt: new Date().toISOString() })
+  const previous = currentOrders
   currentOrders = next
   writeCache(ORDERS_STORAGE_KEY, next, { limit: ORDERS_CACHE_LIMIT })
   const persisted = await persistOrdersDocument(next)
   const written = await writeJsonFile(ORDERS_SAVE_ENDPOINT, next)
+  // 首次运行还没有基线：用上一次运行时（种子 / 拉升时的文档）作为对比起点。
+  if (pushedOrders === null && previous) seedOrderBaseline(previous)
+  pushOrderDiff(next, options)
   return { orders: next, written, persisted }
 }
 
-async function persistOrdersDocument(orders) {
-  try {
+// 删除订单：不等"差异比对"，直接把要删的 id 推上去并立刻冲刷。
+// 差异比对依赖 pushedOrders 基线，一旦基线被别处的写入刷新过，
+// 这次删除就会被判成"没有变化"而永远不上云（表现：本机删了，别人还在）。
+export async function syncOrderDeletion(ids = []) {
+  const list = [...new Set((ids ?? []).filter(Boolean).map(String))]
+  if (!list.length) return true
+  logDiag('delete-request', list.join(','))
+  pushOrders([], list)
+  const ok = await flushNow()
+  if (!ok) logDiag('delete-unsynced', list.join(','))
+  return ok
+}
+
+async function persistOrdersDocument(orders) {  try {
     await writeDocument(DOC_KEY_ORDERS, orders)
     return true
   } catch (error) {

@@ -1,4 +1,5 @@
 import fileProfiles from './config.json'
+import { pushSetting } from '../cloud/sync.js'
 import { createDefaultConfig } from './defaults.js'
 import { getActiveProfile, normalizeConfig, normalizeProfileFile } from './validate.js'
 
@@ -97,6 +98,7 @@ export async function saveProfiles(profiles) {
   const next = normalizeProfileFile({ ...profiles, updatedAt: new Date().toISOString() })
   currentProfiles = next
   writeCache(next)
+  pushSetting(CONFIG_STORAGE_KEY, next)
   const written = await writeProfilesFile(next)
   return { profiles: next, config: getActiveProfile(next).config, written }
 }

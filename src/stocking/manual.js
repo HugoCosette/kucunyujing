@@ -1,4 +1,5 @@
 import fileManual from './manualSkus.json'
+import { pushSetting } from '../cloud/sync.js'
 import { normalizeConfig } from './validate.js'
 
 // 手动清单：唯一标识 → { modeId, coefficients }。
@@ -117,6 +118,7 @@ export async function saveManualSkus(manual, config) {
   )
   currentManual = next
   writeCache(next)
+  pushSetting(MANUAL_STORAGE_KEY, next)
   const written = await writeManualFile(next)
   return { manual: next, written }
 }

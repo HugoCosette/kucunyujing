@@ -88,17 +88,24 @@ export const usePurchaseStore = defineStore('purchase', () => {
     if (ordersSaveTimer) clearTimeout(ordersSaveTimer)
     ordersSaveTimer = window.setTimeout(() => {
       ordersSaveTimer = 0
-      void saveOrders(orders.value).then((result) => {
+      const options = pendingSubmit ?? {}
+      pendingSubmit = null
+      void saveOrders(orders.value, options).then((result) => {
         if (result?.persisted === false) reportOrderSaveFailure()
       })
     }, 400)
   }
 
+  // 确认下单时设置：下一次落盘走原子通道（订单 + 清草稿 + 清需安排/撤销快照）。
+  let pendingSubmit = null
+
   async function flushOrders() {
-    if (!ordersSaveTimer) return
+    if (!ordersSaveTimer && !pendingSubmit) return
     clearTimeout(ordersSaveTimer)
     ordersSaveTimer = 0
-    const result = await saveOrders(orders.value)
+    const options = pendingSubmit ?? {}
+    pendingSubmit = null
+    const result = await saveOrders(orders.value, options)
     if (result?.persisted === false) reportOrderSaveFailure()
     return result
   }
@@ -180,6 +187,8 @@ export const usePurchaseStore = defineStore('purchase', () => {
 
     if (!created.length) return { batchId, at, items: [], skipped }
     commitOrders({ ...orders.value, drafts, orders: [...orders.value.orders, ...created] })
+    // 提交下单：标记下一次落盘走原子通道，清掉这些 SKU 的草稿 / 需安排 / 撤销快照。
+    pendingSubmit = { submit: true, submittedSkus: [...new Set(created.map((o) => o.skuId))] }
     return { batchId, at, items: created, skipped }
   }
 

@@ -296,6 +296,8 @@ function submitRows(targets) {
   const submitted = new Set(result.items.map((item) => item.skuId))
   for (const skuId of submitted) clearPlannedFor(skuId)
   schedulePlanPersist(inventoryStore)
+  // 确认下单走原子通道：订单入库 + 清草稿 + 清这些 SKU 的需安排/撤销快照一次完成。
+  // plans/undo 的清理由提交事务负责，这里不再单独推 workspace。
   void purchaseStore.flushOrders()
   lastBatch.value = {
     batchId: result.batchId,

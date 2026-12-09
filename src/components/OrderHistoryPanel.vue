@@ -7,17 +7,17 @@ import {
   filterHistory,
   formatHistoryKg,
   formatHistoryMoment,
-  percentText,
   vatTextOf,
 } from '@/purchase/history'
 import { exportOrderWorkbook } from '@/purchase/historyExport'
+import { syncOrderDeletion } from '@/purchase/persistence'
 import { businessMonthKey, businessTodayKey } from '@/utils/businessClock'
 
 // 下单历史：标准订单列表的形制——单一表头 + 批次分组带 + 分订单行。
 // 分组带是一整条横带（不重复表头），点它整组收放；子行只有一套列，不再套第二张表。
 // 所有数字由订单流水派生；物理删除会同步移除该单的到货 / 改单记录。
 // 它是「采购下单」页的子面板（`/purchase/history`），外壳与标签页由 PurchaseOrderView 提供。
-const COLUMN_COUNT = 13
+const COLUMN_COUNT = 10
 
 const purchaseStore = usePurchaseStore()
 
@@ -119,13 +119,6 @@ function toggleAll() {
   expandedKeys.value = allExpanded.value ? new Set() : new Set(batches.value.map((b) => b.key))
 }
 
-// 状态一律用「圆点 + 文字」：满屏彩块会让人找不到重点。
-function stateTone(entry) {
-  if (entry.cancelled) return 'cancelled'
-  if (entry.orderCount && entry.cancelledCount === entry.orderCount) return 'cancelled'
-  return entry.receiveState
-}
-
 function ordersForBatch(batchId) {
   const key = String(batchId ?? '').trim()
   return (purchaseStore.orders?.orders ?? []).filter(
@@ -146,10 +139,10 @@ function deletionImpact(orders) {
   )
   const relatedRecords =
     receiptCount || revisionCount
-      ? `关联的 ${receiptCount} 条到货记录和 ${revisionCount} 条改单记录也会一并永久删除。`
+      ? `关联的 ${receiptCount} 条到货记录和 ${revisionCount} 条改单记录也会一并删除。`
       : ''
   const stockEffect = activeOrders.length
-    ? '删除后会从下单统计中移除。'
+    ? '删除后会从下单统计中移除，全团队的下单记录里同时消失（云端保留删除痕迹可追溯）。'
     : '这些订单已作废，删除历史记录不会再次回补需安排。'
   const receivedEffect =
     received > 0
@@ -163,9 +156,9 @@ async function handleDeleteOrder(row) {
   if (!order) return
   try {
     await ElMessageBox.confirm(
-      `确定永久删除「${row.product || row.skuId} ${row.color} · ${row.factoryName}」？\n${deletionImpact([order])}`,
+      `确定删除「${row.product || row.skuId} ${row.color} · ${row.factoryName}」？\n${deletionImpact([order])}`,
       '删除分订单',
-      { type: 'warning', confirmButtonText: '永久删除', cancelButtonText: '取消' },
+      { type: 'warning', confirmButtonText: '删除（全团队）', cancelButtonText: '取消' },
     )
   } catch {
     return
@@ -176,7 +169,10 @@ async function handleDeleteOrder(row) {
     return
   }
   void purchaseStore.flushOrders()
-  ElMessage.success('分订单及关联数据已删除')
+  const synced = await syncOrderDeletion([row.id])
+  ElMessage[synced ? 'success' : 'warning'](
+    synced ? '分订单及关联数据已删除' : '本机已删除，但没同步到云端，请检查网络后重试',
+  )
 }
 
 async function handleDeleteBatch(batch) {
@@ -184,9 +180,9 @@ async function handleDeleteBatch(batch) {
   if (!orders.length) return
   try {
     await ElMessageBox.confirm(
-      `确定永久删除批次「${batch.code}」及其全部 ${orders.length} 张分订单？\n${deletionImpact(orders)}\n同日剩余批次号会按现有流水重新顺排。`,
+      `确定删除批次「${batch.code}」及其全部 ${orders.length} 张分订单？\n${deletionImpact(orders)}\n同日剩余批次号会重新顺排。`,
       '删除总订单',
-      { type: 'warning', confirmButtonText: '永久删除整批', cancelButtonText: '取消' },
+      { type: 'warning', confirmButtonText: '删除整批（全团队）', cancelButtonText: '取消' },
     )
   } catch {
     return
@@ -197,7 +193,12 @@ async function handleDeleteBatch(batch) {
     return
   }
   void purchaseStore.flushOrders()
-  ElMessage.success(`已删除批次及 ${removed.length} 张分订单`)
+  const synced = await syncOrderDeletion(removed.map((order) => order.id))
+  ElMessage[synced ? 'success' : 'warning'](
+    synced
+      ? `已删除批次及 ${removed.length} 张分订单`
+      : `本机已删除 ${removed.length} 张分订单，但没同步到云端，请检查网络后重试`,
+  )
 }
 
 function handleExport() {
@@ -280,9 +281,6 @@ function handleExport() {
           <col style="width: 94px" />
           <col style="width: 84px" />
           <col style="width: 84px" />
-          <col style="width: 100px" />
-          <col style="width: 84px" />
-          <col style="width: 104px" />
           <col />
           <col style="width: 84px" />
         </colgroup>
@@ -296,9 +294,6 @@ function handleExport() {
             <th class="is-num">下单（kg）</th>
             <th class="is-num">已到货</th>
             <th class="is-num">待收</th>
-            <th>进度</th>
-            <th>状态</th>
-            <th class="is-num">到货 / 改动</th>
             <th>备注</th>
             <th>操作</th>
           </tr>
@@ -324,30 +319,15 @@ function handleExport() {
               <td class="is-num" :class="{ 'cell-dim': !(batch.pending > 0) }">
                 {{ formatHistoryKg(batch.pending) }}
               </td>
-              <td>
-                <span class="progress-value">{{ percentText(batch.progress) }}</span>
-              </td>
-              <td>
-                <span class="state" :class="`state--${stateTone(batch)}`">
-                  <i aria-hidden="true" />{{ batch.stateLabel }}
-                </span>
-              </td>
-              <td>
-                <div class="cell-rec">
-                  <span v-if="batch.receiptCount">{{ batch.receiptCount }} 笔</span>
-                  <span v-if="batch.voidedReceiptCount" class="rec-warn">撤 {{ batch.voidedReceiptCount }}</span>
-                  <span v-if="batch.revisionCount" class="rec-warn">改 {{ batch.revisionCount }}</span>
-                </div>
-              </td>
               <td />
               <td class="history-action-cell">
                 <button
                   type="button"
-                  class="btn btn--text btn--sm history-delete"
+                  class="btn btn--sm history-delete"
                   aria-label="删除整个批次"
                   @click.stop="handleDeleteBatch(batch)"
                 >
-                  删批次
+                  删除本批
                 </button>
               </td>
             </tr>
@@ -373,28 +353,13 @@ function handleExport() {
                 <td class="is-num" :class="{ 'cell-dim': !(row.pending > 0) }">
                   {{ row.cancelled ? '—' : formatHistoryKg(row.pending) }}
                 </td>
-                <td>
-                  <span class="progress-value">{{ row.cancelled ? '—' : percentText(row.progress) }}</span>
-                </td>
-                <td>
-                  <span class="state" :class="`state--${stateTone(row)}`">
-                    <i aria-hidden="true" />{{ row.stateLabel }}
-                  </span>
-                </td>
-                <td>
-                  <div class="cell-rec">
-                    <span v-if="row.receiptCount">{{ row.receiptCount }} 笔</span>
-                    <span v-if="row.voidedReceiptCount" class="rec-warn">撤 {{ row.voidedReceiptCount }}</span>
-                    <span v-if="row.revisionCount" class="rec-warn">改 {{ row.revisionCount }}</span>
-                  </div>
-                </td>
                 <td class="cell-note" :title="row.note">{{ row.note }}</td>
                 <td class="history-action-cell">
                   <button
                     type="button"
-                    class="btn btn--text btn--sm history-delete"
+                    class="btn btn--sm history-delete"
                     :aria-label="`删除 ${row.product || row.skuId} 的分订单`"
-                    @click="handleDeleteOrder(row)"
+                    @click.stop="handleDeleteOrder(row)"
                   >
                     删除
                   </button>
@@ -476,7 +441,21 @@ function handleExport() {
 }
 
 .history-delete {
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--industrial-danger, #b5473c);
+  border-radius: 4px;
+  background: transparent;
   color: var(--industrial-danger, #b5473c);
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.history-delete:hover {
+  background: var(--industrial-danger, #b5473c);
+  color: #fff;
 }
 
 .history-scroll {
@@ -487,7 +466,7 @@ function handleExport() {
 }
 
 .history-table {
-  min-width: 1300px;
+  min-width: 1040px;
   font-size: 12.5px;
 }
 

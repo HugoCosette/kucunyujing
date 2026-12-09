@@ -53,9 +53,11 @@
 5. **同一批货只能算一次**：预计库存的「在途」只来自 `src/purchase/inTransit.js`（`在途 = 生产中（排期快照未回货） + 今日已下单（当前业务日确认、未登记到货）`）。排期表是当日快照，回仓当天就从导出里消失、同时进库存结存表，**不要再恢复回货明细分表或「排单累计 − 回货累计」的流水相消，也不要恢复切换日基线**；但允许保留上一份排期明细（快照里的 `productionRows`）做按行比对，它不是回货流水。业务日 = 导入数据日 + 1（排期「下单日期」最大值，缺列退回明细「做账日期」），不读系统时间；累计下单只留在订单流水（已到仓判据 / 订单详情入口），主面板不展示；数据日确认的分订单没进下个数据日的排期即自动作废。**在仓只来自库存结存表，不与出入库明细勾稽**（调拨 / 领用 / 盘亏 / 线下发货不在明细里），所以预计库存会「无缘无故」跳一下——这是口径本身，不许加对账、基线或补偿去"修"它（见 [滚动备货策略.md](./docs/specs/滚动备货策略.md) 口径 5 与边界）。
 6. **「删除」是屏蔽**：写 `src/stocking/hiddenSkus.json`，源表与销售数据不动，解除在 `/hidden`。
 7. **跨导入一律按 `skuId` 关联**：需安排 / 撤销快照存 `meta.workspace`，分订单以唯一标识为键；不要用行 `id`（导入后会重排）。
-8. **业务数据只经 `src/data/` 一层**：页面与 store 不直连 IndexedDB；设置类（下单设置 / 备货方案 / 手动清单 / 屏蔽清单）仍走 localStorage + 开发态写回 JSON，不要挪进 IndexedDB。
+8. **业务数据只经 `src/data/` 一层**：页面与 store 不直连 IndexedDB；设置类（下单设置 / 备货方案 / 手动清单 / 屏蔽清单）本机仍走 localStorage + 开发态写回 JSON、不要挪进 IndexedDB，但**每次保存必须再经 `src/cloud/sync.js` 的 `pushSetting()` 推到云端**——只存本机等于别人看不到，会出现「数据一样、各人算出来不一样」。
 9. **不重复造第二份**：列表页不新增第二套表头（下单历史是单表头 + 批次分组带）；待下单列表直接由需安排（`planned > 0`）派生、采购状态组「已下单 / 已到仓」由在途判据得出；SKU 弹窗主面板与销售表共用；新页面导出用 `src/utils/xlsxWrite.js` 的 `saveWorkbook()`。
 10. **改口径必须同步文档**：改清洗字段 / 单位 → 数据清洗规则.md；改模式 / 系数 / 评分 → 模式与系数设置.md；改下单 / 缸 / 到货 → 采购下单流程.md；改导入 / 持久化 / 种子 → 数据持久化方案.md；改面板交互 → 前端视图与交互.md。改清洗或模式口径时**提醒用户核对模式区间、系数与预警**。
+11. **云端只认业务语义函数，禁止整份文档覆盖**：多人共享版的写操作一律经 `src/cloud/sync.js` 分发到对应函数（采纳 → `kucun_set_plans`、确认下单 → `kucun_submit_order`、订单增删改 → `kucun_patch_orders`、草稿 → `kucun_set_drafts`、导入/设置 → `kucun_batch`、快照字节 → `kucun_blob_*`）。**不要把 `meta.workspace` 或 `documents.purchaseOrders` 整份当 kv 推**——两个账号互相覆盖就会丢单、丢需安排，第 1 轮线上事故就是这么来的。表结构与函数清单见 [云端同步与部署.md](./docs/specs/云端同步与部署.md)。
+12. **发版是两步，漏一步等于没上线**：① 源码改动同步到 `deploy-kucun`（发布用的精简副本，`diff -rq src $D/src` 须为空）→ ② 用**同一个 applicationId** 重新发布。改完让用户 **Ctrl+F5**，旧标签页跑的仍是旧代码，这是多轮「修了没用」的唯一原因。
 
 ## 2. 目录地图
 
@@ -65,6 +67,7 @@
 | `src/components/` | 弹窗与设置块：导入（`ImportSplitTablesDialog`）、`SkuDetailDialog` + `SkuDetailTrigger`、补货与订单（`SkuOrderEditor` / `PurchaseOrderRecordsDialog`）、`OrderHistoryPanel`（下单历史子面板）、设置页各块（`PurchaseSettingsPanel` / `ScoringSettings` / `SpuGradeSettings` / `VatRuleSettings` / `HiddenSkusPanel` / `DataStoragePanel`） |
 | `src/stores/` | `inventory`（四页共用的库存与销售表状态）、`inventoryView`（主面板视图状态，只留内存）、`stocking`（方案配置）、`purchase`（设置、草稿与分订单） |
 | `src/data/` | 持久化唯一层：`repo.js` 契约、`indexedDbRepo.js` 实现、`db.js` 封装、`serialize.js` 序列化、`persistence.js` 快照与计划层、`salesLedger.js` 销售明细湖、`salesLedgerSeed.js` 内置明细种子、`salesCoverage.js` 销售日历（覆盖日历）、`splitSourceSnapshot.js` 分表快照、`importDiff.js` 导入变动报表、`productionDiff.js` 排期按行比对、`bootstrap.js` 启动编排、`transfer.js` 全量导出导入、`panels.js` 导航、`inventoryItems.js` 种子 |
+| `src/cloud/` | 多人共享层：`client.js`（云客户端与端点配置，桌面版关闭）、`sync.js`（推送队列 / 业务动作→云端函数 / 2 秒轮询 / 重载）、`account.js`（本机用户名，等同长期 cookie）、`loginUI.js`（用户名+密码登录界面） |
 | `src/stocking/` | 备货自包含模块，`config.json` 是唯一配置来源（v4 多方案） |
 | `src/purchase/` | 下单自包含模块：`settings.json` / `orders.json` / `validate.js` / `resolve.js` / `vat.js` / `history.js` |
 | `src/cleaning/engine.js` | 一行转发到 `tools/cleaning/engine.mjs`（网页与命令行共用同一份清洗口径） |
@@ -99,8 +102,9 @@
 | 模式 / 系数 / 评分 / 分级 | [模式与系数设置.md](./docs/specs/模式与系数设置.md) | 设置页改系数点「确定」后主面板模式、系数、预警随之变化；SKU 弹窗评分与「评分」列一致 |
 | 采购下单 / 缸规则 / 到货 | [采购下单流程.md](./docs/specs/采购下单流程.md) | 需安排（= 待下单列表）→ 拆单 → 确认下单 → 到货；缸数与公斤单向换算；下单历史能看到批次；生成并导入 `docs/测试数据/滚动导入演示2.0` 的 day-01→03（`cd tools/demo-data; node simulate-ladder.mjs`），看 `今日已下单 → 生产中 → 进仓`（或作废）迁移时预计库存不跳 |
 | 持久化 / 种子 / 快照 | [数据持久化方案.md](./docs/specs/数据持久化方案.md) | 刷新页面数据还在；「设置 → 数据 → 本机数据存储」有快照与占用；清空后回到种子 |
+| **多人共享 / 云端同步 / 发版** | [云端同步与部署.md](./docs/specs/云端同步与部署.md) | 两个浏览器不同用户名登录：A 采纳 → B 2 秒内出现在「下单中」；A 下单 → B 的「下单中」清零、「今日已下单」+N；A 删除批次 → B 消失。查问题时先看云端 `kucun_version.version` 有没有涨，再看 `kucun_diag` |
 | 主面板大表性能 | [主面板性能优化.md](./docs/specs/主面板性能优化.md) | 3 万行级筛选与滚动不卡；虚拟列表滚动位置切页回来不变 |
-| Windows 离线桌面版 | [离线打包说明.md](./docs/specs/离线打包说明.md) | `npm run build` 产物仍是 `/kucunyujing/` 前缀；`npm run pack:win:dir` 启动后 origin 为 `app://kucunyujing`，切页与刷新数据都在；覆盖 `resources/web` 后数据仍在 |
+| Windows 离线桌面版 | [离线打包说明.md](./docs/specs/离线打包说明.md) | web 构建 `base` 为 `/`、desktop 构建为 `./`（不要改回 `/kucunyujing/`）；`npm run pack:win:dir` 启动后 origin 为 `app://kucunyujing`，切页与刷新数据都在，且**不连云**（`cloudEnabled=false`）；覆盖 `resources/web` 后数据仍在 |
 | 改了什么 | [开发迭代记录.md](./docs/specs/开发迭代记录.md) | 迭代归档，详细历史以 `git log` 为准；过程写 commit message（成文材料放 `docs/reports/`） |
 | 文档怎么写 / 怎么维护 | [文档规范.md](./docs/specs/文档规范.md) | 改任何文档或发现口径漂移时读它；平时不用读 |
 | **想理解功能（人读）** | [guides/README.md](./docs/guides/README.md) → 按域选篇 | 读完能不看代码讲清数据从哪来到哪去；specs 读不懂意图时来这里 |

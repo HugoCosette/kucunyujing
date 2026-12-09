@@ -1,4 +1,5 @@
 import fileHidden from './hiddenSkus.json'
+import { pushSetting } from '../cloud/sync.js'
 import { normalizeProductName, normalizeSkuId } from '../utils/inventory.js'
 
 // 屏蔽清单：主面板上的「删除」只把品名 / SKU 记到这里，源表数据一行不动。
@@ -111,6 +112,7 @@ export async function saveHiddenSkus(hidden) {
   })
   currentHidden = next
   writeCache(next)
+  pushSetting(HIDDEN_STORAGE_KEY, next)
   const written = await writeHiddenFile(next)
   return { hidden: next, written }
 }

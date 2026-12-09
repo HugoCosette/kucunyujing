@@ -1,5 +1,10 @@
 import { gunzipSync, gzipSync, strFromU8, strToU8 } from 'fflate'
 import { SALES_LEDGER_FIELDS, cellText } from '@/cleaning/engine'
+import {
+  pushClearShards,
+  pushShard,
+  pushShardDelete,
+} from '../cloud/sync.js'
 import { STORE_SALES_LEDGER, dbClear, dbDelete, dbGet, dbGetAll, dbPut } from './db.js'
 import {
   DOC_KEY_SALES_LEDGER_IGNORE,
@@ -130,6 +135,7 @@ async function writeSalesLedgerShard(month, rows) {
     updatedAt: new Date().toISOString(),
   }
   await dbPut(STORE_SALES_LEDGER, record)
+  pushShard(record)
   return toEntry(record)
 }
 
@@ -161,6 +167,7 @@ export async function readSalesLedgerSummary() {
 
 export async function clearSalesLedger() {
   await dbClear(STORE_SALES_LEDGER)
+  pushClearShards()
   // 索引是 documents 里的一份文档，不能拿它当 store 名删（dbDelete 第一个参数是 store）。
   await deleteDocument(DOC_KEY_SALES_LEDGER_INDEX)
 }
@@ -170,6 +177,7 @@ export async function clearSalesLedger() {
 export async function removeSalesLedgerMonth(month) {
   if (!month) return null
   await dbDelete(STORE_SALES_LEDGER, month)
+  pushShardDelete(month)
   const entries = await readSalesLedgerIndex()
   return writeIndex(entries.filter((entry) => entry.month !== month))
 }
@@ -406,6 +414,7 @@ export function createSalesLedgerSession() {
           const rows = [...kept, ...addedRows]
           if (!rows.length) {
             await dbDelete(STORE_SALES_LEDGER, month)
+            pushShardDelete(month)
             next.delete(month)
             continue
           }
@@ -415,6 +424,7 @@ export function createSalesLedgerSession() {
         for (const month of [...next.keys()]) {
           if (month >= keepFrom) continue
           await dbDelete(STORE_SALES_LEDGER, month)
+          pushShardDelete(month)
           next.delete(month)
         }
 

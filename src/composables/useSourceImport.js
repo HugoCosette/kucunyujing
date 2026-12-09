@@ -5,6 +5,7 @@ import { showImportToast } from '@/composables/useImportToast'
 import { writeSplitSourceSnapshot } from '@/data/splitSourceSnapshot'
 import { applySourceImport } from '@/utils/applySourceImport'
 import { debugMode, setDebugMode } from '@/data/debugMode'
+import { acquireImportLock, flushNow, releaseImportLock, serverNow } from '../cloud/sync.js'
 import { readSalesLedgerSummary } from '@/data/salesLedger'
 import { readLedgerGaps } from '@/data/ledgerGaps'
 import { addDaysToDateKey, localDateKey } from '@/utils/dayRange'
@@ -46,13 +47,15 @@ export function useSourceImport({ onApplied }) {
   // 一律不再结算（订单永远卡在「已下单」），生产排期基线也会被替换成那份未来快照；
   // 而湖没有「删某一天」的入口，污染只能靠清空本机数据或导回备份修复。
   // 两种情况会走到这里：排期表混进了今天/明天的下单日期，或者这台机器的系统时间不对。
-  function rejectFutureDataDate(dataDate) {
+  async function rejectFutureDataDate(dataDate) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(String(dataDate ?? ''))) return true
-    const systemDay = localDateKey()
+    // 多人共用以服务器日期为准，避免各人本机时钟不一致导致误判。
+    const serverTime = await serverNow()
+    const systemDay = String(serverTime ?? '').slice(0, 10) || localDateKey()
     if (dataDate <= systemDay) return true
-    rejectToast(`本次导入数据日为${dataDate}，晚于本机日期 ${systemDay}，已拒绝导入`, [
+    rejectToast(`本次导入数据日为${dataDate}，晚于服务器日期 ${systemDay}，已拒绝导入`, [
       '① 请检查生产排期里是否混进了今天 / 明天的下单日期',
-      '② 请检查这台机器的系统时间',
+      '② 请核对数据日期',
     ])
     return false
   }
@@ -124,7 +127,7 @@ export function useSourceImport({ onApplied }) {
   /** 写入前统一确认：不足一年 / 数据日在未来（直接拒绝）/ 数据日回退（默认拒绝）/ 明细湖覆盖异常。返回 false 表示不要写。 */
   async function confirmSummary(summary) {
     // 数据日在未来不是「确认」而是「拒绝」：它会把结算日推到未来，且没有单日回滚入口
-    if (!rejectFutureDataDate(summary?.dataDate)) return false
+    if (!(await rejectFutureDataDate(summary?.dataDate))) return false
     if (!(await rejectBackwardDataDate(summary?.dataDate))) return false
     if (!(await confirmShortSalesRange(resolveSalesRange(summary)))) return false
     if (!(await confirmLedgerShrink(summary?.ledger))) return false
@@ -137,6 +140,16 @@ export function useSourceImport({ onApplied }) {
       return
     }
     if (!skipConfirm && !(await confirmSummary(summary))) return
+
+    // 导入是整表替换：同一时刻只允许一个人导，其他人看到「正在导入」提示。
+    const lock = await acquireImportLock()
+    if (!lock?.ok) {
+      rejectToast('当前有其他人正在导入，请稍后再试', [
+        `① 导入人：${lock?.holder_name || '未知成员'}`,
+        '② 等对方完成后再导入，避免互相覆盖',
+      ])
+      return
+    }
 
     const previousDataDate = await resolveDataDateBaseline()
     const { persisted, diff } = applySourceImport(inventoryStore, summary, { purchaseStore })
@@ -168,11 +181,16 @@ export function useSourceImport({ onApplied }) {
     onApplied?.(summary, diff)
 
     // 快照压缩落库要一两秒，不阻塞界面；失败时明确提示，避免「界面说导入成功、刷新后没了」。
-    void persisted.then((snapshotId) => {
-      if (!snapshotId) {
-        ElMessage.error('导入的数据没能存到本机（浏览器禁用了存储或空间不足），刷新后会丢失，请先导出留底')
-      }
-    })
+    void persisted
+      .then(async (snapshotId) => {
+        if (!snapshotId) {
+          ElMessage.error('导入的数据没能存到云端，请检查网络后重新导入')
+        }
+        await flushNow()
+      })
+      .finally(() => {
+        void releaseImportLock()
+      })
   }
 
   return { applySummary, confirmSummary }

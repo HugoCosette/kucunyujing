@@ -106,7 +106,9 @@ export default defineConfig(({ command, mode }) => ({
   // GitHub Pages 项目站点部署在 https://<user>.github.io/<repo>/ 子路径下，
   // 打包产物必须带该前缀；本地 dev / preview 仍走根路径，避免影响日常开发。
   // 若之后改用自定义域名（部署在根路径），把这里改成 '/'。
-  base: command === 'build' ? (mode === 'desktop' ? './' : '/kucunyujing/') : '/',
+  base: command === 'build' ? (mode === 'desktop' ? './' : '/') : '/',
+  server: { host: '0.0.0.0', allowedHosts: true },
+  preview: { host: '0.0.0.0', allowedHosts: true },
   plugins: [vue(), stockingConfigFilePlugin()],
   build: {
     outDir: mode === 'desktop' ? 'dist-desktop' : 'dist',
