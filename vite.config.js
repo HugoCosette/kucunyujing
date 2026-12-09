@@ -101,14 +101,17 @@ function stockingConfigFilePlugin() {
 }
 
 // https://vite.dev/config/
+// 云端托管会注入 PORT 并要求服务监听该端口；本地开发没有这个变量，仍走 vite 默认 5173。
+const deployPort = Number(process.env.PORT) || undefined
+
 export default defineConfig(({ command, mode }) => ({
   // 桌面离线版（--mode desktop）走相对路径 + 独立产物目录，线上 GitHub Pages 构建保持原样。
   // GitHub Pages 项目站点部署在 https://<user>.github.io/<repo>/ 子路径下，
   // 打包产物必须带该前缀；本地 dev / preview 仍走根路径，避免影响日常开发。
   // 若之后改用自定义域名（部署在根路径），把这里改成 '/'。
   base: command === 'build' ? (mode === 'desktop' ? './' : '/') : '/',
-  server: { host: '0.0.0.0', allowedHosts: true },
-  preview: { host: '0.0.0.0', allowedHosts: true },
+  server: { host: '0.0.0.0', port: deployPort, strictPort: Boolean(deployPort), allowedHosts: true },
+  preview: { host: '0.0.0.0', port: deployPort, strictPort: Boolean(deployPort), allowedHosts: true },
   plugins: [vue(), stockingConfigFilePlugin()],
   build: {
     outDir: mode === 'desktop' ? 'dist-desktop' : 'dist',
