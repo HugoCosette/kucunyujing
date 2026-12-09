@@ -99,7 +99,7 @@ const coefficientText = computed(() => {
   if (row?.excluded) {
     if (row.manualBehavior === 'order') {
       return row.exclusive
-        ? '专属品：默认按订单货填量，不参与预警'
+        ? '专属品：不取系数，按订单货填量'
         : '订单货：按客户订单填量，不参与预警'
     }
     return row.exclusive ? '专属品：不参与计算' : '不参与计算'
