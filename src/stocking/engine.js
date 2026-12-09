@@ -1,4 +1,10 @@
-import { CUSTOMER_EXCLUSIVE, CUSTOMER_FLOW, SALES_WINDOW_DEFAULTS, SALES_WINDOW_MAX_MONTHS } from './constants.js'
+import {
+  AUTO_OVERRIDE_MODE_ID,
+  CUSTOMER_EXCLUSIVE,
+  CUSTOMER_FLOW,
+  SALES_WINDOW_DEFAULTS,
+  SALES_WINDOW_MAX_MONTHS,
+} from './constants.js'
 import { getAutoModes, getManualModes, getSalesWeights, normalizeConfig } from './validate.js'
 
 const DAYS_PER_MONTH = 30
@@ -70,7 +76,10 @@ function createResult(overrides = {}) {
     coefficients: null,
     monthlySales: null,
     dailySales: null,
+    // exclusive：当前是按专属品（订单货）在处理；exclusiveEligible：按数据看它够不够专属品条件。
+    // 后者与人工选择无关，弹窗用它决定「切到自动」要不要留哨兵。
     exclusive: false,
+    exclusiveEligible: false,
     excluded: true,
     strategy: 'auto',
     modeId: '',
@@ -128,41 +137,45 @@ export function createEvaluator(config, options = {}) {
   function evaluate(item) {
     const skuId = String(item?.skuId ?? '').trim()
     const override = skuId ? overrides.get(skuId) : null
-    if (override?.modeId) {
-      const manualMode = manualModesById.get(override.modeId)
-      if (manualMode) return evaluateManual(item, manualMode, override, weights, baseIndex)
-    }
-
     const rawMonthlyAvg = Number(item?.monthlyAvgCount)
     const monthlyAvg = Number.isFinite(rawMonthlyAvg) ? rawMonthlyAvg : 0
     const mode = matchMode(autoModes, monthlyAvg)
-    if (!mode) return createResult()
+    // 数据层面够不够「专属品」：与人工选择无关，弹窗据此决定默认落在手动还是自动。
+    const eligible = Boolean(mode?.splitByCustomer) && isExclusiveByCustomer(item)
+    // 人工显式选了自动（哨兵条目）：专属品也按普通逻辑备货，不落到订单货。
+    const forceAuto = override?.modeId === AUTO_OVERRIDE_MODE_ID
 
-    const monthlySales = weightedMonthlySales(item?.monthSales, baseIndex, weights)
-    const category = String(item?.category ?? '').trim()
-
-    // 专属品（累计客户 ≤ 阈值）：不取系数、不参与计算，归属「订单货模式」——
-    // 与人工指定订单货完全同口径，但不落在手动清单里，客户数一变就自动恢复。
-    // autoModeKey 记下它本来会命中的自动模式，设置页的专属品统计才有归属。
-    // modeLabel 单独给「专属品」：主面板模式列要能一眼把它和普通订单货分开。
-    if (mode.splitByCustomer && isExclusiveByCustomer(item)) {
-      return createResult({
-        modeKey: orderMode?.id ?? mode.key,
-        modeName: orderMode?.name ?? mode.name,
-        modeLabel: CUSTOMER_EXCLUSIVE,
-        autoModeKey: mode.key,
-        monthlySales,
-        dailySales: Number.isFinite(monthlySales) ? monthlySales / DAYS_PER_MONTH : null,
-        exclusive: true,
-        strategy: orderMode ? 'manual' : 'auto',
-        manualBehavior: orderMode ? 'order' : '',
-        modeId: orderMode?.id ?? mode.key,
-      })
+    // 人工手动清单优先：命中即短路。
+    if (override?.modeId && !forceAuto) {
+      const manualMode = manualModesById.get(override.modeId)
+      if (manualMode) {
+        return {
+          ...evaluateManual(item, manualMode, override, weights, baseIndex),
+          exclusiveEligible: eligible,
+        }
+      }
     }
 
+    if (!mode) return createResult({ exclusiveEligible: false })
+
+    // 专属品 = 默认替用户选了「手动策略 → 订单货模式」，与人工指定订单货完全同一条路：
+    // 不取系数、不参与预警与评分。没写进手动清单，所以客户数一变就自动恢复；
+    // 人工在弹窗里切到「自动」会落一条哨兵，这里就不再兜底。
+    if (eligible && !forceAuto && orderMode) {
+      return {
+        ...evaluateManual(item, orderMode, { modeId: orderMode.id }, weights, baseIndex),
+        modeLabel: CUSTOMER_EXCLUSIVE,
+        autoModeKey: mode.key,
+        exclusive: true,
+        exclusiveEligible: true,
+      }
+    }
+
+    // 走正常自动模式：流通品系数 + 预警 + 评分（显式选了自动的专属品也走这条）。
+    const monthlySales = weightedMonthlySales(item?.monthSales, baseIndex, weights)
+    const category = String(item?.category ?? '').trim()
     const participates = Boolean(mode.participates)
     const coefficients = participates ? mode.coefficients?.[CUSTOMER_FLOW]?.[category] ?? null : null
-
     return createResult({
       modeKey: mode.key,
       modeName: mode.name,
@@ -172,6 +185,7 @@ export function createEvaluator(config, options = {}) {
       coefficients,
       monthlySales,
       dailySales: Number.isFinite(monthlySales) ? monthlySales / DAYS_PER_MONTH : null,
+      exclusiveEligible: eligible,
       excluded: !participates,
       strategy: 'auto',
       modeId: mode.key,
@@ -197,6 +211,7 @@ export function evaluateItem(item, evaluator) {
     monthlySales: result.monthlySales,
     dailySales: result.dailySales,
     exclusive: result.exclusive,
+    exclusiveEligible: result.exclusiveEligible,
     excluded: result.excluded,
     strategy: result.strategy,
     modeId: result.modeId,

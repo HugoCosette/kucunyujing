@@ -1,5 +1,6 @@
 // 备货模式模块门面：配置读写、校验、计算能力都从这里对外暴露。
 export {
+  AUTO_OVERRIDE_MODE_ID,
   CATEGORIES,
   COEFFICIENT_KEYS,
   CUSTOMER_EXCLUSIVE,
