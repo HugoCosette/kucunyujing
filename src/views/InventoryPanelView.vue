@@ -54,6 +54,7 @@ import {
   evaluateItem,
   getAutoModes,
   getManualModes,
+  MANUAL_BEHAVIOR_LABELS,
   normalizeDisplayFilters,
   normalizeSpuGrades,
   resolveLowPlannedThreshold,
@@ -482,11 +483,16 @@ function displayColor(color) {
 }
 
 // 模式列悬停说明：该模式怎么比较、为什么可能不参与计算。
+const exclusiveCustomerLimit = computed(() =>
+  Math.max(Number(stockingStore.config?.exclusiveCustomerLimit) || 1, 1),
+)
 function modeTitle(row) {
   if (!row) return ''
+  if (row.exclusive) {
+    return `专属品：累计客户 ≤ ${exclusiveCustomerLimit.value} 个，默认按订单货处理（按客户订单填量），不参与预警与评分`
+  }
   if (row.manualBehavior === 'order') return '订单货：按客户订单填量，不参与预警与评分'
   if (row.strategy === 'manual') return `手动策略 · ${row.modeLabel}`
-  if (row.exclusive) return `${row.modeLabel}：累计客户为 1，不参与备货计算`
   if (!row.modeParticipates) return `${row.modeLabel}：不参与备货计算，仅做标注`
   return row.modeMetric === 'days'
     ? `${row.modeLabel}：按日库销比（天）比较`
@@ -500,17 +506,17 @@ function spuGradeTitle(row) {
   return `SPU 等级 ${row.spuGrade.label}：品名下可见 SKU 月均合计 ${formatQuantity(row.spuMonthlyAvg)} 条（${threshold}）`
 }
 
-// 模式筛选项取当前数据里实际出现的模式标签（含「热销·专属品」这类标记），配置改动后自动跟随。
-// 模式筛选项：按配置顺序（热销 → 常规 → 按量 → 尾货 → 滞销），手动策略跟在后面，
-// 所有「·专属品」统一沉到最后一组，避免在正常模式之间来回跳。
+// 模式筛选项取当前数据里实际出现的模式标签（含「订单货·专属品」这种标记），配置改动后自动跟随。
+// 顺序：自动模式（热销 → 常规 → 按量 → 尾货 → 滞销）→ 手动模式 → 「·专属品」统一沉到最后，
+// 因为专属品默认挂在手动「订单货模式」上，混在自动模式中间会来回跳。
 const modeFilterOrder = computed(() => {
-  const normal = []
-  const exclusive = []
-  for (const mode of getAutoModes(stockingStore.config)) {
-    normal.push(mode.name)
-    if (mode.splitByCustomer) exclusive.push(`${mode.name}·${CUSTOMER_EXCLUSIVE}`)
-  }
-  const manual = getManualModes(stockingStore.config).map((mode) => mode.name)
+  const normal = getAutoModes(stockingStore.config).map((mode) => mode.name)
+  const manualModes = getManualModes(stockingStore.config)
+  const manual = manualModes.map((mode) => mode.name)
+  const orderMode = manualModes.find((mode) => mode.behavior === 'order')
+  const exclusive = orderMode
+    ? [`${MANUAL_BEHAVIOR_LABELS[orderMode.behavior] ?? orderMode.name}·${CUSTOMER_EXCLUSIVE}`]
+    : []
   return [...normal, ...manual, ...exclusive]
 })
 const modeOptions = computed(() => {
@@ -527,8 +533,11 @@ const modeOptions = computed(() => {
 })
 
 // 订单货：不计算、不预警，但按客户订单照常进货，排序时不能跟着尾货一起沉底。
+// 专属品虽然默认按订单货处理，仍是「不参与备货排名」的一类，保持沉底、集中查看。
 function sinksToBottom(row) {
-  return Boolean(row.excluded) && row.manualBehavior !== 'order'
+  if (!row.excluded) return false
+  if (row.exclusive) return true
+  return row.manualBehavior !== 'order'
 }
 
 // 「已采纳」提示的对照行缓存（键见 shadowOf）：整表重算时一起清掉，
@@ -3525,6 +3534,11 @@ async function handleSourcesImported(summary, diff) {
   font-weight: 500;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+
+.inventory-vtable__row--group {
+  /* 一级表头（选择 / 信息 / 商品 …）比二级表头（约 24px）高一半，留出分组扫读的呼吸感。 */
+  min-height: 36px;
 }
 
 .inventory-vtable__head-cell--group {

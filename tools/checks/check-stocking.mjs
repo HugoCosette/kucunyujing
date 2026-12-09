@@ -14,7 +14,7 @@ import {
   resolveBaseMonthIndex,
   weightedMonthlySales,
 } from '../../src/stocking/engine.js'
-import { computeGrowthRate, resolveGrowthMonths } from '../../src/stocking/scoring.js'
+import { computeGrowthRate, isGrowthZeroHit, resolveGrowthMonths } from '../../src/stocking/scoring.js'
 import { getActiveProfile, normalizeProfileFile, validateConfig } from '../../src/stocking/validate.js'
 import { calculateInventoryRow, getSuggestedPlanned } from '../../src/utils/inventory.js'
 import { reconcileSku } from '../../src/purchase/inTransit.js'
@@ -173,6 +173,18 @@ console.log(
   dec[10] = 40
   dec[11] = 50
   near('环比（跨年 12 月 vs 11 月）', computeGrowthRate(lastYearKeys, dec, '2027-01-05'), 25)
+
+  // 任一月销量为 0 → 环比没有比较基础：数值记 0 占位、标记高风险（不再出现 +100% 或「无数据」）
+  const zeroPrev = new Array(12).fill(0)
+  zeroPrev[11] = 50
+  near('环比（上月为 0）按 0 占位', computeGrowthRate(lastYearKeys, zeroPrev, '2027-01-05'), 0)
+  same('环比（上月为 0）判零值', isGrowthZeroHit(lastYearKeys, zeroPrev, '2027-01-05'), true)
+  same(
+    '环比（两月都为 0）判零值',
+    isGrowthZeroHit(lastYearKeys, new Array(12).fill(0), '2027-01-05'),
+    true,
+  )
+  same('环比（两月都非 0）不判零值', isGrowthZeroHit(lastYearKeys, dec, '2027-01-05'), false)
 }
 
 // —— 样例 SKU ——
@@ -295,9 +307,10 @@ const cases = [
   {
     label: '专属品',
     sku: exclusiveKg,
-    modeKey: 'hot',
+    // 专属品口径上挂在手动「订单货模式」上（不计预警、不评分），autoModeKey 仍记热销做统计归因。
+    modeKey: 'manual-order',
     tone: 'unavailable',
-    urgencyText: '不参与',
+    urgencyText: '订单货',
     participates: false,
     excluded: true,
     suggested: 0,
@@ -399,6 +412,31 @@ console.log('\n手动策略')
   same('订单货 · 行为', evaluated.manualBehavior, 'order')
   same('订单货 · 预警灯', row.urgencyTone, 'unavailable')
   same('订单货 · 建议需安排', getSuggestedPlanned(row), 0)
+}
+
+// —— 专属品阈值：累计客户 ≤ N（默认 1）才记专属品；口径挂在订单货模式上，autoModeKey 负责统计归因 ——
+console.log('\n专属品阈值')
+{
+  const one = evaluateItem(exclusiveKg, evaluator)
+  same('专属品 · 模式', one.modeKey, 'manual-order')
+  same('专属品 · 模式标签', one.modeLabel, '订单货·专属品')
+  same('专属品 · 自动模式归因', one.autoModeKey, 'hot')
+  same('专属品 · 默认按订单货', one.manualBehavior, 'order')
+
+  const twoCustomers = makeSku({
+    skuId: 'hot-two-customers',
+    monthlyAvg: 50,
+    monthlyKg: 50,
+    stock: 60,
+    customers: 2,
+  })
+  same('阈值 1 · 2 个客户按流通品', evaluateItem(twoCustomers, evaluator).exclusive, false)
+  const wideEvaluator = createEvaluator({ ...config, exclusiveCustomerLimit: 2 }, { baseIndex })
+  const hitWide = evaluateItem(twoCustomers, wideEvaluator)
+  same('阈值 2 · 2 个客户记专属品', hitWide.exclusive, true)
+  same('阈值 2 · 自动模式归因', hitWide.autoModeKey, 'hot')
+  same('阈值 2 · 不参与计算', hitWide.modeParticipates, false)
+  same('阈值 2 · 默认按订单货', hitWide.manualBehavior, 'order')
 }
 
 // —— 在途：生产中（排期快照）+ 今日已下单（导入后确认的订单）——

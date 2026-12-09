@@ -25,6 +25,7 @@ import DisplayFilterSettings from '@/components/DisplayFilterSettings.vue'
 import {
   CATEGORIES,
   COEFFICIENT_KEYS,
+  EXCLUSIVE_CUSTOMER_LIMIT_MAX,
   MANUAL_BEHAVIOR_LABELS,
   MANUAL_BEHAVIOR_NAMES,
   MODE_METRICS,
@@ -345,7 +346,8 @@ function metricTitle(mode) {
 
 function coefficientUnit(mode) {
   if (!mode?.participates) return '—'
-  return mode.metric === 'days' ? '天' : '条'
+  // 天数模式按「天」，按量模式系数本身就是公斤 —— 与 SKU 弹窗的「系数--天 / 系数--公斤」同一口径。
+  return mode.metric === 'days' ? '天' : '公斤'
 }
 
 function coefficientKinds(mode) {
@@ -688,8 +690,10 @@ onMounted(() => {
 // 分区脏点：与 configDirty 同一口径，只是按分区拆分，纯展示。
 const savedConfig = computed(() => normalizeConfig(stockingStore.config))
 const dirtySections = computed(() => ({
+  // 专属品阈值与策略同属「策略与模式」面板。
   strategy:
-    JSON.stringify(configDraft.value.strategies) !== JSON.stringify(savedConfig.value.strategies),
+    JSON.stringify([configDraft.value.strategies, configDraft.value.exclusiveCustomerLimit]) !==
+    JSON.stringify([savedConfig.value.strategies, savedConfig.value.exclusiveCustomerLimit]),
   weights:
     JSON.stringify(configDraft.value.salesWindow) !== JSON.stringify(savedConfig.value.salesWindow),
   scoring:
@@ -1324,6 +1328,29 @@ function handleProfileMenu(command) {
                 >
                   手动策略
                 </button>
+              </div>
+            </div>
+
+            <!-- 专属品判定：热销 / 常规 / 按量三个分流模式共用一份全局定义 -->
+            <div v-if="activeStrategy === 'auto'" class="exclusive-rule tbl-block">
+              <div class="section-label">专属品判定</div>
+              <div class="exclusive-limit">
+                <span class="exclusive-limit__text">累计客户数 ≤</span>
+                <ElInputNumber
+                  v-model="configDraft.exclusiveCustomerLimit"
+                  :min="1"
+                  :max="EXCLUSIVE_CUSTOMER_LIMIT_MAX"
+                  :step="1"
+                  step-strictly
+                  size="small"
+                  controls-position="right"
+                />
+                <span class="exclusive-limit__text">个 → 记「专属品」</span>
+              </div>
+              <div class="tbl-foot">
+                <span class="tbl-foot__hint">
+                  默认 1 个客户（与改造前一致），0 个客户仍算尾货 / 滞销；改为 N 后 2 ~ N 个客户的 SKU 也按专属品处理。专属品默认走手动策略里的「订单货」：不取系数、不参与预警与评分，需安排按客户订单填多少就下多少。改完点右下角「保存」生效。
+                </span>
               </div>
             </div>
 
@@ -2327,5 +2354,27 @@ function handleProfileMenu(command) {
   min-height: 28px;
   border-radius: 3px;
   box-shadow: 0 0 0 1px var(--industrial-grid) inset;
+}
+
+.exclusive-rule {
+  /* 全局口径，横在「模式列表 + 模式编辑器」上方，与下面两栏留出呼吸。 */
+  margin-bottom: 16px;
+}
+
+.exclusive-limit {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 0 2px;
+}
+
+.exclusive-limit__text {
+  color: var(--industrial-text-muted, #5f5e5a);
+  font-size: 13px;
+}
+
+.exclusive-limit :deep(.el-input-number) {
+  width: 88px;
 }
 </style>

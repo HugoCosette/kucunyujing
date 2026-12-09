@@ -14,6 +14,9 @@ import { fillTone, FILL_LOW_RATIO } from '../../src/purchase/fillTone.js'
 import { getSuggestedPlanned } from '../../src/utils/inventory.js'
 import { normalizeOrders, normalizeSettings } from '../../src/purchase/validate.js'
 import { buildOrderHistory, filterHistory } from '../../src/purchase/history.js'
+import { computeGrowthRate, isGrowthZeroHit, evaluateScoring } from '../../src/stocking/scoring.js'
+import { createEvaluator, summarizeEvaluation } from '../../src/stocking/engine.js'
+import { createDefaultConfig } from '../../src/stocking/defaults.js'
 
 let passed = 0, failed = 0
 const failures = []
@@ -231,6 +234,68 @@ ok('TC-H05', '全部状态：作废行保留但合计不变', () => {
 ok('TC-H06', '关键词筛选按品名/染厂/备注命中', () => {
   const f = filterHistory(buildOrderHistory(HISTORY_ORDERS), { status: 'all', keyword: 'X' })
   eq(f.batches[0].orderCount, 1)
+})
+
+// ===== G. 备货口径 —— 销售环比零值 / 专属品阈值与默认订单货 =====
+ok('TC-G01', '销售环比：任一月销量为 0 → 判高风险', () => {
+  const monthKeys = ['2026-08', '2026-09', '2026-10']
+  // 上月为 0（起量）、本月有销量：旧口径算 +100%（低风险），新口径必须高风险
+  const counts = [0, 0, 500]
+  eq(isGrowthZeroHit(monthKeys, counts, '2026-10-31'), true, '零值命中')
+  eq(computeGrowthRate(monthKeys, counts, '2026-10-31'), 0, '零值占位')
+  const dims = evaluateScoring({
+    config: createDefaultConfig(),
+    metrics: { sales: counts, monthlySales: 100, suggestedQuantity: 10, theoreticalStock: 50 },
+    monthKeys,
+    atKey: '2026-10-31',
+  }).dimensions
+  const growth = dims.find((d) => d.key === 'growth')
+  eq(growth.tier, 'high', '环比档位')
+  eq(growth.value, 0, '环比数值')
+})
+
+ok('TC-G02', '销售环比：两个月都非 0 仍按公式算', () => {
+  const monthKeys = ['2026-08', '2026-09', '2026-10']
+  eq(computeGrowthRate(monthKeys, [0, 200, 300], '2026-10-31'), 50, '300 vs 200')
+  eq(isGrowthZeroHit(monthKeys, [0, 200, 300], '2026-10-31'), false, '不命中零值')
+})
+
+ok('TC-G03', '专属品阈值：默认 1 个客户，改大后 2 个也算专属品', () => {
+  const item = { skuId: 'X1', monthlyAvgCount: 35, activeCustomers: 2, category: '黑白', monthSales: [0, 100, 200] }
+  const base = createEvaluator(createDefaultConfig(), {})
+  const limited = createEvaluator(
+    { ...createDefaultConfig(), exclusiveCustomerLimit: 2 },
+    {},
+  )
+  eq(base.evaluate(item).exclusive, false, '默认阈值不算专属品')
+  const hit = limited.evaluate(item)
+  eq(hit.exclusive, true, '阈值 2 命中专属品')
+  // 专属品默认按订单货处理：不计预警、不评分
+  eq(hit.manualBehavior, 'order', '默认订单货')
+  eq(hit.participates, false, '不参与计算')
+  eq(hit.excluded, true, '排除标记')
+  // 口径上归手动策略的「订单货模式」，同时保留本来命中的自动模式做统计归因
+  eq(hit.modeKey, 'manual-order', '挂到订单货模式')
+  eq(hit.autoModeKey, 'hot', '自动模式归因')
+})
+
+ok('TC-G05', '专属品统计：命中数含专属品，且单独计专属品数', () => {
+  const items = [
+    { skuId: 'A', monthlyAvgCount: 35, activeCustomers: 2, category: '黑白', monthSales: [1, 2, 3] },
+    { skuId: 'B', monthlyAvgCount: 35, activeCustomers: 8, category: '黑白', monthSales: [1, 2, 3] },
+  ]
+  const config = { ...createDefaultConfig(), exclusiveCustomerLimit: 2 }
+  const summary = summarizeEvaluation(items, config, {})
+  eq(summary.counts.get('hot'), 2, '热销命中数含专属品')
+  eq(summary.exclusiveCounts.get('hot'), 1, '热销专属品数')
+  eq(summary.flowCounts.get('hot'), 1, '热销流通品数')
+  // 专属品单独在订单货模式上也有计数，方便将来手动模式列表显示
+  eq(summary.counts.get('manual-order'), 1, '订单货模式计数')
+})
+
+ok('TC-G04', '专属品阈值下限：0 个客户不算专属品', () => {
+  const item = { skuId: 'X2', monthlyAvgCount: 35, activeCustomers: 0, category: '黑白', monthSales: [0, 0, 0] }
+  eq(createEvaluator(createDefaultConfig(), {}).evaluate(item).exclusive, false, '0 客户')
 })
 
 console.log('\n================ TEST SUMMARY ================')

@@ -89,15 +89,23 @@ const evaluated = computed(() =>
 )
 // evaluateItem 已按当前色彩（黑白 / 彩色）选好系数，这里直接取用。
 const coefficients = computed(() => evaluated.value?.stockingCoefficients ?? null)
+// 系数单位随模式的比较口径走：热销 / 常规按「天」，按量与自定系数按「公斤」。
+// evaluateItem 输出的是 modeMetric（不是 metric），这里不能用 row.metric。
+const COEFFICIENT_UNITS = { days: '天', stock: '公斤' }
+const coefficientUnit = computed(() => COEFFICIENT_UNITS[evaluated.value?.modeMetric] ?? '')
+const coefficientLabel = computed(() => (coefficientUnit.value ? `系数--${coefficientUnit.value}` : '系数'))
 const coefficientText = computed(() => {
   const row = evaluated.value
   if (row?.excluded) {
-    if (row.manualBehavior === 'order') return '订单货：按客户订单填量，不参与预警'
+    if (row.manualBehavior === 'order') {
+      return row.exclusive
+        ? '专属品：默认按订单货填量，不参与预警'
+        : '订单货：按客户订单填量，不参与预警'
+    }
     return row.exclusive ? '专属品：不参与计算' : '不参与计算'
   }
-  return coefficients.value
-    ? `${coefficients.value.redLine} / ${coefficients.value.normal} / ${coefficients.value.peak}`
-    : '缺省'
+  if (!coefficients.value) return '缺省'
+  return `${coefficients.value.redLine} / ${coefficients.value.normal} / ${coefficients.value.peak}`
 })
 // 加权月销量 = 近1个月×w1 + 近3个月月均×w3 + 近12个月月均×w12。
 const monthlySalesText = computed(() => {
@@ -1059,8 +1067,8 @@ onBeforeUnmount(disposeChart)
           <span class="sku-detail__label">模式</span>
           <span class="sku-detail__value">{{ evaluated?.modeLabel || '未命中模式' }}</span>
         </div>
-        <div class="sku-detail__meta-item" :title="`系数（红 / 正 / 峰）：${coefficientText}`">
-          <span class="sku-detail__label">系数</span>
+        <div class="sku-detail__meta-item" :title="`${coefficientLabel}（红 / 正 / 峰）：${coefficientText}`">
+          <span class="sku-detail__label">{{ coefficientLabel }}</span>
           <span class="sku-detail__value">{{ coefficientText }}</span>
         </div>
         <div
