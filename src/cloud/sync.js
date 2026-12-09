@@ -36,6 +36,38 @@ const SETTINGS_KEYS = [
 
 const VERSION_KEY = 'kucunyujing.cloudVersion'
 
+// 未推完的改动落本机：断网 / 关浏览器都不丢。
+// 只存"小"操作（需安排、草稿、订单、设置这些结构化数据）；
+// 快照与明细湖是几 MB 的 base64，塞不进 localStorage，也不该塞——
+// 它们只在导入那几秒出现，导入本身要用户在线等待，失败会明确报错再导一次。
+const QUEUE_KEY = 'kucunyujing.pendingOps'
+const QUEUE_MAX_CHARS = 1500000
+const QUEUE_OP_MAX_CHARS = 200000
+
+// 网络错误的重试窗口：不按次数丢，按时间丢。
+// 原来"失败 3 次就放弃"在断网时会直接抹掉用户的编辑，这是不可接受的。
+const RETRY_WINDOW_MS = 10 * 60 * 1000
+const RETRY_DELAY_MS = 5000
+
+// 这些是"服务器看懂了但拒绝"的错误（数据非法、越权、字段不存在），重试没有意义。
+const CLIENT_ERROR =
+  /invalid input syntax|null value in column|violates|syntax error|does not exist|permission denied|cannot cast|out of range|value too long|duplicate key|not a team member/i
+
+function errorText(error) {
+  return String(error?.message || error || '')
+}
+
+// 判断是否值得重试。默认重试：宁可多重试几次，也不要静默丢用户的改动。
+function isRetryable(error) {
+  const message = errorText(error)
+  if (CLIENT_ERROR.test(message)) return false
+  const status = Number(error?.status ?? error?.statusCode ?? error?.code)
+  if (Number.isFinite(status) && status >= 400 && status < 500) {
+    return status === 408 || status === 429
+  }
+  return true
+}
+
 function readVersionMarker() {
   try {
     return Number(window.sessionStorage.getItem(VERSION_KEY) ?? 0) || 0
@@ -52,10 +84,45 @@ function writeVersionMarker(version) {
   }
 }
 
+// 把还没推上去的改动存到 localStorage，避免断网 / 误关页面时丢失。
+function persistQueue() {
+  try {
+    const small = queue.filter(
+      (op) => op.kind !== 'snapshot' && op.kind !== 'shard' && JSON.stringify(op).length <= QUEUE_OP_MAX_CHARS,
+    )
+    if (!small.length) {
+      window.localStorage.removeItem(QUEUE_KEY)
+      return
+    }
+    const text = JSON.stringify(small)
+    if (text.length > QUEUE_MAX_CHARS) return
+    window.localStorage.setItem(QUEUE_KEY, text)
+  } catch {
+    // 配额不足 / 隐私模式：放弃持久化，但队列仍在内存里，本次会话照样会重试
+  }
+}
+
+// 启动时把上次没推完的改动接回来，排在队列最前面（保持先后顺序）。
+function restoreQueue() {
+  try {
+    const raw = window.localStorage.getItem(QUEUE_KEY)
+    if (!raw) return 0
+    window.localStorage.removeItem(QUEUE_KEY)
+    const ops = JSON.parse(raw)
+    if (!Array.isArray(ops) || !ops.length) return 0
+    queue = [...ops, ...queue]
+    return ops.length
+  } catch {
+    return 0
+  }
+}
+
 let suppressPush = 0
 let queue = []
 let flushTimer = 0
 let flushing = false
+// 离线时的退避点：到了这个时间才允许再试，避免每 2 秒轮询都在打同一个失败请求。
+let retryAt = 0
 let lastVersion = 0
 let pollTimer = 0
 let reloadPending = false
@@ -146,6 +213,7 @@ function enqueue(op) {
   // 注意：写入期间（例如正在从云端重建本地副本）不要丢弃用户的操作——
   // 之前这里 return 会把"恰好在这 1~2 秒内点下的删除"无声吞掉，云端永远收不到。
   queue.push(op)
+  persistQueue()
   if (!isSuppressingPush()) scheduleFlush(120)
 }
 
@@ -273,6 +341,7 @@ async function pushOne(op) {
 
 async function flush() {
   if (!cloudEnabled || flushing || !queue.length) return
+  if (retryAt && Date.now() < retryAt) return
   if (!actor) await getSession()
   if (!actor) {
     logDiag('no-actor', `queue=${queue.length}`)
@@ -281,6 +350,7 @@ async function flush() {
   flushing = true
   const ops = queue.splice(0)
   let version = 0
+  let offline = false
   try {
     for (const op of ops) {
       try {
@@ -289,18 +359,30 @@ async function flush() {
           logDiag('orders-ok', `deleted ${(op.deleteIds ?? []).join(',')}`)
         }
       } catch (error) {
-        // 单条失败不能把整个队列拖住：重试 3 次仍失败就放弃并报错。
-        // 否则队列永远非空，会把"检测到别人改动 → 刷新"这条路径一并堵死（表现为永远不同步）。
-        const attempts = Number(op.attempts ?? 0) + 1
-        const message = String(error?.message || error)
-        if (attempts >= 3) {
-          console.error('推送多次失败，已放弃这一项', op.kind, error)
-          logDiag(`fail:${op.kind}`, message)
-          showSyncStatus(`部分改动未能同步到服务器（${op.kind}），请刷新页面重试`, true)
+        const message = errorText(error)
+
+        // ① 服务器明确拒绝（数据非法 / 越权）：重试没用，丢弃并说清楚是哪一类。
+        if (!isRetryable(error)) {
+          console.error('云端拒绝这一项，已跳过', op.kind, error)
+          logDiag(`reject:${op.kind}`, message)
+          showSyncStatus(`有一项改动被服务器拒绝（${op.kind}），已跳过，请检查数据后重做`, true)
           continue
         }
-        if (attempts === 1) logDiag(`retry:${op.kind}`, message)
-        queue.push({ ...op, attempts })
+
+        // ② 网络类错误：绝不丢弃。按时间窗持续重试，期间改动同时存在内存与 localStorage。
+        const since = Number(op.failedSince ?? Date.now())
+        if (Date.now() - since > RETRY_WINDOW_MS) {
+          console.error('离线超过重试窗口，放弃这一项', op.kind, error)
+          logDiag(`offline-drop:${op.kind}`, message)
+          showSyncStatus(
+            `离线超过 ${Math.round(RETRY_WINDOW_MS / 60000)} 分钟，「${op.kind}」未能同步，请联网后重做这一项`,
+            true,
+          )
+          continue
+        }
+        offline = true
+        if (!op.failedSince) logDiag(`retry:${op.kind}`, message)
+        queue.push({ ...op, failedSince: since, attempts: Number(op.attempts ?? 0) + 1 })
       }
     }
     if (version > lastVersion) {
@@ -309,7 +391,15 @@ async function flush() {
     }
   } finally {
     flushing = false
-    if (queue.length) scheduleFlush(300)
+    persistQueue()
+    if (offline) {
+      retryAt = Date.now() + RETRY_DELAY_MS
+      showSyncStatus('离线：改动已暂存本机，联网后会自动补推', false)
+    } else if (!queue.length) {
+      retryAt = 0
+      clearSyncStatus()
+    }
+    if (queue.length) scheduleFlush(offline ? RETRY_DELAY_MS : 300)
   }
   return queue.length === 0
 }
@@ -414,6 +504,7 @@ function canReload() {
 async function reloadFromCloud() {
   if (queue.length) logDiag('reload-drop', `queue=${queue.length}`)
   queue = [] // 未推完的本地改动丢弃，以云端为准
+  persistQueue()
   const [kvs, state, snapshots, shards, blobs] = await Promise.all([
     unwrap(await cloud.database.from('kucun_kv').select('*')),
     unwrap(await cloud.database.rpc('kucun_read_state')),
@@ -733,6 +824,17 @@ export async function initSync() {
   await getSession()
   if (!session) return null
   await ensureMember()
+
+  // 先把上次没推完的改动接回来并立即补推。
+  // 必须放在读版本号之前：否则一旦判定"云端更新"就去 reload，
+  // reload 会清空队列，这些改动就永久消失了。
+  const restored = restoreQueue()
+  if (restored) {
+    logDiag('restore-queue', `ops=${restored}`)
+    showSyncStatus(`有 ${restored} 项改动未同步，正在补推…`, false)
+    await flushNow()
+  }
+
   const row = unwrap(await cloud.database.from('kucun_version').select('version').eq('id', 1).maybeSingle())
   const remote = Number(row?.version ?? 0)
   const marker = readVersionMarker()
@@ -752,7 +854,7 @@ export async function initSync() {
   // 注意：这里刻意不再做"补推本机独有订单"。
   // 清理存储是合法的团队操作，而任何一台还留着旧本地副本的电脑一旦启动就把它推回云端，
   // 等于把刚清掉的数据全部复活——代价远大于它能救回的那点数据。
-  if (remote > marker) {
+  if (remote > marker && !queue.length) {
     await reloadFromCloud()
     return session
   }

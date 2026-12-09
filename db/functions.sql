@@ -1,6 +1,6 @@
 -- 布料备货 · 云端工作区函数
--- 来源：WorkBuddy 云数据库实际定义导出；15 个函数中 kucun_merge_orders 已废弃（无调用），
---       故本文件只收录在用的 14 个，废弃那个可直接在库里 DROP。
+-- 来源：WorkBuddy 云数据库实际定义导出。原 15 个函数中 kucun_merge_orders 已废弃（无调用），
+--       故本文件收录在用的 14 个 + 新增的 kucun_merge_order_data（订单并发合并），共 15 个；废弃那个可直接在库里 DROP。
 --
 -- 设计约定（改之前先看）：
 --   1. 每个写函数末尾都要把 kucun_version.version + 1 —— 客户端靠它判断「有没有新数据」。
@@ -149,9 +149,40 @@ BEGIN
   RETURN v;
 END $$;
 
+-- 订单数据的并发合并：receipts / revisions 按记录 id 求并集，标量字段取 updatedAt 较新的那份。
+-- 单机版是「整行覆盖也不出错」（只有一个写者）；多人下两人同时给同一单登记到货，
+-- 后写者会抹掉前者那条记录，所以必须在这里合并。
+-- 标量取较新者，是为了避免「B 基于旧数据提交」把 A 刚做的作废 / 改单回滚掉。
+CREATE OR REPLACE FUNCTION kucun_merge_order_data(p_old jsonb, p_new jsonb) RETURNS jsonb
+LANGUAGE plpgsql IMMUTABLE AS $$
+DECLARE
+  base JSONB; k TEXT; merged JSONB; e JSONB;
+BEGIN
+  IF p_old IS NULL THEN RETURN p_new; END IF;
+  IF p_new IS NULL THEN RETURN p_old; END IF;
+  IF COALESCE(p_new->>'updatedAt', '') >= COALESCE(p_old->>'updatedAt', '') THEN
+    base := p_new;
+  ELSE
+    base := p_old;
+  END IF;
+  FOREACH k IN ARRAY ARRAY['receipts', 'revisions'] LOOP
+    merged := COALESCE(p_old->k, '[]'::jsonb);
+    FOR e IN SELECT * FROM jsonb_array_elements(COALESCE(p_new->k, '[]'::jsonb)) LOOP
+      IF EXISTS (SELECT 1 FROM jsonb_array_elements(merged) x WHERE x->>'id' = e->>'id') THEN
+        merged := (SELECT COALESCE(jsonb_agg(CASE WHEN x->>'id' = e->>'id' THEN e ELSE x END), '[]'::jsonb)
+                   FROM jsonb_array_elements(merged) x);
+      ELSE
+        merged := merged || jsonb_build_array(e);
+      END IF;
+    END LOOP;
+    base := jsonb_set(base, ARRAY[k], merged);
+  END LOOP;
+  RETURN base;
+END $$;
+
 -- 订单按 id 更新 / 删除。删除是软删（写 deleted_at），界面过滤、留痕可追溯、旧副本也复活不了。
--- 注意：当前实现是整行 data 覆盖。两人同时改同一张单（例如同时登记到货）会互相覆盖，
--- 计划改为 receipts / revisions 按记录 id 并集合并 —— 见阶段二清单。
+-- 更新走 kucun_merge_order_data，不再整行覆盖。
+-- WHERE deleted_at IS NULL：已删除的订单即使收到迟到的到货 / 改单也不会被复活。
 CREATE OR REPLACE FUNCTION kucun_patch_orders(p_updates jsonb, p_delete_ids text[], actor text) RETURNS bigint
 LANGUAGE plpgsql AS $$
 DECLARE v BIGINT; o JSONB;
@@ -162,7 +193,11 @@ BEGIN
   END IF;
   FOR o IN SELECT * FROM jsonb_array_elements(COALESCE(p_updates, '[]'::jsonb)) LOOP
     INSERT INTO kucun_orders(id, data, updated_by) VALUES (o->>'id', o, actor)
-    ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = now(), updated_by = actor;
+    ON CONFLICT (id) DO UPDATE
+      SET data = kucun_merge_order_data(kucun_orders.data, EXCLUDED.data),
+          updated_at = now(),
+          updated_by = actor
+      WHERE kucun_orders.deleted_at IS NULL;
   END LOOP;
   UPDATE kucun_version SET version = version + 1, updated_at = now(), last_actor = actor
   WHERE id = 1 RETURNING version INTO v;
