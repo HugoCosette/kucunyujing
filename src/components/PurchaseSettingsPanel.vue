@@ -5,6 +5,7 @@ import VatRuleSettings from '@/components/VatRuleSettings.vue'
 import { useInventoryStore } from '@/stores/inventory'
 import { usePurchaseStore } from '@/stores/purchase'
 import {
+  VAT_RULE_NONE,
   exportSettingsFile,
   importSettingsFile,
   normalizeSettings,
@@ -60,13 +61,24 @@ const vatSettings = computed({
     vatRules: draft.value.vatRules,
     defaultVatRuleId: draft.value.defaultVatRuleId,
     spuVatRules: draft.value.spuVatRules,
+    treeCategories: draft.value.treeCategories,
   }),
   set: (value) => {
     draft.value.vatRules = value.vatRules
     draft.value.defaultVatRuleId = value.defaultVatRuleId
     draft.value.spuVatRules = value.spuVatRules
+    draft.value.treeCategories = value.treeCategories
   },
 })
+
+// 分类表的缸规则列直接读草稿；空串落成「默认（规则名）」这一项。
+const defaultVatRuleName = computed(
+  () =>
+    draft.value.vatRules.find((rule) => rule.id === draft.value.defaultVatRuleId)?.name ?? '',
+)
+const boundCategoryCount = computed(
+  () => draft.value.treeCategories.filter((category) => category.vatRuleId).length,
+)
 
 // 品名（SPU）候选：SKU 数与该品名的月均条数合计，绑定缸规则时用来判断影响面。
 const spuOptions = computed(() => {
@@ -294,9 +306,13 @@ function addCategory() {
     ElMessage.warning(`分类「${name}」已存在`)
     return
   }
-  draft.value.treeCategories.push({ name, assignees: [] })
+  draft.value.treeCategories.push({ name, assignees: [], vatRuleId: '' })
   newCategoryName.value = ''
   selectedCategoryName.value = name
+}
+
+function setCategoryVatRule(category, value) {
+  category.vatRuleId = String(value ?? '')
 }
 
 function removeCategory(index) {
@@ -508,7 +524,7 @@ async function handleImportFile(event) {
     for (const name of new Set(names)) {
       if (existing.has(name)) continue
       existing.add(name)
-      draft.value.treeCategories.push({ name, assignees: [] })
+      draft.value.treeCategories.push({ name, assignees: [], vatRuleId: '' })
       added += 1
     }
     ElMessage.success(added ? `已新增 ${added} 个树形分类` : '没有新的树形分类')
@@ -734,7 +750,7 @@ function saveCategoryDraft() {
       ElMessage.warning(`分类「${name}」已存在`)
       return
     }
-    draft.value.treeCategories.push({ name, assignees: [...categoryDraft.assignees] })
+    draft.value.treeCategories.push({ name, assignees: [...categoryDraft.assignees], vatRuleId: '' })
     selectedCategoryName.value = name
   }
   categoryDialogVisible.value = false
@@ -879,10 +895,10 @@ defineExpose({ dirty, meta, discard, confirm, pickSettingsFile, exportSettings }
             </div>
           </section>
 
-          <!-- 树形分类与分单人员 -->
+          <!-- 树形分类：分单人员 + 缸规则 -->
           <section v-show="['people', 'categories'].includes(activePanel)" class="panel">
             <div class="panel__head">
-              <h2 class="panel__title">树形分类与分单人员</h2>
+              <h2 class="panel__title">树形分类</h2>
             </div>
             <div class="panel__body">
               <div class="tbl-block">
@@ -891,6 +907,7 @@ defineExpose({ dirty, meta, discard, confirm, pickSettingsFile, exportSettings }
                     <tr>
                       <th style="width: 168px">树形分类</th>
                       <th>分单人员</th>
+                      <th style="width: 220px">缸规则</th>
                       <th class="is-actions" style="width: 64px">操作</th>
                     </tr>
                   </thead>
@@ -903,9 +920,21 @@ defineExpose({ dirty, meta, discard, confirm, pickSettingsFile, exportSettings }
                             {{ person }}
                           </span>
                         </span>
-                        <span v-else class="score-table__muted">
-                          未分配（回退到分单人员表全部人员）
-                        </span>
+                        <span v-else class="score-table__muted">未分配（回退全员）</span>
+                      </td>
+                      <td>
+                        <select
+                          class="rule-select"
+                          :value="category.vatRuleId"
+                          :aria-label="`${category.name} 的缸规则`"
+                          @change="setCategoryVatRule(category, $event.target.value)"
+                        >
+                          <option value="">默认（{{ defaultVatRuleName }}）</option>
+                          <option v-for="rule in draft.vatRules" :key="rule.id" :value="rule.id">
+                            {{ rule.name }}
+                          </option>
+                          <option :value="VAT_RULE_NONE">不取整</option>
+                        </select>
                       </td>
                       <td class="is-actions">
                         <span class="row-acts">
@@ -949,7 +978,7 @@ defineExpose({ dirty, meta, discard, confirm, pickSettingsFile, exportSettings }
                 </p>
                 <div class="tbl-foot">
                   <span class="tbl-foot__hint">
-                    共 {{ draft.treeCategories.length }} 个分类 · 未分配时回退到分单人员表
+                    共 {{ draft.treeCategories.length }} 个分类 · {{ boundCategoryCount }} 个已绑缸规则
                   </span>
                   <button type="button" class="btn btn--text btn--sm" @click="pickImportFile('categories')">
                     从产品资料导入
@@ -2215,6 +2244,24 @@ defineExpose({ dirty, meta, discard, confirm, pickSettingsFile, exportSettings }
   display: flex;
   flex-wrap: wrap;
   gap: 4px 12px;
+}
+
+.rule-select {
+  width: 100%;
+  height: 26px;
+  padding: 0 4px;
+  border: 1px solid var(--industrial-grid-light);
+  border-radius: 2px;
+  background: #fff;
+  color: var(--industrial-text);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.rule-select:focus {
+  outline: none;
+  border-color: var(--industrial-primary);
+  box-shadow: 0 0 0 2px var(--focus-ring);
 }
 
 .person-cards {

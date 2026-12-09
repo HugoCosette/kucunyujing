@@ -79,10 +79,15 @@ const rows = computed(() =>
     .map((item) => {
       const skuId = String(item.skuId ?? '').trim()
       const planned = Number(item.planned) || 0
-      const rule = resolveVatRule(purchaseStore.settings, { skuId, product: item.product })
+      const category = categoryForSku(purchaseStore.settings, skuId, item.treeCategory)
+      const rule = resolveVatRule(purchaseStore.settings, {
+        skuId,
+        product: item.product,
+        category,
+      })
       const entries = purchaseStore.orderEntries(skuId)
       const filled = entries.reduce((sum, one) => sum + (Number(one?.quantity) || 0), 0)
-      // 建议下单量已按品名绑定的缸规则换算（缸数 × 每缸公斤）。
+      // 建议下单量已按生效缸规则（SKU / 品名 / 分类）换算（缸数 × 每缸公斤）。
       const suggestion = planOrderQuantity(planned, rule, {
         planned,
         monthlyAvgCount: item?.monthlyAvgCount,
@@ -98,7 +103,7 @@ const rows = computed(() =>
         skuId,
         product: item.product,
         color: item.color,
-        treeCategory: categoryForSku(purchaseStore.settings, skuId, item.treeCategory),
+        treeCategory: category,
         planned,
         rule,
         entries,

@@ -112,6 +112,7 @@ export function buildInventoryColumnHints(config) {
     ]),
     color: hint('', [
       ['关联', '跨导入按「唯一标识 = 品名 | 颜色」关联，不用行号'],
+      ['SPU 行', '品名父行的「颜色」位显示该品名的树形分类'],
       ['详情', '点行尾方形按钮打开 SKU 详情（模式、评分、采购订单）'],
     ]),
     urgency: hint('', [

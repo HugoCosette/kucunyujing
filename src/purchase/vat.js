@@ -230,8 +230,17 @@ export function findVatRule(settings, ruleId) {
   return rules.find((rule) => rule.id === id) ?? null
 }
 
-// SPU 生效的规则：SKU 覆盖 > SPU 绑定 > 默认规则；显式绑「不取整」时返回 null。
-export function resolveVatRule(settings, { skuId, product } = {}) {
+// 树形分类上的缸规则绑定：空串 = 跟随默认，__none__ = 不取整。
+export function categoryVatBinding(settings, category) {
+  const name = text(category)
+  if (!name) return ''
+  const categories = Array.isArray(settings?.treeCategories) ? settings.treeCategories : []
+  const entry = categories.find((item) => text(item?.name) === name)
+  return text(entry?.vatRuleId)
+}
+
+// 生效的规则：SKU 覆盖 > SPU 绑定 > 树形分类 > 默认规则；显式绑「不取整」时返回 null。
+export function resolveVatRule(settings, { skuId, product, category } = {}) {
   const skuKey = text(skuId)
   const skuRules = settings?.skuVatRules ?? {}
   if (skuKey && Object.prototype.hasOwnProperty.call(skuRules, skuKey)) {
@@ -247,6 +256,13 @@ export function resolveVatRule(settings, { skuId, product } = {}) {
     const bound = text(spuRules[productKey])
     if (bound === VAT_RULE_NONE) return null
     const rule = findVatRule(settings, bound)
+    if (rule) return rule
+  }
+
+  const categoryBound = categoryVatBinding(settings, category)
+  if (categoryBound === VAT_RULE_NONE) return null
+  if (categoryBound) {
+    const rule = findVatRule(settings, categoryBound)
     if (rule) return rule
   }
 

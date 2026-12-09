@@ -1,5 +1,5 @@
 <script setup>
-// 缸规则面板：规则列表（区间与动作）+ 编辑弹窗 + SPU 绑定。
+// 缸规则面板：规则列表（区间与动作）+ 编辑弹窗 + 品名覆盖。
 // 组件只改传进来的草稿对象，保存 / 放弃由「下单设置」页统一负责。
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ElButton, ElDialog, ElInput, ElInputNumber, ElMessage, ElMessageBox } from 'element-plus'
@@ -16,7 +16,7 @@ import {
 } from '@/purchase'
 
 const props = defineProps({
-  // { vatRules, defaultVatRuleId, spuVatRules }
+  // { vatRules, defaultVatRuleId, spuVatRules, treeCategories }
   modelValue: {
     type: Object,
     required: true,
@@ -33,26 +33,27 @@ const emit = defineEmits(['update:modelValue'])
 const rules = computed(() => props.modelValue?.vatRules ?? [])
 const defaultRuleId = computed(() => props.modelValue?.defaultVatRuleId ?? '')
 const spuRules = computed(() => props.modelValue?.spuVatRules ?? {})
+const categories = computed(() => props.modelValue?.treeCategories ?? [])
 const spuKeyword = ref('')
 
 const defaultRuleName = computed(
   () => rules.value.find((rule) => rule.id === defaultRuleId.value)?.name ?? '未设置',
 )
 
-// 只认「显式绑定」：没点过的品名不落库，空串表示跟着默认规则走。
+// 只认「显式绑定」：没点过的品名不落库，空串表示没单独绑定（按树形分类，再回退默认）。
 function boundRuleOf(product) {
   return spuRules.value[product] ?? ''
 }
 
 function ruleNameBy(ruleId) {
-  if (!ruleId) return `默认（${defaultRuleName.value}）`
+  if (!ruleId) return '跟随分类'
   if (ruleId === VAT_RULE_NONE) return '不取整'
   return rules.value.find((rule) => rule.id === ruleId)?.name ?? '未设置'
 }
 
 function ruleLabelOf(product) {
   const id = boundRuleOf(product)
-  if (!id) return '默认'
+  if (!id) return '跟随分类'
   return id === VAT_RULE_NONE ? '不取整' : (rules.value.find((rule) => rule.id === id)?.name ?? '未知规则')
 }
 
@@ -98,7 +99,7 @@ const ruleCounts = computed(() => {
 })
 
 const ruleCountOptions = computed(() => [
-  { id: '', name: '默认', count: ruleCounts.value[''] ?? 0 },
+  { id: '', name: '未绑定', count: ruleCounts.value[''] ?? 0 },
   ...rules.value.map((rule) => ({
     id: rule.id,
     name: rule.name,
@@ -131,7 +132,7 @@ function setActiveRule(ruleId) {
 const ruleMenu = ref({ open: false, x: 0, y: 0, products: [], current: '' })
 
 const ruleMenuOptions = computed(() => [
-  { id: '', name: '默认', note: defaultRuleName.value },
+  { id: '', name: '跟随分类', note: `默认「${defaultRuleName.value}」` },
   ...rules.value.map((rule) => ({
     id: rule.id,
     name: rule.name,
@@ -186,6 +187,7 @@ function commit(patch) {
     vatRules: patch.vatRules ?? rules.value,
     defaultVatRuleId: patch.defaultVatRuleId ?? defaultRuleId.value,
     spuVatRules: patch.spuVatRules ?? spuRules.value,
+    treeCategories: patch.treeCategories ?? categories.value,
   })
 }
 
@@ -197,7 +199,7 @@ async function removeRule(ruleId) {
   const rule = rules.value.find((entry) => entry.id === ruleId)
   if (!rule) return
   try {
-    await ElMessageBox.confirm(`删除规则「${rule.name}」？绑定它的 SPU 会回到默认规则。`, '删除缸规则', {
+    await ElMessageBox.confirm(`删除规则「${rule.name}」？绑定它的品名和分类会回到默认规则。`, '删除缸规则', {
       type: 'warning',
       confirmButtonText: '删除',
       cancelButtonText: '取消',
@@ -211,9 +213,17 @@ async function removeRule(ruleId) {
   for (const [product, bound] of Object.entries(nextSpuRules)) {
     if (bound === ruleId) delete nextSpuRules[product]
   }
+  const keptRules = nextRules.length ? nextRules : createDefaultVatRules()
+  const keptIds = new Set(keptRules.map((entry) => entry.id))
+  const nextCategories = categories.value.map((category) =>
+    category.vatRuleId && category.vatRuleId !== VAT_RULE_NONE && !keptIds.has(category.vatRuleId)
+      ? { ...category, vatRuleId: '' }
+      : category,
+  )
   commit({
-    vatRules: nextRules.length ? nextRules : createDefaultVatRules(),
+    vatRules: keptRules,
     spuVatRules: nextSpuRules,
+    treeCategories: nextCategories,
     defaultVatRuleId: defaultRuleId.value === ruleId ? '' : defaultRuleId.value,
   })
 }
@@ -229,7 +239,18 @@ async function restoreDefaults() {
     return
   }
   const nextRules = createDefaultVatRules()
-  commit({ vatRules: nextRules, defaultVatRuleId: nextRules[0].id, spuVatRules: {} })
+  const keptIds = new Set(nextRules.map((rule) => rule.id))
+  const nextCategories = categories.value.map((category) =>
+    category.vatRuleId && category.vatRuleId !== VAT_RULE_NONE && !keptIds.has(category.vatRuleId)
+      ? { ...category, vatRuleId: '' }
+      : category,
+  )
+  commit({
+    vatRules: nextRules,
+    defaultVatRuleId: nextRules[0].id,
+    spuVatRules: {},
+    treeCategories: nextCategories,
+  })
   ElMessage.success('已恢复默认缸规则，点「确定」后生效')
 }
 
@@ -550,7 +571,7 @@ function saveRule() {
             <label
               class="vat-rule__pick"
               :class="{ 'vat-rule__pick--on': row.isDefault }"
-              title="设为默认规则：没有单独绑定的品名都用它"
+              title="设为默认规则：品名和树形分类都没绑定时用它"
             >
               <input
                 type="radio"
@@ -593,7 +614,7 @@ function saveRule() {
 
       <div class="vat-bind">
         <div class="vat-bind__head">
-          <strong>品名绑定</strong>
+          <strong title="优先于树形分类；未单独绑定的品名按分类，再回退默认规则">品名覆盖</strong>
           <ElInput
             v-model="spuKeyword"
             size="small"
@@ -660,10 +681,10 @@ function saveRule() {
             </button>
           </template>
           <template v-else-if="!activeRuleId">
-            这 {{ visibleSpus.length }} 个品名没单独绑定，跟着默认规则「{{ defaultRuleName }}」，点任意品名可改
+            这 {{ visibleSpus.length }} 个品名没单独绑定，按树形分类取值，再回退默认「{{ defaultRuleName }}」
           </template>
           <template v-else>
-            单独绑到「{{ ruleNameBy(activeRuleId) }}」的品名，点任意品名可改回「默认」
+            单独绑到「{{ ruleNameBy(activeRuleId) }}」的品名，点任意品名可改回「未绑定」
           </template>
         </p>
       </div>
@@ -990,7 +1011,7 @@ function saveRule() {
   font-weight: 600;
 }
 
-/* 品名绑定：规则单选一排 + 品名网格 */
+/* 品名覆盖：规则单选一排 + 品名网格 */
 .vat-bind {
   margin-top: 12px;
   padding-top: 10px;

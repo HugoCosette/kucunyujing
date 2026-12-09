@@ -48,10 +48,12 @@ import {
 import { useStockingConfigStore } from '@/stores/stocking'
 import { businessTodayKey } from '@/utils/businessClock'
 import {
+  CUSTOMER_EXCLUSIVE,
   createEvaluator,
   describeSpuGradeThresholds,
   evaluateItem,
   getAutoModes,
+  getManualModes,
   normalizeDisplayFilters,
   normalizeSpuGrades,
   resolveLowPlannedThreshold,
@@ -156,6 +158,7 @@ const {
   colorFilter,
   selectedWarningTones,
   selectedModeLabels,
+  selectedCategories,
   selectedSpuGradeKeys,
   onlyTodayOrdered,
   onlyOrdering,
@@ -187,6 +190,21 @@ const modeFilterTitle = computed(() => {
   const count = selectedModeLabels.value.length
   return count
     ? `已选 ${modeFilterSummary.value}（共 ${count} 项），下面的预警计数已按此收窄；${basis}`
+    : basis
+})
+const categoryFilterSummary = computed(() =>
+  selectedCategories.value
+    .map(
+      (value) =>
+        categoryFilterOptions.value.find((option) => option.value === value)?.label ?? value,
+    )
+    .join('、'),
+)
+const categoryFilterTitle = computed(() => {
+  const basis = '树形分类来自产品资料，按 SKU 行匹配；品名父行会随命中的子行保留'
+  const count = selectedCategories.value.length
+  return count
+    ? `已选 ${categoryFilterSummary.value}（共 ${count} 项），下面的预警计数已按此收窄；${basis}`
     : basis
 })
 const expandingProductKeys = ref(new Set())
@@ -423,6 +441,40 @@ const productGradeKeys = computed(() => {
   }
   return keys
 })
+
+// 树形分类是 SPU 属性：按品名收集全量分类（不看当前筛选），父行显示与筛选选项都用它。
+const UNCATEGORIZED_CATEGORY_KEY = '__uncategorized__'
+const productCategorySets = computed(() => {
+  const map = new Map()
+  for (const row of inventoryLeafRows.value) {
+    const set = map.get(row.product) ?? new Set()
+    const category = String(row.treeCategory ?? '').trim()
+    if (category) set.add(category)
+    map.set(row.product, set)
+  }
+  return map
+})
+const categoryFilterOptions = computed(() => {
+  // 叶子行已按主面板的 SPU 排名排好：分类按第一次出现的顺序排，等于按旗下最高排名 SPU 排。
+  const names = []
+  const seen = new Set()
+  let hasUncategorized = false
+  for (const row of inventoryLeafRows.value) {
+    const name = String(row.treeCategory ?? '').trim()
+    if (!name) {
+      hasUncategorized = true
+      continue
+    }
+    if (seen.has(name)) continue
+    seen.add(name)
+    names.push(name)
+  }
+  const options = names.map((name) => ({ value: name, label: name }))
+  if (hasUncategorized) {
+    options.push({ value: UNCATEGORIZED_CATEGORY_KEY, label: '未分类' })
+  }
+  return options
+})
 const leafRowIndexById = new Map()
 
 function displayColor(color) {
@@ -449,11 +501,30 @@ function spuGradeTitle(row) {
 }
 
 // 模式筛选项取当前数据里实际出现的模式标签（含「热销·专属品」这类标记），配置改动后自动跟随。
-const modeOptions = computed(() =>
-  [...new Set(inventoryLeafRows.value.map((row) => row.modeLabel).filter(Boolean))].sort(
-    (first, second) => productCollator.compare(first, second),
-  ),
-)
+// 模式筛选项：按配置顺序（热销 → 常规 → 按量 → 尾货 → 滞销），手动策略跟在后面，
+// 所有「·专属品」统一沉到最后一组，避免在正常模式之间来回跳。
+const modeFilterOrder = computed(() => {
+  const normal = []
+  const exclusive = []
+  for (const mode of getAutoModes(stockingStore.config)) {
+    normal.push(mode.name)
+    if (mode.splitByCustomer) exclusive.push(`${mode.name}·${CUSTOMER_EXCLUSIVE}`)
+  }
+  const manual = getManualModes(stockingStore.config).map((mode) => mode.name)
+  return [...normal, ...manual, ...exclusive]
+})
+const modeOptions = computed(() => {
+  const present = [
+    ...new Set(inventoryLeafRows.value.map((row) => row.modeLabel).filter(Boolean)),
+  ]
+  const order = new Map(modeFilterOrder.value.map((name, index) => [name, index]))
+  return present.sort((first, second) => {
+    const firstIndex = order.get(first) ?? Number.MAX_SAFE_INTEGER
+    const secondIndex = order.get(second) ?? Number.MAX_SAFE_INTEGER
+    if (firstIndex !== secondIndex) return firstIndex - secondIndex
+    return productCollator.compare(first, second)
+  })
+})
 
 // 订单货：不计算、不预警，但按客户订单照常进货，排序时不能跟着尾货一起沉底。
 function sinksToBottom(row) {
@@ -558,6 +629,13 @@ watch(() => stockingStore.manual, rebuildLeafRows)
 watch(() => stockingStore.hidden, () => {
   rebuildLeafRows()
   pruneHiddenSelection()
+})
+
+// 分类选项随导入变化：已不存在的分类名要从筛选里剔掉，否则会把整表筛空。
+watch(categoryFilterOptions, (options) => {
+  const valid = new Set(options.map((option) => option.value))
+  const kept = selectedCategories.value.filter((value) => valid.has(value))
+  if (kept.length !== selectedCategories.value.length) selectedCategories.value = kept
 })
 
 // 订单变化（确认下单 / 撤销 / 到货 / 改单）要重算整表：已下单进预计库存，预警跟着变。
@@ -807,7 +885,7 @@ const warningCounts = computed(() => {
 // 筛选按钮的悬停说明：计数按「除预警色以外」的筛选算，并写明小额门槛排除了多少。
 function warningFilterTitle(key) {
   if (key === 'all') {
-    return `清除采购状态与预警筛选（保留品名、颜色、SPU / SKU 模式条件）；计数 ${warningCounts.value.all} 行 = 当前筛选内的可见 SKU 数（含模式缺省 / 不参与备货的行）`
+    return `清除采购状态与预警筛选（保留品名、颜色、树形分类、SPU / SKU 模式条件）；计数 ${warningCounts.value.all} 行 = 当前筛选内的可见 SKU 数（含模式缺省 / 不参与备货的行）`
   }
   const label = warningFilters.find((filter) => filter.key === key)?.label ?? ''
   const scope = `计数 ${warningCounts.value[key] ?? 0} 个 = 当前筛选内本档的 SKU 数（不含预警色自身的选择）`
@@ -833,16 +911,18 @@ const hasActiveFilters = computed(
     onlyOrdering.value ||
     selectedWarningTones.value.length > 0 ||
     selectedModeLabels.value.length > 0 ||
+    selectedCategories.value.length > 0 ||
     selectedSpuGradeKeys.value.length > 0,
 )
 
-// 「资料类」条件是否生效：关键词（取防抖后的值）+ 两个模式。
+// 「资料类」条件是否生效：关键词（取防抖后的值）+ 模式 + 分类。
 // 预警 chip 的计数按它收窄（见 scopedInventoryLeafRows），所以组名要跟着标「筛选后」。
 const hasScopeFilters = computed(
   () =>
     appliedProductFilter.value !== '' ||
     appliedColorFilter.value !== '' ||
     selectedModeLabels.value.length > 0 ||
+    selectedCategories.value.length > 0 ||
     selectedSpuGradeKeys.value.length > 0,
 )
 const isAllFilterSelected = computed(
@@ -917,12 +997,20 @@ const scopedInventoryLeafRows = computed(() => {
   const color = appliedColorFilter.value
   const modes = selectedModeLabels.value
   const gradeKeys = selectedSpuGradeKeys.value
-  if (!product && !color && modes.length === 0 && gradeKeys.length === 0) {
+  const categories = selectedCategories.value
+  if (
+    !product &&
+    !color &&
+    modes.length === 0 &&
+    gradeKeys.length === 0 &&
+    categories.length === 0
+  ) {
     return inventoryLeafRows.value
   }
 
   const modeSet = modes.length > 0 ? new Set(modes) : null
   const gradeSet = gradeKeys.length > 0 ? new Set(gradeKeys) : null
+  const categorySet = categories.length > 0 ? new Set(categories) : null
   const grades = productGradeKeys.value
   return inventoryLeafRows.value.filter(
     (row) =>
@@ -930,7 +1018,11 @@ const scopedInventoryLeafRows = computed(() => {
       (!color || row.searchColor.includes(color)) &&
       (!modeSet || modeSet.has(row.modeLabel)) &&
       (!gradeSet ||
-        gradeSet.has(grades.get(row.product) ?? UNGRADED_SPU_GRADE_KEY)),
+        gradeSet.has(grades.get(row.product) ?? UNGRADED_SPU_GRADE_KEY)) &&
+      (!categorySet ||
+        categorySet.has(
+          String(row.treeCategory ?? '').trim() || UNCATEGORIZED_CATEGORY_KEY,
+        )),
   )
 })
 
@@ -957,7 +1049,22 @@ const inventoryRows = computed(() => {
   return groups.map((group) => {
     if (!group.isProductGroup) return group
     const spuMonthlyAvg = totals.get(group.product) ?? null
-    return { ...group, spuMonthlyAvg, spuGrade: resolveSpuGrade(spuMonthlyAvg, grades) }
+    const categories = productCategorySets.value.get(group.product) ?? new Set()
+    const categoryList = [...categories]
+    return {
+      ...group,
+      spuMonthlyAvg,
+      spuGrade: resolveSpuGrade(spuMonthlyAvg, grades),
+      // 父行「颜色」位显示该品名的树形分类；分类多于一档时只提示数量，悬停看全。
+      categoryText:
+        categoryList.length === 0
+          ? '未分类'
+          : categoryList.length === 1
+            ? categoryList[0]
+            : `多分类（${categoryList.length}）`,
+      categoryTitle:
+        categoryList.length === 0 ? '该品名暂无树形分类' : categoryList.join('、'),
+    }
   })
 })
 
@@ -968,6 +1075,7 @@ function resetFilters() {
   onlyOrdering.value = false
   selectedWarningTones.value = []
   selectedModeLabels.value = []
+  selectedCategories.value = []
   selectedSpuGradeKeys.value = []
 }
 
@@ -1277,6 +1385,13 @@ function restoreTableView() {
   const keptGrades = selectedSpuGradeKeys.value.filter((key) => gradeKeys.has(key))
   if (keptGrades.length !== selectedSpuGradeKeys.value.length) {
     selectedSpuGradeKeys.value = keptGrades
+  }
+
+  // 分类名来自产品资料：重新导入后旧名字可能已不存在，留着会把整表筛空。
+  const categoryNames = new Set(categoryFilterOptions.value.map((option) => option.value))
+  const keptCategories = selectedCategories.value.filter((name) => categoryNames.has(name))
+  if (keptCategories.length !== selectedCategories.value.length) {
+    selectedCategories.value = keptCategories
   }
 
   const target = tableScrollTop.value
@@ -2121,13 +2236,39 @@ async function handleSourcesImported(summary, diff) {
               </template>
             </ElSelect>
           </div>
+          <div class="filter-group" role="group" aria-label="分类筛选">
+            <span class="filter-group__label">分类</span>
+            <ElSelect
+              v-model="selectedCategories"
+              class="text-filter mode-filter category-filter"
+              :class="{ 'is-filtering': selectedCategories.length > 0 }"
+              multiple
+              clearable
+              placeholder="按树形分类筛选"
+              aria-label="按树形分类筛选"
+              :title="categoryFilterTitle"
+            >
+              <ElOption
+                v-for="option in categoryFilterOptions"
+                :key="option.value"
+                :label="option.label"
+                :value="option.value"
+              />
+              <template #tag>
+                <span v-if="selectedCategories.length" class="mode-filter__value">
+                  <span class="mode-filter__summary">{{ categoryFilterSummary }}</span>
+                  <span class="mode-filter__count">{{ selectedCategories.length }}</span>
+                </span>
+              </template>
+            </ElSelect>
+          </div>
           <div class="filter-row__end">
             <span class="meta inventory-filters__count">{{ filteredSkuCount }} 个 SKU</span>
             <button
               v-if="hasActiveFilters"
               type="button"
               class="filter-clear"
-              title="清空关键词、SPU / SKU 模式与采购状态 / 预警筛选"
+              title="清空关键词、树形分类、SPU / SKU 模式与采购状态 / 预警筛选"
               @click="clearAllFilters"
             >
               清除筛选
@@ -2180,7 +2321,7 @@ async function handleSourcesImported(summary, diff) {
               :class="{ 'filter-group__label--scoped': hasScopeFilters }"
               :title="
                 hasScopeFilters
-                  ? '下面的预警计数已按「查找」与「模式」的筛选收窄，不是全量'
+                  ? '下面的预警计数已按「查找」「分类」与「模式」的筛选收窄，不是全量'
                   : ''
               "
               >预警{{ hasScopeFilters ? ' · 筛选后' : '' }}</span
@@ -2371,13 +2512,21 @@ async function handleSourcesImported(summary, diff) {
                 </template>
                 <span class="product-name-text" :title="row.product">{{ row.product }}</span>
               </div>
-              <div class="inventory-vtable__cell inventory-vtable__cell--color"              >
+              <div class="inventory-vtable__cell inventory-vtable__cell--color">
                 <template v-if="!row.isProductGroup">
                   <span class="color-name-text" :title="displayColor(row.color)">
                     {{ displayColor(row.color) }}
                   </span>
                   <SkuDetailTrigger :item="row" @open="openSkuDetail" />
                 </template>
+                <span
+                  v-else
+                  class="category-name-text"
+                  :class="{ 'category-name-text--empty': row.categoryText === '未分类' }"
+                  :title="row.categoryTitle"
+                >
+                  {{ row.categoryText }}
+                </span>
               </div>
               <div
                 class="inventory-vtable__cell"
@@ -2890,6 +3039,10 @@ async function handleSourcesImported(summary, diff) {
 
 .mode-filter {
   width: 176px;
+}
+
+.category-filter {
+  width: 160px;
 }
 
 /* 两个模式多选：不渲染标签胶囊，只显示一行可截断的摘要（避免选两个就被压成「+1」）。
@@ -3489,6 +3642,20 @@ async function handleSourcesImported(summary, diff) {
 .inventory-vtable__cell--color {
   gap: 4px;
   padding-right: 4px;
+}
+
+/* 品名父行的「颜色」位显示该品名的树形分类：灰字、单行省略，不抢 SKU 颜色的视觉。 */
+.category-name-text {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--industrial-muted);
+  font-size: 11.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.category-name-text--empty {
+  opacity: 0.65;
 }
 
 .inventory-vtable__cell--product {

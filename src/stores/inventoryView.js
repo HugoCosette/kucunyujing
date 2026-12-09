@@ -12,6 +12,8 @@ function createInventoryViewState() {
     // 预警组支持多选；预警组与采购状态组互斥。
     selectedWarningTones: ref([]),
     selectedModeLabels: ref([]),
+    // 树形分类筛选：值是分类名，'__uncategorized__' 表示没有分类的 SKU。
+    selectedCategories: ref([]),
     // SPU 等级筛选：存档位 key（配置里改名不影响），'ungraded' 表示月均缺失、父行显示「—」的品名。
     selectedSpuGradeKeys: ref([]),
     // 采购状态组单选：全部（三者都为 false）、下单中、今日已下单、已下单或已到仓。

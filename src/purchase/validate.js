@@ -75,6 +75,20 @@ export function normalizeSettings(raw) {
     })
   }
 
+  // 缸规则：v1 / v2 设置没有这部分，归一化时补上默认两条规则，升级后即可直接使用。
+  // 放在分类之前，是因为分类上的缸规则绑定要按规则 ID 校验。
+  const vatRules = normalizeVatRules(source.vatRules)
+  const vatRuleIds = new Set(vatRules.map((rule) => rule.id))
+  const defaultVatRuleId = vatRuleIds.has(text(source.defaultVatRuleId))
+    ? text(source.defaultVatRuleId)
+    : vatRules[0]?.id ?? ''
+
+  const vatBindingOf = (value) => {
+    const id = text(value)
+    if (id === VAT_RULE_NONE || vatRuleIds.has(id)) return id
+    return ''
+  }
+
   const seenCategories = new Set()
   const treeCategories = []
   for (const entry of asArray(source.treeCategories)) {
@@ -90,7 +104,7 @@ export function normalizeSettings(raw) {
       seenAssignees.add(personName)
       assignees.push(personName)
     }
-    treeCategories.push({ name, assignees })
+    treeCategories.push({ name, assignees, vatRuleId: vatBindingOf(entry?.vatRuleId) })
   }
 
   // 分单人员表：下单时可选的员工总名单。v1 设置没有这个字段，用各分类已维护的人员补齐。
@@ -129,20 +143,13 @@ export function normalizeSettings(raw) {
     if (key && value) skuCategoryOverrides[key] = value
   }
 
-  // 缸规则：v1 / v2 设置没有这部分，归一化时补上默认两条规则，升级后即可直接使用。
-  const vatRules = normalizeVatRules(source.vatRules)
-  const vatRuleIds = new Set(vatRules.map((rule) => rule.id))
-  const defaultVatRuleId = vatRuleIds.has(text(source.defaultVatRuleId))
-    ? text(source.defaultVatRuleId)
-    : vatRules[0]?.id ?? ''
-
   const vatBindings = (rawBindings) => {
     const result = {}
-    for (const [product, ruleId] of Object.entries(asObject(rawBindings))) {
-      const key = text(product)
-      const value = text(ruleId)
-      if (!key) continue
-      if (value === VAT_RULE_NONE || vatRuleIds.has(value)) result[key] = value
+    for (const [key, ruleId] of Object.entries(asObject(rawBindings))) {
+      const name = text(key)
+      if (!name) continue
+      const binding = vatBindingOf(ruleId)
+      if (binding) result[name] = binding
     }
     return result
   }

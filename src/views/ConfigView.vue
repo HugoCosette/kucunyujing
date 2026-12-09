@@ -1267,7 +1267,7 @@ function handleProfileMenu(command) {
             :class="{ 'is-active': ['people', 'categories'].includes(activePanel) }"
             @click="activePanel = 'people'"
           >
-            <span class="rail__title">人员与分类</span>
+            <span class="rail__title">分类与分单</span>
             <span class="rail__meta">
               {{ purchaseMeta.people }} 人 · {{ purchaseMeta.categories }} 个分类
             </span>

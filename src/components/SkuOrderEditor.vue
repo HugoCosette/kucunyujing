@@ -4,6 +4,7 @@ import { ElInput, ElInputNumber, ElOption, ElSelect } from 'element-plus'
 import { usePurchaseStore } from '@/stores/purchase'
 import {
   assigneesForSku,
+  categoryForSku,
   factoriesForSku,
   fillTone,
   findFactoryById,
@@ -53,6 +54,9 @@ const factoryOptions = computed(() => factoriesForSku(purchaseStore.settings, sk
 const assigneeOptions = computed(() =>
   assigneesForSku(purchaseStore.settings, skuId.value, props.item?.treeCategory),
 )
+const skuCategory = computed(() =>
+  categoryForSku(purchaseStore.settings, skuId.value, props.item?.treeCategory),
+)
 const planned = computed(() => Number(props.item?.planned) || 0)
 const total = computed(() =>
   props.modelValue.reduce((sum, entry) => sum + (Number(entry.quantity) || 0), 0),
@@ -76,7 +80,11 @@ const totalHint = computed(() => {
 })
 
 const vatRule = computed(() =>
-  resolveVatRule(purchaseStore.settings, { skuId: skuId.value, product: props.item?.product }),
+  resolveVatRule(purchaseStore.settings, {
+    skuId: skuId.value,
+    product: props.item?.product,
+    category: skuCategory.value,
+  }),
 )
 const vatContext = computed(() => ({
   planned: planned.value,
@@ -347,7 +355,7 @@ function handleFactoryChange(index, value) {
 // 说成「每缸 100 公斤」会把「34 × 100 取整」误解成 34 个缸。
 const ruleShort = computed(() => {
   const rule = vatRule.value
-  if (!rule) return '未绑定缸规则，按公斤精确下单'
+  if (!rule) return '不取缸规则，按公斤精确下单'
   const action = suggestion.value.action
   const per = kgPerVat.value
   if (!per) return `「${rule.name}」判定当前不下单`
@@ -363,7 +371,7 @@ const ruleShort = computed(() => {
 
 const ruleTitle = computed(() => {
   const rule = vatRule.value
-  if (!rule) return '该品名未绑定缸规则，可在「配置板块 → 缸规则」绑定'
+  if (!rule) return 'SKU / 品名 / 分类都没有启用缸规则，按公斤精确下单'
   const parts = []
   if (suggestion.value.bandText) parts.push(suggestion.value.bandText)
   if (suggestion.value.vatCount !== null && suggestion.value.rounded > 0) {
