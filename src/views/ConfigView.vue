@@ -34,6 +34,7 @@ import {
   createDefaultSalesWeights,
   exportConfigFile,
   findDanglingSkuIds,
+  getAutoModes,
   importConfigFile,
   normalizeConfig,
   normalizeDisplayFilters,
@@ -89,15 +90,6 @@ const activeMode = computed(() => {
 const exclusiveLimit = computed(() =>
   Math.max(Number(configDraft.value.exclusiveCustomerLimit) || 1, 1),
 )
-// 专属品的处理方式：固定口径，不可配 —— 用一张两列表说清楚，省得用户猜。
-const EXCLUSIVE_RULES = [
-  { label: '备货系数', text: '不取系数：热销 / 常规 / 按量里的「专属品」分支已取消，不再单独配红 / 正 / 峰' },
-  { label: '预警', text: '不参与：灰灯、无三档库存，主面板「日库销比」显示 —' },
-  { label: '健康度评分', text: '不参与：综合分显示「—」，不进 6 个维度的加权' },
-  { label: '建议需安排', text: '无建议值：需安排格提示「按订单填写」，客户报多少填多少' },
-  { label: '采购下单', text: '与订单货同链路：采纳后照常进「采购下单」面板，按缸规则拆单' },
-  { label: '模式统计', text: '仍计入它本来命中的自动模式：热销 553 个里含专属品 53 个，不会凭空少掉' },
-]
 const configDirty = computed(
   () =>
     JSON.stringify(configDraft.value) !== JSON.stringify(normalizeConfig(stockingStore.config)),
@@ -327,6 +319,14 @@ const exclusiveTotal = computed(() => {
   let total = 0
   for (const value of counts.values()) total += value
   return total
+})
+// 命中分布：这批专属品原本落在哪个自动模式上（热销 53 · 常规 167 …），顺序按模式优先级排。
+const exclusiveBreakdown = computed(() => {
+  const counts = distribution.value?.exclusiveCounts
+  if (!counts) return []
+  return getAutoModes(stockingStore.config)
+    .map((mode) => ({ key: mode.key, name: mode.name, value: counts.get(mode.key) ?? 0 }))
+    .filter((item) => item.value > 0)
 })
 let distributionTimer = 0
 
@@ -1224,9 +1224,7 @@ function handleProfileMenu(command) {
             @click="activePanel = 'strategy'"
           >
             <span class="rail__title">策略与模式</span>
-            <span class="rail__meta">
-              {{ autoModes.length }} 个模式 · 专属品 ≤ {{ exclusiveLimit }} · {{ manualRows.length }} 个手动 SKU
-            </span>
+            <span class="rail__meta">{{ autoModes.length }} 个模式 · {{ manualRows.length }} 个手动 SKU</span>
           </button>
           <button
             type="button"
@@ -1402,46 +1400,52 @@ function handleProfileMenu(command) {
                   <h3 class="editor-head__title">专属品</h3>
                   <span class="tag">累计客户 ≤ {{ exclusiveLimit }} 个</span>
                   <span class="tag tag--muted">按订单货处理</span>
-                  <span class="editor-head__meta">
-                    共 {{ exclusiveTotal ?? '--' }} 个 SKU
-                  </span>
                 </div>
 
-                <div class="tbl-block">
-                  <div class="section-label">判定规则</div>
-                  <div class="exclusive-limit">
-                    <span class="exclusive-limit__text">累计客户数 ≤</span>
-                    <ElInputNumber
-                      v-model="configDraft.exclusiveCustomerLimit"
-                      :min="1"
-                      :max="EXCLUSIVE_CUSTOMER_LIMIT_MAX"
-                      :step="1"
-                      step-strictly
-                      size="small"
-                      controls-position="right"
-                    />
-                    <span class="exclusive-limit__text">个 → 记「专属品」</span>
+                <!-- 只有一处可调，其余是固定口径：用三行属性列表说清，不做表格堆叠。 -->
+                <div class="exclusive-facts">
+                  <div class="exclusive-fact">
+                    <span class="exclusive-fact__label">判定规则</span>
+                    <div class="exclusive-fact__body">
+                      <div class="exclusive-limit">
+                        <span class="exclusive-limit__text">累计客户数 ≤</span>
+                        <ElInputNumber
+                          v-model="configDraft.exclusiveCustomerLimit"
+                          :min="1"
+                          :max="EXCLUSIVE_CUSTOMER_LIMIT_MAX"
+                          :step="1"
+                          step-strictly
+                          size="small"
+                          controls-position="right"
+                        />
+                        <span class="exclusive-limit__text">个 → 记「专属品」</span>
+                      </div>
+                      <p class="exclusive-fact__note">
+                        只对热销 / 常规 / 按量生效，0 个客户仍算尾货 / 滞销
+                      </p>
+                    </div>
                   </div>
-                  <div class="tbl-foot">
-                    <span class="tbl-foot__hint">
-                      只对「热销 / 常规 / 按量」三个分流模式生效：先按月均条数命中模式，再看客户数。默认 1 个（与改造前一致），0 个客户仍算尾货 / 滞销，不划进专属品。改完点右下角「保存」生效。
-                    </span>
-                  </div>
-                </div>
 
-                <div class="tbl-block tbl-block--gap">
-                  <div class="section-label">
-                    处理方式
-                    <span>固定口径，不在模式里单独配置</span>
+                  <div v-if="exclusiveBreakdown.length" class="exclusive-fact">
+                    <span class="exclusive-fact__label">命中分布</span>
+                    <div class="exclusive-fact__body exclusive-fact__body--inline">
+                      <span
+                        v-for="item in exclusiveBreakdown"
+                        :key="item.key"
+                        class="exclusive-fact__chip"
+                      >
+                        {{ item.name }} <b>{{ item.value }}</b>
+                      </span>
+                      <span class="exclusive-fact__total">共 {{ exclusiveTotal }} 个</span>
+                    </div>
                   </div>
-                  <table class="exclusive-table">
-                    <tbody>
-                      <tr v-for="row in EXCLUSIVE_RULES" :key="row.label">
-                        <th scope="row">{{ row.label }}</th>
-                        <td>{{ row.text }}</td>
-                      </tr>
-                    </tbody>
-                  </table>
+
+                  <div class="exclusive-fact">
+                    <span class="exclusive-fact__label">处理方式</span>
+                    <div class="exclusive-fact__body">
+                      不取系数、不参与预警与评分；需安排按客户订单填量，采纳后照常进「采购下单」拆单
+                    </div>
+                  </div>
                 </div>
               </div>
 
@@ -2454,7 +2458,6 @@ function handleProfileMenu(command) {
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  padding: 4px 0 2px;
 }
 
 .exclusive-limit__text {
@@ -2466,28 +2469,64 @@ function handleProfileMenu(command) {
   width: 88px;
 }
 
-/* 处理方式：一张两列小表，标签列窄、说明列吃满。 */
-.exclusive-table {
-  width: 100%;
-  border-collapse: collapse;
+/* 专属品设置：只有一处可调，其余是固定口径 —— 三行属性列表，不用表格框。 */
+.exclusive-facts {
+  display: grid;
+  gap: 14px;
+  padding: 2px 0 0;
+}
+
+.exclusive-fact {
+  display: grid;
+  grid-template-columns: 60px minmax(0, 1fr);
+  column-gap: 12px;
+  align-items: start;
+}
+
+.exclusive-fact__label {
+  padding-top: 3px;
+  color: var(--industrial-muted);
   font-size: 12px;
 }
 
-.exclusive-table th {
-  width: 104px;
-  padding: 5px 8px;
-  border: 1px solid var(--industrial-grid-light);
-  background: var(--industrial-header);
+.exclusive-fact__body {
+  min-width: 0;
   color: var(--industrial-text);
-  font-weight: 600;
-  text-align: left;
-  white-space: nowrap;
+  font-size: 12.5px;
+  line-height: 1.65;
 }
 
-.exclusive-table td {
-  padding: 5px 8px;
-  border: 1px solid var(--industrial-grid-light);
-  color: var(--industrial-text);
+.exclusive-fact__body--inline {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 1px;
+}
+
+.exclusive-fact__note {
+  margin: 3px 0 0;
+  color: var(--industrial-muted);
+  font-size: 11.5px;
   line-height: 1.5;
+}
+
+.exclusive-fact__chip {
+  padding: 0 7px;
+  border: 1px solid var(--industrial-grid-light);
+  border-radius: 2px;
+  background: #f2f6f8;
+  color: #3c5c6e;
+  font-size: 11.5px;
+  line-height: 18px;
+}
+
+.exclusive-fact__chip b {
+  font-variant-numeric: tabular-nums;
+}
+
+.exclusive-fact__total {
+  align-self: center;
+  color: var(--industrial-muted);
+  font-size: 11.5px;
 }
 </style>
