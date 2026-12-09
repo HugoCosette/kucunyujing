@@ -25,6 +25,10 @@ export const LEGACY_METRIC_LABELS = new Map([['动销客户', 'activeCustomers']
 export const CUSTOMER_FLOW = '流通品'
 export const CUSTOMER_EXCLUSIVE = '专属品'
 
+// 手动清单里的哨兵条目：专属品默认落在订单货，人工显式选了「自动」就记这一条，
+// 否则下次打开又会被默认值拉回订单货。它不是真实的手动模式，界面要过滤掉。
+export const AUTO_OVERRIDE_MODE_ID = 'auto'
+
 // 模式固定顺序（判定优先级从高到低），模式本身不可增删。
 export const MODE_KEYS = ['hot', 'normal', 'bulk', 'tail', 'slow']
 

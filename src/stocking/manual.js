@@ -1,5 +1,6 @@
 import fileManual from './manualSkus.json'
 import { pushSetting } from '../cloud/sync.js'
+import { AUTO_OVERRIDE_MODE_ID } from './constants.js'
 import { normalizeConfig } from './validate.js'
 
 // 手动清单：唯一标识 → { modeId, coefficients }。
@@ -19,6 +20,9 @@ function normalizeEntry(entry, config) {
   if (!entry || typeof entry !== 'object') return null
   const modeId = String(entry.modeId ?? '').trim()
   if (!modeId) return null
+
+  // 哨兵：专属品被人工显式改成「自动」，只记这一条，不代表任何手动模式。
+  if (modeId === AUTO_OVERRIDE_MODE_ID) return { modeId }
 
   const modes = normalizeConfig(config).strategies.find((s) => s.behavior === 'manual')?.modes ?? []
   const mode = modes.find((item) => item.id === modeId)

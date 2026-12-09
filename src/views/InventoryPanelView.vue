@@ -488,7 +488,7 @@ const exclusiveCustomerLimit = computed(() =>
 function modeTitle(row) {
   if (!row) return ''
   if (row.exclusive) {
-    return `专属品：累计客户 ≤ ${exclusiveCustomerLimit.value} 个，默认按订单货处理（按客户订单填量），不参与预警与评分`
+    return `专属品：累计客户 ≤ ${exclusiveCustomerLimit.value} 个，默认替它选了手动策略的「订单货模式」（按客户订单填量），不参与预警与评分；在 SKU 弹窗里切到「自动」可按普通模式正常备货`
   }
   if (row.manualBehavior === 'order') return '订单货：按客户订单填量，不参与预警与评分'
   if (row.strategy === 'manual') return `手动策略 · ${row.modeLabel}`

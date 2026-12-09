@@ -298,6 +298,22 @@ ok('TC-G04', '专属品阈值下限：0 个客户不算专属品', () => {
   eq(createEvaluator(createDefaultConfig(), {}).evaluate(item).exclusive, false, '0 客户')
 })
 
+ok('TC-G06', '专属品显式切「自动」→ 按普通模式备货', () => {
+  const item = { skuId: 'X1', monthlyAvgCount: 35, activeCustomers: 1, category: '黑白', monthSales: [10, 20, 30] }
+  // 手动清单里的哨兵条目：专属品被人工显式改成自动
+  const evaluator = createEvaluator(createDefaultConfig(), {
+    manualOverrides: new Map([['X1', { modeId: 'auto' }]]),
+  })
+  const result = evaluator.evaluate(item)
+  eq(result.modeKey, 'hot', '回到自动模式')
+  eq(result.modeLabel, '热销', '模式标签')
+  eq(result.participates, true, '参与计算')
+  eq(result.exclusive, false, '不再按专属品处理')
+  eq(result.exclusiveEligible, true, '数据上仍是专属品（弹窗据此保留哨兵）')
+  eq(result.strategy, 'auto', '策略')
+  eq(Boolean(result.coefficients), true, '取到流通品系数')
+})
+
 console.log('\n================ TEST SUMMARY ================')
 console.log(`TOTAL: ${passed + failed}  PASS: ${passed}  FAIL: ${failed}`)
 if (failures.length) {

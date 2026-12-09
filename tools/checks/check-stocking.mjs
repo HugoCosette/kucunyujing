@@ -437,6 +437,18 @@ console.log('\n专属品阈值')
   same('阈值 2 · 自动模式归因', hitWide.autoModeKey, 'hot')
   same('阈值 2 · 不参与计算', hitWide.modeParticipates, false)
   same('阈值 2 · 默认按订单货', hitWide.manualBehavior, 'order')
+
+  // 人工在弹窗里把专属品切成「自动」：按普通模式正常备货（哨兵条目 modeId: 'auto'）
+  const autoEvaluator = createEvaluator(config, {
+    baseIndex,
+    manualOverrides: new Map([[exclusiveKg.skuId, { modeId: 'auto' }]]),
+  })
+  const autoRow = evaluateItem(exclusiveKg, autoEvaluator)
+  same('专属品切自动 · 回到自动模式', autoRow.modeLabel, '热销')
+  same('专属品切自动 · 参与计算', autoRow.modeParticipates, true)
+  same('专属品切自动 · 不再按专属品', autoRow.exclusive, false)
+  same('专属品切自动 · 数据上仍够专属品', autoRow.exclusiveEligible, true)
+  same('专属品切自动 · 取到系数', Boolean(autoRow.stockingCoefficients), true)
 }
 
 // —— 在途：生产中（排期快照）+ 今日已下单（导入后确认的订单）——

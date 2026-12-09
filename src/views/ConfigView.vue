@@ -23,6 +23,7 @@ import ScoringSettings from '@/components/ScoringSettings.vue'
 import SpuGradeSettings from '@/components/SpuGradeSettings.vue'
 import DisplayFilterSettings from '@/components/DisplayFilterSettings.vue'
 import {
+  AUTO_OVERRIDE_MODE_ID,
   CATEGORIES,
   COEFFICIENT_KEYS,
   EXCLUSIVE_CUSTOMER_LIMIT_MAX,
@@ -405,6 +406,8 @@ const itemBySkuId = computed(() => {
 const manualRows = computed(() => {
   const modes = new Map(manualModes.value.map((mode) => [mode.id, mode]))
   return Object.entries(stockingStore.manual?.items ?? {})
+    // 专属品的「自动」哨兵不是手动条目，别混进手动 SKU 清单与计数。
+    .filter(([, entry]) => entry?.modeId !== AUTO_OVERRIDE_MODE_ID)
     .map(([skuId, entry]) => ({
       skuId,
       entry,
@@ -1443,7 +1446,7 @@ function handleProfileMenu(command) {
                   <div class="exclusive-fact">
                     <span class="exclusive-fact__label">处理方式</span>
                     <div class="exclusive-fact__body">
-                      不取系数、不参与预警与评分；需安排按客户订单填量，采纳后照常进「采购下单」拆单
+                      默认自动选中手动策略的「订单货模式」：不取系数、不参与预警与评分；在 SKU 弹窗里切到「自动」就按普通模式正常备货
                     </div>
                   </div>
                 </div>

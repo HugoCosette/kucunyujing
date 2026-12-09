@@ -14,6 +14,7 @@ import { useInventoryStore } from '@/stores/inventory'
 import { usePurchaseStore } from '@/stores/purchase'
 import { useStockingConfigStore } from '@/stores/stocking'
 import {
+  AUTO_OVERRIDE_MODE_ID,
   createEvaluator,
   evaluateItem,
   evaluateReplenishRisk,
@@ -159,14 +160,30 @@ function syncStrategyDraft() {
   syncingDraft = true
   try {
     const entry = savedEntry.value
+    const orderMode = manualModes.value.find((mode) => mode.behavior === 'order') ?? null
+
+    // 专属品：默认就等于「手动 → 订单货模式」，所以这里必须显示手动，不能显示自动。
     if (!entry) {
+      if (evaluated.value?.exclusiveEligible && orderMode) {
+        strategyDraft.value = 'manual'
+        manualModeDraft.value = orderMode.id
+        writeCoefficients(orderMode.defaultCoefficients)
+        return
+      }
       strategyDraft.value = 'auto'
       // 手动策略下默认落在「订单货模式」（按客户订单填量最常见），自定系数模式作为次选。
-      const fallback =
-        manualModes.value.find((mode) => mode.behavior === 'order') ?? manualModes.value[0]
+      const fallback = orderMode ?? manualModes.value[0]
       manualModeDraft.value = fallback?.id ?? ''
       const customMode = manualModes.value.find((mode) => mode.behavior === 'custom')
       writeCoefficients(fallback?.defaultCoefficients ?? customMode?.defaultCoefficients)
+      return
+    }
+
+    // 哨兵：专属品被人工显式改成自动 —— 界面显示自动，下拉仍停在订单货备选。
+    if (entry.modeId === AUTO_OVERRIDE_MODE_ID) {
+      strategyDraft.value = 'auto'
+      manualModeDraft.value = orderMode?.id ?? manualModes.value[0]?.id ?? ''
+      writeCoefficients(orderMode?.defaultCoefficients)
       return
     }
 
@@ -191,6 +208,8 @@ function sameEntry(previous, next) {
 }
 
 // 自动 → 删除手动记录；手动 → 按当前下拉与系数写入。
+// 专属品是个例外：它的「自动」本身就是人工对默认值的覆盖，必须留一条哨兵（modeId: 'auto'），
+// 否则关掉重开会又落回订单货。
 async function applyStrategy() {
   if (!skuId.value) return
   if (applying) {
@@ -203,6 +222,12 @@ async function applyStrategy() {
     const previous = savedEntry.value
 
     if (strategyDraft.value === 'auto') {
+      if (evaluated.value?.exclusiveEligible) {
+        if (previous?.modeId === AUTO_OVERRIDE_MODE_ID) return
+        await stockingStore.setManualEntry(skuId.value, { modeId: AUTO_OVERRIDE_MODE_ID })
+        ElMessage.success('已改为自动策略，按普通模式备货')
+        return
+      }
       if (!previous) return
       await stockingStore.setManualEntry(skuId.value, null)
       ElMessage.success('已恢复自动策略')
