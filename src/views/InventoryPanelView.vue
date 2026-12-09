@@ -54,7 +54,6 @@ import {
   evaluateItem,
   getAutoModes,
   getManualModes,
-  MANUAL_BEHAVIOR_LABELS,
   normalizeDisplayFilters,
   normalizeSpuGrades,
   resolveLowPlannedThreshold,
@@ -506,18 +505,13 @@ function spuGradeTitle(row) {
   return `SPU 等级 ${row.spuGrade.label}：品名下可见 SKU 月均合计 ${formatQuantity(row.spuMonthlyAvg)} 条（${threshold}）`
 }
 
-// 模式筛选项取当前数据里实际出现的模式标签（含「订单货·专属品」这种标记），配置改动后自动跟随。
-// 顺序：自动模式（热销 → 常规 → 按量 → 尾货 → 滞销）→ 手动模式 → 「·专属品」统一沉到最后，
-// 因为专属品默认挂在手动「订单货模式」上，混在自动模式中间会来回跳。
+// 模式筛选项取当前数据里实际出现的模式标签，配置改动后自动跟随。
+// 顺序：自动模式（热销 → 常规 → 按量 → 尾货 → 滞销）→ 手动模式 → 「专属品」沉到最后，
+// 因为专属品是按客户数动态判出来的规则，不是一条固定的备货模式。
 const modeFilterOrder = computed(() => {
   const normal = getAutoModes(stockingStore.config).map((mode) => mode.name)
-  const manualModes = getManualModes(stockingStore.config)
-  const manual = manualModes.map((mode) => mode.name)
-  const orderMode = manualModes.find((mode) => mode.behavior === 'order')
-  const exclusive = orderMode
-    ? [`${MANUAL_BEHAVIOR_LABELS[orderMode.behavior] ?? orderMode.name}·${CUSTOMER_EXCLUSIVE}`]
-    : []
-  return [...normal, ...manual, ...exclusive]
+  const manual = getManualModes(stockingStore.config).map((mode) => mode.name)
+  return [...normal, ...manual, CUSTOMER_EXCLUSIVE]
 })
 const modeOptions = computed(() => {
   const present = [
@@ -1570,6 +1564,9 @@ function getPlannedPlaceholder(row) {
 
 function getPlannedPlaceholderTitle(row) {
   if (row.manualBehavior === 'order') {
+    if (row.exclusive) {
+      return `专属品（累计客户 ≤ ${exclusiveCustomerLimit.value} 个）：默认按订单货处理 —— 客户报多少单就在这里填多少公斤，采纳后写入需安排（不跳转，去「采购下单」拆单；不参与预警与评分，不给建议值）`
+    }
     return '订单货：客户报多少单就在这里填多少公斤，采纳后写入需安排（不跳转，去「采购下单」拆单；不参与预警与评分，不给建议值）'
   }
   if (!row.strategyAvailable) {
@@ -1601,9 +1598,11 @@ function acceptPlannedDraft(row) {
   const planned = plannedToAdopt(row)
   if (!(planned > 0)) {
     ElMessage.warning(
-      row.manualBehavior === 'order'
-        ? '订单货请先在「需安排」填写客户报的量，再采纳'
-        : '该 SKU 没有可采纳的补货量：请先在「需安排」填写数量',
+      row.exclusive
+        ? '专属品请先在「需安排」填写客户报的量，再采纳'
+        : row.manualBehavior === 'order'
+          ? '订单货请先在「需安排」填写客户报的量，再采纳'
+          : '该 SKU 没有可采纳的补货量：请先在「需安排」填写数量',
     )
     return
   }
@@ -2478,6 +2477,7 @@ async function handleSourcesImported(summary, diff) {
                   class="stocking-text"
                   :class="{
                     'stocking-text--manual': row.excluded,
+                    'stocking-text--exclusive': row.exclusive,
                   }"
                   :title="modeTitle(row)"
                 >
@@ -3769,6 +3769,20 @@ async function handleSourcesImported(summary, diff) {
 
 .stocking-text--manual {
   color: var(--industrial-primary);
+}
+
+/* 专属品：做成独立标签，别和「订单货」这行字混在一起 —— 它是一条动态规则，不是一种备货模式。 */
+.stocking-text--exclusive {
+  flex: 0 0 auto;
+  max-width: 100%;
+  padding: 0 5px;
+  border: 1px solid #b9c6cf;
+  border-radius: 2px;
+  background: #eef4f7;
+  color: #3c5c6e;
+  font-size: 11.5px;
+  line-height: 16px;
+  letter-spacing: 0.2px;
 }
 
 /* 评分列：与 SKU 弹窗的综合评分同口径（红 / 黄 / 绿三档底色），不参与与按量模式显示灰底。 */

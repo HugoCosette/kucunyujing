@@ -1,5 +1,4 @@
 import { CUSTOMER_EXCLUSIVE, CUSTOMER_FLOW, SALES_WINDOW_DEFAULTS, SALES_WINDOW_MAX_MONTHS } from './constants.js'
-import { MANUAL_BEHAVIOR_LABELS } from './defaults.js'
 import { getAutoModes, getManualModes, getSalesWeights, normalizeConfig } from './validate.js'
 
 const DAYS_PER_MONTH = 30
@@ -145,13 +144,12 @@ export function createEvaluator(config, options = {}) {
     // 专属品（累计客户 ≤ 阈值）：不取系数、不参与计算，归属「订单货模式」——
     // 与人工指定订单货完全同口径，但不落在手动清单里，客户数一变就自动恢复。
     // autoModeKey 记下它本来会命中的自动模式，设置页的专属品统计才有归属。
+    // modeLabel 单独给「专属品」：主面板模式列要能一眼把它和普通订单货分开。
     if (mode.splitByCustomer && isExclusiveByCustomer(item)) {
       return createResult({
         modeKey: orderMode?.id ?? mode.key,
         modeName: orderMode?.name ?? mode.name,
-        modeLabel: orderMode
-          ? `${MANUAL_BEHAVIOR_LABELS[orderMode.behavior] ?? orderMode.name}·${CUSTOMER_EXCLUSIVE}`
-          : `${mode.name}·${CUSTOMER_EXCLUSIVE}`,
+        modeLabel: CUSTOMER_EXCLUSIVE,
         autoModeKey: mode.key,
         monthlySales,
         dailySales: Number.isFinite(monthlySales) ? monthlySales / DAYS_PER_MONTH : null,

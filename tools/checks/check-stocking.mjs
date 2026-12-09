@@ -414,12 +414,12 @@ console.log('\n手动策略')
   same('订单货 · 建议需安排', getSuggestedPlanned(row), 0)
 }
 
-// —— 专属品阈值：累计客户 ≤ N（默认 1）才记专属品；口径挂在订单货模式上，autoModeKey 负责统计归因 ——
+// —— 专属品阈值：累计客户 ≤ N（默认 1）才记专属品；底子挂在订单货模式上，但标签单独给「专属品」 ——
 console.log('\n专属品阈值')
 {
   const one = evaluateItem(exclusiveKg, evaluator)
   same('专属品 · 模式', one.modeKey, 'manual-order')
-  same('专属品 · 模式标签', one.modeLabel, '订单货·专属品')
+  same('专属品 · 模式标签', one.modeLabel, '专属品')
   same('专属品 · 自动模式归因', one.autoModeKey, 'hot')
   same('专属品 · 默认按订单货', one.manualBehavior, 'order')
 
