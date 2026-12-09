@@ -12,6 +12,10 @@ export const PROFILE_FILE_VERSION = 4
 export const DEFAULT_PROFILE_ID = 'production'
 export const DEFAULT_PROFILE_NAME = '生产配置'
 
+// 专属品判定：累计客户数 ≤ 该值即记专属品（默认 1，与历史口径一致）。
+export const DEFAULT_EXCLUSIVE_CUSTOMER_LIMIT = 1
+export const EXCLUSIVE_CUSTOMER_LIMIT_MAX = 9
+
 const DEFAULT_CONFIG_UPDATED_AT = '2026-11-10T00:00:00.000Z'
 
 function coefficients(white, color) {
@@ -164,6 +168,8 @@ export function createDefaultConfig() {
     version: CONFIG_VERSION,
     updatedAt: DEFAULT_CONFIG_UPDATED_AT,
     salesWindow: { weights: createDefaultSalesWeights() },
+    // 累计客户 ≤ N 记专属品：N 可调，默认 1。
+    exclusiveCustomerLimit: DEFAULT_EXCLUSIVE_CUSTOMER_LIMIT,
     scoring: createDefaultScoring(),
     spuGrades: createDefaultSpuGrades(),
     displayFilters: createDefaultDisplayFilters(),

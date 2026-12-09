@@ -11,6 +11,8 @@ import {
   BUILTIN_MANUAL_MODES,
   BUILTIN_STRATEGIES,
   CONFIG_VERSION,
+  DEFAULT_EXCLUSIVE_CUSTOMER_LIMIT,
+  EXCLUSIVE_CUSTOMER_LIMIT_MAX,
   MANUAL_BEHAVIOR_NAMES,
   PROFILE_FILE_VERSION,
   createDefaultAutoModes,
@@ -46,6 +48,13 @@ function nextId(prefix) {
   return `${prefix}-${Date.now().toString(36)}-${autoIdSeed}`
 }
 
+// 专属品阈值：1 ~ 9 的整数，缺省或非法值退回 1（与历史口径一致）。
+function normalizeExclusiveCustomerLimit(value) {
+  const number = Math.round(Number(value))
+  if (!Number.isFinite(number)) return DEFAULT_EXCLUSIVE_CUSTOMER_LIMIT
+  return Math.min(Math.max(number, 1), EXCLUSIVE_CUSTOMER_LIMIT_MAX)
+}
+
 function normalizeCategoryCoefficients(source) {
   if (!isPlainObject(source)) return null
   const result = {}
@@ -60,18 +69,15 @@ function normalizeCategoryCoefficients(source) {
   return result
 }
 
-// 系数按客户类别分组：分流模式有「流通品 / 专属品」，其余只有「流通品」。
+// 系数只按「流通品」取：专属品默认走订单货模式，不取系数（旧配置里的专属品系数直接丢弃，保留 null 占位）。
 // 兼容旧的扁平写法 { 黑白, 彩色 }。
 function normalizeModeCoefficients(source, splitByCustomer) {
-  const kinds = splitByCustomer ? [CUSTOMER_FLOW, CUSTOMER_EXCLUSIVE] : [CUSTOMER_FLOW]
   const flat =
     isPlainObject(source) && !source[CUSTOMER_FLOW] && !source[CUSTOMER_EXCLUSIVE]
       ? source
       : null
-  const result = {}
-  for (const kind of kinds) {
-    result[kind] = normalizeCategoryCoefficients(flat ?? source?.[kind])
-  }
+  const result = { [CUSTOMER_FLOW]: normalizeCategoryCoefficients(flat ?? source?.[CUSTOMER_FLOW]) }
+  if (splitByCustomer) result[CUSTOMER_EXCLUSIVE] = null
   return result
 }
 
@@ -218,6 +224,7 @@ export function normalizeConfig(config) {
     updatedAt:
       typeof config.updatedAt === 'string' ? config.updatedAt : new Date().toISOString(),
     salesWindow: { weights: normalizeSalesWeights(config.salesWindow?.weights) },
+    exclusiveCustomerLimit: normalizeExclusiveCustomerLimit(config.exclusiveCustomerLimit),
     scoring: normalizeScoring(config.scoring),
     spuGrades: normalizeSpuGrades(config.spuGrades),
     displayFilters: normalizeDisplayFilters(config.displayFilters),
@@ -380,14 +387,8 @@ export function validateConfig(config) {
     if (mode.metric === 'none') {
       warnings.push({ message: `${mode.name}：参与计算但未指定比较方式` })
     }
-    if (mode.splitByCustomer) {
-      validateCoefficients(mode, CUSTOMER_FLOW, errors)
-      if (mode.coefficients?.[CUSTOMER_EXCLUSIVE]) {
-        validateCoefficients(mode, CUSTOMER_EXCLUSIVE, errors)
-      }
-    } else {
-      validateCoefficients(mode, CUSTOMER_FLOW, errors)
-    }
+    // 专属品不取系数（默认按订单货处理），任何模式都只校验流通品这一份。
+    validateCoefficients(mode, CUSTOMER_FLOW, errors)
   })
 
   const total = weights.reduce((sum, entry) => sum + entry.weight, 0)

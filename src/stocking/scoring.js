@@ -252,15 +252,24 @@ function readMonthSales(monthKeys, counts, monthKey) {
 }
 
 // 环比增长率 = (本期 - 上期) ÷ 上期；一个月的数据缺失时返回 null。
-// 上期为 0、本期有销量按 +100% 处理（起量）；上期有销量、本期为 0 不特判，
-// 按公式得 -100%（跌到底，落高风险区间）；两期都为 0 时没有比较基础，按无数据处理。
+// 任一月销量为 0 时比率无意义（分母为 0 或跌到底），统一按 0 占位，
+// 由 isGrowthZeroHit() 标记为高风险——比"起量记 +100%、双零当无数据"更保守，也更符合备货口径。
 export function computeGrowthRate(monthKeys, counts, atKey = '') {
   const { current, previous } = resolveGrowthMonths(atKey)
   const currentValue = readMonthSales(monthKeys, counts, current)
   const previousValue = readMonthSales(monthKeys, counts, previous)
   if (currentValue === null || previousValue === null) return null
-  if (previousValue === 0) return currentValue > 0 ? 100 : null
+  if (currentValue === 0 || previousValue === 0) return 0
   return ((currentValue - previousValue) / previousValue) * 100
+}
+
+// 任一月销量为 0 → 环比无比较基础，直接判高风险（不看用户配置的区间）。
+export function isGrowthZeroHit(monthKeys, counts, atKey = '') {
+  const { current, previous } = resolveGrowthMonths(atKey)
+  const currentValue = readMonthSales(monthKeys, counts, current)
+  const previousValue = readMonthSales(monthKeys, counts, previous)
+  if (currentValue === null || previousValue === null) return false
+  return currentValue === 0 || previousValue === 0
 }
 
 // 环比说明文案：有数据时写清比的是哪两个月，没数据时写清缺哪个月。
@@ -274,17 +283,17 @@ function describeGrowth(monthKeys, counts, atKey) {
   const previousValue = readMonthSales(monthKeys, counts, previous)
   if (currentValue === null) return `缺 ${current} 销量（销售表未覆盖该月）`
   if (previousValue === null) return `缺 ${previous} 销量（销售表未覆盖该月）`
-  if (previousValue === 0 && currentValue === 0) {
-    return `${current}、${previous} 销量都为 0，无法计算环比`
+  if (currentValue === 0 && previousValue === 0) {
+    return `${current}、${previous} 销量都为 0，无法计算环比，按高风险计`
   }
   if (previousValue === 0) {
-    return `${current} vs ${previous}：100%（${previous} 销量为 0，按 100% 计；${current} ${formatNumber(
+    return `${current} vs ${previous}：${previous} 销量为 0，无法计算环比，按高风险计（${current} ${formatNumber(
       currentValue,
       0,
     )} 公斤）`
   }
   if (currentValue === 0) {
-    return `${current} vs ${previous}：-100%（${current} 销量为 0，按 -100% 计；${previous} ${formatNumber(
+    return `${current} vs ${previous}：${current} 销量为 0，无法计算环比，按高风险计（${previous} ${formatNumber(
       previousValue,
       0,
     )} 公斤）`
@@ -353,6 +362,8 @@ function readMetrics(metrics, monthKeys, atKey) {
       monthlySales: Number.isFinite(monthlySales) ? monthlySales : null,
       cumulativeSales: Number.isFinite(cumulativeSales) ? cumulativeSales : null,
       growthText: describeGrowth(monthKeys, metrics.sales, atKey),
+      // 任一月销量为 0：环比无比较基础，评分时直接落高风险档。
+      growthZero: isGrowthZeroHit(monthKeys, metrics.sales, atKey),
     },
   }
 }
@@ -414,7 +425,9 @@ export function evaluateScoring({
     const raw = values[definition.key]
     const available = Number.isFinite(raw)
     const value = available ? roundTo(raw, definition.decimals) : null
-    const tier = available ? matchScoringTier(value, entry) : null
+    // 销售环比：任一月销量为 0 时无法算比率，直接判高风险，不再受区间配置影响。
+    const forcedHigh = definition.key === 'growth' && detail.growthZero === true
+    const tier = forcedHigh ? 'high' : available ? matchScoringTier(value, entry) : null
     const score = tier ? scoring.scores[tier] : null
 
     return {
@@ -425,10 +438,10 @@ export function evaluateScoring({
       weightText: `${formatNumber(entry.weight, 2)}%`,
       rangesText: describeScoringRanges(entry, definition),
       value,
-      valueText: available ? formatValue(value, definition) : '无数据',
+      valueText: available ? (forcedHigh ? '任一月为 0' : formatValue(value, definition)) : '无数据',
       tier,
       tierLabel: tier ? SCORING_TIER_LABELS[tier] : '无数据',
-      tierRangeText: tier ? describeScoringBand(entry.ranges[tier], definition) : '',
+      tierRangeText: forcedHigh ? '任一月销量为 0，直接判高风险' : tier ? describeScoringBand(entry.ranges[tier], definition) : '',
       tone: tier ? SCORING_TIER_TONES[tier] : 'unavailable',
       score,
       scoreText: available ? formatNumber(score, 0) : '--',

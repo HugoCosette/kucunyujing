@@ -482,11 +482,16 @@ function displayColor(color) {
 }
 
 // 模式列悬停说明：该模式怎么比较、为什么可能不参与计算。
+const exclusiveCustomerLimit = computed(() =>
+  Math.max(Number(stockingStore.config?.exclusiveCustomerLimit) || 1, 1),
+)
 function modeTitle(row) {
   if (!row) return ''
+  if (row.exclusive) {
+    return `专属品：累计客户 ≤ ${exclusiveCustomerLimit.value} 个，默认按订单货处理（按客户订单填量），不参与预警与评分`
+  }
   if (row.manualBehavior === 'order') return '订单货：按客户订单填量，不参与预警与评分'
   if (row.strategy === 'manual') return `手动策略 · ${row.modeLabel}`
-  if (row.exclusive) return `${row.modeLabel}：累计客户为 1，不参与备货计算`
   if (!row.modeParticipates) return `${row.modeLabel}：不参与备货计算，仅做标注`
   return row.modeMetric === 'days'
     ? `${row.modeLabel}：按日库销比（天）比较`
@@ -500,18 +505,13 @@ function spuGradeTitle(row) {
   return `SPU 等级 ${row.spuGrade.label}：品名下可见 SKU 月均合计 ${formatQuantity(row.spuMonthlyAvg)} 条（${threshold}）`
 }
 
-// 模式筛选项取当前数据里实际出现的模式标签（含「热销·专属品」这类标记），配置改动后自动跟随。
-// 模式筛选项：按配置顺序（热销 → 常规 → 按量 → 尾货 → 滞销），手动策略跟在后面，
-// 所有「·专属品」统一沉到最后一组，避免在正常模式之间来回跳。
+// 模式筛选项取当前数据里实际出现的模式标签，配置改动后自动跟随。
+// 顺序：自动模式（热销 → 常规 → 按量 → 尾货 → 滞销）→ 手动模式 → 「专属品」沉到最后，
+// 因为专属品是按客户数动态判出来的规则，不是一条固定的备货模式。
 const modeFilterOrder = computed(() => {
-  const normal = []
-  const exclusive = []
-  for (const mode of getAutoModes(stockingStore.config)) {
-    normal.push(mode.name)
-    if (mode.splitByCustomer) exclusive.push(`${mode.name}·${CUSTOMER_EXCLUSIVE}`)
-  }
+  const normal = getAutoModes(stockingStore.config).map((mode) => mode.name)
   const manual = getManualModes(stockingStore.config).map((mode) => mode.name)
-  return [...normal, ...manual, ...exclusive]
+  return [...normal, ...manual, CUSTOMER_EXCLUSIVE]
 })
 const modeOptions = computed(() => {
   const present = [
@@ -527,8 +527,11 @@ const modeOptions = computed(() => {
 })
 
 // 订单货：不计算、不预警，但按客户订单照常进货，排序时不能跟着尾货一起沉底。
+// 专属品虽然默认按订单货处理，仍是「不参与备货排名」的一类，保持沉底、集中查看。
 function sinksToBottom(row) {
-  return Boolean(row.excluded) && row.manualBehavior !== 'order'
+  if (!row.excluded) return false
+  if (row.exclusive) return true
+  return row.manualBehavior !== 'order'
 }
 
 // 「已采纳」提示的对照行缓存（键见 shadowOf）：整表重算时一起清掉，
@@ -1561,6 +1564,9 @@ function getPlannedPlaceholder(row) {
 
 function getPlannedPlaceholderTitle(row) {
   if (row.manualBehavior === 'order') {
+    if (row.exclusive) {
+      return `专属品（累计客户 ≤ ${exclusiveCustomerLimit.value} 个）：默认按订单货处理 —— 客户报多少单就在这里填多少公斤，采纳后写入需安排（不跳转，去「采购下单」拆单；不参与预警与评分，不给建议值）`
+    }
     return '订单货：客户报多少单就在这里填多少公斤，采纳后写入需安排（不跳转，去「采购下单」拆单；不参与预警与评分，不给建议值）'
   }
   if (!row.strategyAvailable) {
@@ -1592,9 +1598,11 @@ function acceptPlannedDraft(row) {
   const planned = plannedToAdopt(row)
   if (!(planned > 0)) {
     ElMessage.warning(
-      row.manualBehavior === 'order'
-        ? '订单货请先在「需安排」填写客户报的量，再采纳'
-        : '该 SKU 没有可采纳的补货量：请先在「需安排」填写数量',
+      row.exclusive
+        ? '专属品请先在「需安排」填写客户报的量，再采纳'
+        : row.manualBehavior === 'order'
+          ? '订单货请先在「需安排」填写客户报的量，再采纳'
+          : '该 SKU 没有可采纳的补货量：请先在「需安排」填写数量',
     )
     return
   }
@@ -2469,6 +2477,7 @@ async function handleSourcesImported(summary, diff) {
                   class="stocking-text"
                   :class="{
                     'stocking-text--manual': row.excluded,
+                    'stocking-text--exclusive': row.exclusive,
                   }"
                   :title="modeTitle(row)"
                 >
@@ -3527,6 +3536,11 @@ async function handleSourcesImported(summary, diff) {
   text-overflow: ellipsis;
 }
 
+.inventory-vtable__row--group {
+  /* 一级表头（选择 / 信息 / 商品 …）比二级表头（约 24px）高一半，留出分组扫读的呼吸感。 */
+  min-height: 36px;
+}
+
 .inventory-vtable__head-cell--group {
   border-bottom: 1px solid var(--industrial-grid);
   font-weight: 600;
@@ -3755,6 +3769,20 @@ async function handleSourcesImported(summary, diff) {
 
 .stocking-text--manual {
   color: var(--industrial-primary);
+}
+
+/* 专属品：做成独立标签，别和「订单货」这行字混在一起 —— 它是一条动态规则，不是一种备货模式。 */
+.stocking-text--exclusive {
+  flex: 0 0 auto;
+  max-width: 100%;
+  padding: 0 5px;
+  border: 1px solid #b9c6cf;
+  border-radius: 2px;
+  background: #eef4f7;
+  color: #3c5c6e;
+  font-size: 11.5px;
+  line-height: 16px;
+  letter-spacing: 0.2px;
 }
 
 /* 评分列：与 SKU 弹窗的综合评分同口径（红 / 黄 / 绿三档底色），不参与与按量模式显示灰底。 */

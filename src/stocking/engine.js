@@ -62,6 +62,9 @@ function createResult(overrides = {}) {
     modeKey: '',
     modeName: '',
     modeLabel: '',
+    // 专属品默认挂到「订单货模式」上，autoModeKey 保留它本来会落入的自动模式，
+    // 供设置页「命中 N 个（专属品 M）」的统计归因。
+    autoModeKey: '',
     metric: 'none',
     participates: false,
     coefficients: null,
@@ -110,6 +113,17 @@ export function createEvaluator(config, options = {}) {
   const manualModesById = new Map(getManualModes(normalized).map((mode) => [mode.id, mode]))
   const autoModes = getAutoModes(normalized)
   const overrides = toOverrideMap(options.manualOverrides)
+  // 专属品阈值：累计客户数 ≤ N（默认 1，可在配置页调整）。
+  const exclusiveLimit = Math.max(Number(normalized.exclusiveCustomerLimit) || 1, 1)
+  // 专属品默认按「手动模式 → 订单货模式」处理：不计预警、不评分，需安排填多少就下多少。
+  // 不写手动清单（manualSkus.json），只做口径上的虚拟归属 —— 客户数一变就自动恢复。
+  const orderMode = [...manualModesById.values()].find((mode) => mode.behavior === 'order') ?? null
+
+  function isExclusiveByCustomer(item) {
+    const customers = Number(item?.activeCustomers)
+    // 0 个客户不算专属品（那是尾货 / 滞销的范畴），保持历史口径。
+    return Number.isFinite(customers) && customers >= 1 && customers <= exclusiveLimit
+  }
 
   function evaluate(item) {
     const skuId = String(item?.skuId ?? '').trim()
@@ -126,23 +140,38 @@ export function createEvaluator(config, options = {}) {
 
     const monthlySales = weightedMonthlySales(item?.monthSales, baseIndex, weights)
     const category = String(item?.category ?? '').trim()
-    const exclusive = mode.splitByCustomer && Number(item?.activeCustomers) === 1
-    const customerKind = exclusive ? CUSTOMER_EXCLUSIVE : CUSTOMER_FLOW
-    const participates = mode.participates && !exclusive
-    const coefficients = participates
-      ? mode.coefficients?.[customerKind]?.[category] ?? null
-      : null
+
+    // 专属品（累计客户 ≤ 阈值）：不取系数、不参与计算，归属「订单货模式」——
+    // 与人工指定订单货完全同口径，但不落在手动清单里，客户数一变就自动恢复。
+    // autoModeKey 记下它本来会命中的自动模式，设置页的专属品统计才有归属。
+    // modeLabel 单独给「专属品」：主面板模式列要能一眼把它和普通订单货分开。
+    if (mode.splitByCustomer && isExclusiveByCustomer(item)) {
+      return createResult({
+        modeKey: orderMode?.id ?? mode.key,
+        modeName: orderMode?.name ?? mode.name,
+        modeLabel: CUSTOMER_EXCLUSIVE,
+        autoModeKey: mode.key,
+        monthlySales,
+        dailySales: Number.isFinite(monthlySales) ? monthlySales / DAYS_PER_MONTH : null,
+        exclusive: true,
+        strategy: orderMode ? 'manual' : 'auto',
+        manualBehavior: orderMode ? 'order' : '',
+        modeId: orderMode?.id ?? mode.key,
+      })
+    }
+
+    const participates = Boolean(mode.participates)
+    const coefficients = participates ? mode.coefficients?.[CUSTOMER_FLOW]?.[category] ?? null : null
 
     return createResult({
       modeKey: mode.key,
       modeName: mode.name,
-      modeLabel: exclusive ? `${mode.name}·${CUSTOMER_EXCLUSIVE}` : mode.name,
+      modeLabel: mode.name,
       metric: participates ? mode.metric : 'none',
       participates,
       coefficients,
       monthlySales,
       dailySales: Number.isFinite(monthlySales) ? monthlySales / DAYS_PER_MONTH : null,
-      exclusive,
       excluded: !participates,
       strategy: 'auto',
       modeId: mode.key,
@@ -161,6 +190,7 @@ export function evaluateItem(item, evaluator) {
     modeKey: result.modeKey,
     modeName: result.modeName,
     modeLabel: result.modeLabel,
+    autoModeKey: result.autoModeKey,
     modeMetric: result.metric,
     modeParticipates: result.participates,
     stockingCoefficients: result.coefficients,
@@ -185,8 +215,15 @@ export function summarizeEvaluation(items, config, options = {}) {
   for (const item of items) {
     const result = evaluator.evaluate(item)
     counts.set(result.modeKey, (counts.get(result.modeKey) ?? 0) + 1)
-    const bucket = result.exclusive ? exclusiveCounts : flowCounts
-    bucket.set(result.modeKey, (bucket.get(result.modeKey) ?? 0) + 1)
+    if (result.exclusive) {
+      // 专属品实际挂在「订单货模式」，但它本来命中的自动模式仍要计数，
+      // 否则设置页「命中 N 个（专属品 M）」会凭空少一批。
+      const autoKey = result.autoModeKey || result.modeKey
+      if (autoKey !== result.modeKey) counts.set(autoKey, (counts.get(autoKey) ?? 0) + 1)
+      exclusiveCounts.set(autoKey, (exclusiveCounts.get(autoKey) ?? 0) + 1)
+      continue
+    }
+    flowCounts.set(result.modeKey, (flowCounts.get(result.modeKey) ?? 0) + 1)
   }
 
   return { counts, flowCounts, exclusiveCounts, total: items.length }

@@ -12,8 +12,10 @@ function resolveIssue(item, kgFactor) {
     // 订单货只是「不做预测」，数量和预警都不算，但照常进采购下单面板。
     if (item.manualBehavior === 'order') {
       return {
-        long: '订单货：按客户订单填量，不参与预警与评分',
-        short: '订单货',
+        long: item.exclusive
+          ? '专属品：默认按订单货处理，按客户订单填量，不参与预警与评分'
+          : '订单货：按客户订单填量，不参与预警与评分',
+        short: item.exclusive ? '专属品' : '订单货',
       }
     }
     return {

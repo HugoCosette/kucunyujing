@@ -25,6 +25,7 @@ import DisplayFilterSettings from '@/components/DisplayFilterSettings.vue'
 import {
   CATEGORIES,
   COEFFICIENT_KEYS,
+  EXCLUSIVE_CUSTOMER_LIMIT_MAX,
   MANUAL_BEHAVIOR_LABELS,
   MANUAL_BEHAVIOR_NAMES,
   MODE_METRICS,
@@ -72,12 +73,31 @@ const manualStrategy = computed(
 )
 const manualModes = computed(() => manualStrategy.value?.modes ?? [])
 const activeModeKey = ref(autoModes.value[0]?.key ?? '')
-const activeMode = computed(
-  () =>
+// 专属品不是第 6 个自动模式（它没有月均区间、不参与判定优先级），而是挂在模式列表末尾的一条
+// 全局规则卡片：选中它时右侧换成专属品自己的编辑页，所以 activeMode 必须回 null。
+const EXCLUSIVE_MODE_KEY = '__exclusive__'
+const isExclusiveMode = computed(() => activeModeKey.value === EXCLUSIVE_MODE_KEY)
+const activeMode = computed(() => {
+  if (isExclusiveMode.value) return null
+  return (
     autoModes.value.find((mode) => mode.key === activeModeKey.value) ??
     autoModes.value[0] ??
-    null,
+    null
+  )
+})
+// 专属品阈值：随 config 走（1~9），命中数在 distribution 声明后统计。
+const exclusiveLimit = computed(() =>
+  Math.max(Number(configDraft.value.exclusiveCustomerLimit) || 1, 1),
 )
+// 专属品的处理方式：固定口径，不可配 —— 用一张两列表说清楚，省得用户猜。
+const EXCLUSIVE_RULES = [
+  { label: '备货系数', text: '不取系数：热销 / 常规 / 按量里的「专属品」分支已取消，不再单独配红 / 正 / 峰' },
+  { label: '预警', text: '不参与：灰灯、无三档库存，主面板「日库销比」显示 —' },
+  { label: '健康度评分', text: '不参与：综合分显示「—」，不进 6 个维度的加权' },
+  { label: '建议需安排', text: '无建议值：需安排格提示「按订单填写」，客户报多少填多少' },
+  { label: '采购下单', text: '与订单货同链路：采纳后照常进「采购下单」面板，按缸规则拆单' },
+  { label: '模式统计', text: '仍计入它本来命中的自动模式：热销 553 个里含专属品 53 个，不会凭空少掉' },
+]
 const configDirty = computed(
   () =>
     JSON.stringify(configDraft.value) !== JSON.stringify(normalizeConfig(stockingStore.config)),
@@ -300,6 +320,14 @@ const baseIndex = computed(() => {
 
 // 模式命中分布：配置改动后延迟重算，避免逐键全量评估。
 const distribution = ref(null)
+// 专属品总数：各分流模式「专属品」计数之和（这批 SKU 在模式列表里单独有一张卡）。
+const exclusiveTotal = computed(() => {
+  const counts = distribution.value?.exclusiveCounts
+  if (!counts) return null
+  let total = 0
+  for (const value of counts.values()) total += value
+  return total
+})
 let distributionTimer = 0
 
 function scheduleDistribution() {
@@ -345,7 +373,8 @@ function metricTitle(mode) {
 
 function coefficientUnit(mode) {
   if (!mode?.participates) return '—'
-  return mode.metric === 'days' ? '天' : '条'
+  // 天数模式按「天」，按量模式系数本身就是公斤 —— 与 SKU 弹窗的「系数--天 / 系数--公斤」同一口径。
+  return mode.metric === 'days' ? '天' : '公斤'
 }
 
 function coefficientKinds(mode) {
@@ -688,8 +717,10 @@ onMounted(() => {
 // 分区脏点：与 configDirty 同一口径，只是按分区拆分，纯展示。
 const savedConfig = computed(() => normalizeConfig(stockingStore.config))
 const dirtySections = computed(() => ({
+  // 专属品阈值与策略同属「策略与模式」面板。
   strategy:
-    JSON.stringify(configDraft.value.strategies) !== JSON.stringify(savedConfig.value.strategies),
+    JSON.stringify([configDraft.value.strategies, configDraft.value.exclusiveCustomerLimit]) !==
+    JSON.stringify([savedConfig.value.strategies, savedConfig.value.exclusiveCustomerLimit]),
   weights:
     JSON.stringify(configDraft.value.salesWindow) !== JSON.stringify(savedConfig.value.salesWindow),
   scoring:
@@ -1193,7 +1224,9 @@ function handleProfileMenu(command) {
             @click="activePanel = 'strategy'"
           >
             <span class="rail__title">策略与模式</span>
-            <span class="rail__meta">{{ autoModes.length }} 个模式 · {{ manualRows.length }} 个手动 SKU</span>
+            <span class="rail__meta">
+              {{ autoModes.length }} 个模式 · 专属品 ≤ {{ exclusiveLimit }} · {{ manualRows.length }} 个手动 SKU
+            </span>
           </button>
           <button
             type="button"
@@ -1328,7 +1361,7 @@ function handleProfileMenu(command) {
             </div>
 
             <div v-if="activeStrategy === 'auto'" class="master">
-              <nav class="mode-list" aria-label="模式">
+              <nav class="mode-list" aria-label="备货模式">
                 <button
                   v-for="mode in autoModes"
                   :key="mode.key"
@@ -1344,7 +1377,73 @@ function handleProfileMenu(command) {
                   </span>
                   <span class="mode-item__range">{{ strategyRangeText(mode) }}</span>
                 </button>
+
+                <!-- 第 6 张卡：专属品。不是模式（没有月均区间、不参与优先级判定），是全局规则 -->
+                <div class="mode-list__sep" role="separator">
+                  <span class="mode-list__sep-text">全局规则</span>
+                </div>
+                <button
+                  type="button"
+                  class="mode-item mode-item--rule"
+                  :class="{ 'is-active': isExclusiveMode }"
+                  :aria-current="isExclusiveMode"
+                  @click="activeModeKey = EXCLUSIVE_MODE_KEY"
+                >
+                  <span class="mode-item__row">
+                    <span class="mode-item__name">专属品</span>
+                    <span class="mode-item__hits">{{ exclusiveTotal ?? '--' }}</span>
+                  </span>
+                  <span class="mode-item__range">累计客户 ≤ {{ exclusiveLimit }} 个</span>
+                </button>
               </nav>
+
+              <div v-if="isExclusiveMode" class="mode-editor">
+                <div class="editor-head">
+                  <h3 class="editor-head__title">专属品</h3>
+                  <span class="tag">累计客户 ≤ {{ exclusiveLimit }} 个</span>
+                  <span class="tag tag--muted">按订单货处理</span>
+                  <span class="editor-head__meta">
+                    共 {{ exclusiveTotal ?? '--' }} 个 SKU
+                  </span>
+                </div>
+
+                <div class="tbl-block">
+                  <div class="section-label">判定规则</div>
+                  <div class="exclusive-limit">
+                    <span class="exclusive-limit__text">累计客户数 ≤</span>
+                    <ElInputNumber
+                      v-model="configDraft.exclusiveCustomerLimit"
+                      :min="1"
+                      :max="EXCLUSIVE_CUSTOMER_LIMIT_MAX"
+                      :step="1"
+                      step-strictly
+                      size="small"
+                      controls-position="right"
+                    />
+                    <span class="exclusive-limit__text">个 → 记「专属品」</span>
+                  </div>
+                  <div class="tbl-foot">
+                    <span class="tbl-foot__hint">
+                      只对「热销 / 常规 / 按量」三个分流模式生效：先按月均条数命中模式，再看客户数。默认 1 个（与改造前一致），0 个客户仍算尾货 / 滞销，不划进专属品。改完点右下角「保存」生效。
+                    </span>
+                  </div>
+                </div>
+
+                <div class="tbl-block tbl-block--gap">
+                  <div class="section-label">
+                    处理方式
+                    <span>固定口径，不在模式里单独配置</span>
+                  </div>
+                  <table class="exclusive-table">
+                    <tbody>
+                      <tr v-for="row in EXCLUSIVE_RULES" :key="row.label">
+                        <th scope="row">{{ row.label }}</th>
+                        <td>{{ row.text }}</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
 
               <div v-if="activeMode" :key="`${activeMode.key}-${draftVersion}`" class="mode-editor">
                 <div class="editor-head">
@@ -2327,5 +2426,68 @@ function handleProfileMenu(command) {
   min-height: 28px;
   border-radius: 3px;
   box-shadow: 0 0 0 1px var(--industrial-grid) inset;
+}
+
+/* 第 6 张卡「专属品」：与 5 个模式用同一条样式，只靠上面一条分隔线区分「规则」与「模式」。 */
+.mode-list__sep {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 8px 4px 2px;
+  color: var(--industrial-muted);
+  font-size: 10.5px;
+  letter-spacing: 0.4px;
+}
+
+.mode-list__sep::after {
+  flex: 1;
+  border-top: 1px dashed var(--industrial-grid);
+  content: '';
+}
+
+.mode-item--rule .mode-item__name {
+  color: #3c5c6e;
+}
+
+.exclusive-limit {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 0 2px;
+}
+
+.exclusive-limit__text {
+  color: var(--industrial-text-muted, #5f5e5a);
+  font-size: 13px;
+}
+
+.exclusive-limit :deep(.el-input-number) {
+  width: 88px;
+}
+
+/* 处理方式：一张两列小表，标签列窄、说明列吃满。 */
+.exclusive-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.exclusive-table th {
+  width: 104px;
+  padding: 5px 8px;
+  border: 1px solid var(--industrial-grid-light);
+  background: var(--industrial-header);
+  color: var(--industrial-text);
+  font-weight: 600;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.exclusive-table td {
+  padding: 5px 8px;
+  border: 1px solid var(--industrial-grid-light);
+  color: var(--industrial-text);
+  line-height: 1.5;
 }
 </style>

@@ -16,6 +16,7 @@
             { "months": 12, "weight": 0.2 }
           ]
         },
+        "exclusiveCustomerLimit": 1,
         "scoring": {
           "scores": { "high": 40, "mid": 60, "low": 80 },
           "total": { "midFrom": 50, "midTo": 70 },

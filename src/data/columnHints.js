@@ -92,7 +92,7 @@ export function buildInventoryColumnHints(config) {
     ruleRows.push(['标注', `${describeModes(markingModes)}，只标注不参与计算`])
   }
   ruleRows.push(
-    ['说明', '区间与系数在「设置 → 备货配置」可改；累计客户为 1 记专属品，不参与计算'],
+    ['说明', `区间与系数在「设置 → 备货配置」可改；累计客户 ≤ ${config?.exclusiveCustomerLimit ?? 1} 记专属品，不参与计算（默认按订单货处理）`],
     ['分级', `品名父行按月均条数合计取等级：${describeSpuGrades(config?.spuGrades)}`],
   )
   const scoringRows = [
