@@ -1,5 +1,6 @@
 import { computed, onBeforeUnmount, reactive, ref, shallowRef } from 'vue'
 import { ElMessage } from 'element-plus'
+import { pushLedgerToCloud } from '@/data/salesLedger'
 import { CLEANING_CACHE_ROLE_IDS, readCleaningCacheStatus } from '@/utils/cleaningCache'
 import { SPLIT_TABLE_ROLES, matchSplitTableFiles } from '@/utils/splitTableImport'
 import { readSheetHeader } from '@/utils/xlsxStream'
@@ -190,6 +191,10 @@ export function useSplitImport({ sourceImport }) {
         finish()
         dialogVisible.value = false
         sourceImport.applySummary(data.summary, { skipConfirm: true })
+        // 分片是 Worker 写的，云端推送只能在主线程补：Worker 里没有 window，
+        // cloudEnabled 恒为 false，pushShard / writeDocument 全是空操作。
+        // 不补推的表现就是「导入的人看得到，别人数据日跟上了却还报缺 N 天」。
+        void syncLedgerToCloud(data.summary?.ledger)
       }
     }
     worker.onerror = (event) => {
@@ -214,6 +219,23 @@ export function useSplitImport({ sourceImport }) {
     progress.message = '写入销售明细湖…'
     progress.percent = Math.max(progress.percent, 99)
     worker.postMessage({ type: 'commit' })
+  }
+
+  // 补推明细湖：只推本次动过的月份 + 索引，失败不影响本机数据（本机是已经落好盘的）。
+  async function syncLedgerToCloud(ledger) {
+    if (!ledger?.committed) return
+    try {
+      const result = await pushLedgerToCloud({
+        months: ledger.months ?? [],
+        deleted: ledger.deleted ?? [],
+      })
+      if (!result.done) {
+        ElMessage.warning('明细湖已存本机，但还没传完云端：网络恢复后会自动补传')
+      }
+    } catch (error) {
+      console.warn('补推明细湖失败', error)
+      ElMessage.warning('明细湖已存本机，补推云端失败：可到「本机数据存储」点「重推明细湖」')
+    }
   }
 
   return {

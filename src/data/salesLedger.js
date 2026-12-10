@@ -1,11 +1,18 @@
 import { gunzipSync, gzipSync, strFromU8, strToU8 } from 'fflate'
 import { SALES_LEDGER_FIELDS, cellText } from '@/cleaning/engine'
 import {
+  flushNow,
+  isSuppressingPush,
   pushClearShards,
   pushShard,
   pushShardDelete,
 } from '../cloud/sync.js'
 import { STORE_SALES_LEDGER, dbClear, dbDelete, dbGet, dbGetAll, dbPut } from './db.js'
+import {
+  ledgerEntryOf as toEntry,
+  rebuildLedgerIndexLocal,
+  sortLedgerEntries as sortEntries,
+} from './ledgerIndex.js'
 import {
   DOC_KEY_SALES_LEDGER_IGNORE,
   DOC_KEY_SALES_LEDGER_INDEX,
@@ -52,27 +59,12 @@ export function monthShift(monthKey, delta) {
   return `${nextYear}-${String(nextMonth).padStart(2, '0')}`
 }
 
-function toEntry(record) {
-  return {
-    month: record.month,
-    rowCount: record.rowCount ?? 0,
-    days: Array.isArray(record.days) ? record.days : [],
-    minDay: record.minDay ?? '',
-    maxDay: record.maxDay ?? '',
-    bytes: record.bytes ?? 0,
-    updatedAt: record.updatedAt ?? '',
-  }
-}
-
-function sortEntries(entries) {
-  return [...entries].sort((left, right) => String(left.month).localeCompare(String(right.month)))
-}
-
-/** 索引缺失或损坏时以分片为准重建：分片头部就带 days / minDay / maxDay，不用解压正文。 */
-async function rebuildIndex() {
-  const records = await dbGetAll(STORE_SALES_LEDGER)
-  const entries = sortEntries((records ?? []).map(toEntry))
-  if (entries.length) {
+/** 索引缺失时以分片为准重建：分片头部就带 days / minDay / maxDay，不用解压正文。 */
+async function rebuildIndex({ push = false } = {}) {
+  const entries = await rebuildLedgerIndexLocal()
+  // 只写本机：索引是分片的派生物，各端自己去重建就行，不该靠它抬云端版本号。
+  // 需要上云的只有「导入方」一条路 —— pushLedgerToCloud 显式推一次。
+  if (push) {
     await writeDocument(DOC_KEY_SALES_LEDGER_INDEX, {
       entries,
       updatedAt: new Date().toISOString(),
@@ -252,6 +244,43 @@ export async function importMissingLedgerDays({ shards = [], keepFrom = '' } = {
   }
 }
 
+/**
+ * 把本机明细湖推到云端（分片 + 索引）。
+ *
+ * 为什么必须有这一步：分表清洗跑在 Worker 里（workers/cleanMergeWorker.js），
+ * 而 cloud/sync.js 的 cloudEnabled 依赖 window —— Worker 里没有 window，
+ * pushShard / writeDocument 一律是空操作。结果就是「导入的人自己看得到、别人永远没有」：
+ * 云端 kucun_shards 一行不剩，其余端只能拿到一份旧索引 —— 数据日 / 业务日跟上了，
+ * 缺天数却还按旧 days 算，于是报「销售表缺 N 天」。
+ * 所以落湖之后由主线程补推一次；「重推明细湖」按钮也走这里。
+ *
+ * @param {{ months?: string[]|null, deleted?: string[] }} [options]
+ *   months：只推这几个月（导入通常只动一两个分片，没必要整湖重传）；省略或空 = 整湖
+ *   deleted：本次被删掉的月份（裁出窗口 / 整天被覆盖后分片已不存在）
+ */
+export async function pushLedgerToCloud({ months = null, deleted = [] } = {}) {
+  const wanted = Array.isArray(months) && months.length ? new Set(months.filter(Boolean)) : null
+  const records = await dbGetAll(STORE_SALES_LEDGER)
+  const list = (records ?? []).filter(
+    (record) => record?.month && (!wanted || wanted.has(record.month)),
+  )
+  for (const record of list) pushShard(record)
+  for (const month of deleted ?? []) {
+    if (!month) continue
+    if (wanted && !wanted.has(month)) continue
+    pushShardDelete(month)
+  }
+  // 索引必须跟着重推：别的端「缺 N 天」是按索引里的 days 数的，索引落后等于数据没到。
+  const entries = await rebuildIndex({ push: true })
+  const done = isSuppressingPush() ? true : await flushNow()
+  return {
+    months: list.length,
+    rows: list.reduce((sum, record) => sum + Number(record.rowCount ?? 0), 0),
+    entries: entries.length,
+    done,
+  }
+}
+
 // ---- 缺天忽略清单 ----
 // 忽略 = 承认这天没有出库（春节等连续休假），只压「日期监测清单」的告警：
 // 不进清洗引擎、不从统计窗口或分母里剔除，有数据的天自动失效。
@@ -386,11 +415,14 @@ export function createSalesLedgerSession() {
     },
 
     /** 落盘：按日覆盖 + 裁剪过期月 + 重建索引。清洗失败时不要调用。
-     *  写失败（空间不足 / IndexedDB 不可用）返回 null，不抛：湖是缓存，不该拖垮这次导入。 */
+     *  写失败（空间不足 / IndexedDB 不可用）返回 null，不抛：湖是缓存，不该拖垮这次导入。
+     *  返回的 months / deleted 给主线程补推云端用（Worker 里推不出去，见 pushLedgerToCloud）。 */
     async commit() {
       const days = [...newDays].sort()
       if (!days.length) return null
       let keepFrom = ''
+      // 被删掉的月份要单独记：分片没了，云端那条也得删，否则别的端还在回放它
+      const deletedMonths = []
       try {
         const entries = await index()
         const lakeMax = entries.reduce((max, entry) => (entry.maxDay > max ? entry.maxDay : max), '')
@@ -415,6 +447,7 @@ export function createSalesLedgerSession() {
           if (!rows.length) {
             await dbDelete(STORE_SALES_LEDGER, month)
             pushShardDelete(month)
+            deletedMonths.push(month)
             next.delete(month)
             continue
           }
@@ -425,6 +458,7 @@ export function createSalesLedgerSession() {
           if (month >= keepFrom) continue
           await dbDelete(STORE_SALES_LEDGER, month)
           pushShardDelete(month)
+          deletedMonths.push(month)
           next.delete(month)
         }
 
@@ -442,7 +476,12 @@ export function createSalesLedgerSession() {
       } catch (error) {
         console.warn('清理明细湖忽略清单失败', error)
       }
-      return { entries: cachedIndex, keepFrom }
+      return {
+        entries: cachedIndex,
+        keepFrom,
+        months: [...new Set([...touched.keys()].filter((month) => next.has(month)))].sort(),
+        deleted: deletedMonths,
+      }
     },
   }
 }

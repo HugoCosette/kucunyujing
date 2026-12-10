@@ -11,7 +11,8 @@ import {
   switchSnapshot,
 } from '@/data/persistence'
 import { clearLocalData, exportAllData, importAllData } from '@/data/transfer'
-import { readSalesLedgerSummary } from '@/data/salesLedger'
+import { pushLedgerToCloud, readSalesLedgerSummary } from '@/data/salesLedger'
+import { cloudEnabled } from '@/cloud/client'
 
 // 「登录即可看」= 打开页面就是上次的库存 + 需安排 + 订单，不再需要导入。
 // 这一页只做透明度与兜底：占用多少、什么时候导入的、导出一份留底、彻底清空。
@@ -27,6 +28,7 @@ const summary = ref({
   error: '',
 })
 const fileInput = ref(null)
+const pushing = ref(false)
 
 async function refresh() {
   summary.value = await getStorageSummary()
@@ -188,6 +190,26 @@ async function handleDelete(entry) {
   }
 }
 
+async function handlePushLedger() {
+  if (pushing.value) return
+  pushing.value = true
+  try {
+    const result = await pushLedgerToCloud()
+    if (result.done) {
+      ElMessage.success(
+        `已推送 ${result.months} 个月明细湖（${result.rows.toLocaleString('zh-CN')} 行）到云端，其它端刷新后即可看到`,
+      )
+    } else {
+      ElMessage.warning('明细湖还在上传，网络恢复后会自动补传')
+    }
+    await loadLedgerSummary()
+  } catch (error) {
+    ElMessage.error(`推送失败：${errorText(error)}`)
+  } finally {
+    pushing.value = false
+  }
+}
+
 async function handleClear() {
   try {
     await ElMessageBox.confirm(
@@ -254,6 +276,16 @@ async function handleClear() {
       <div class="storage-actions">
         <button type="button" class="btn btn--sm" @click="handleExport">导出全部数据</button>
         <button type="button" class="btn btn--sm" @click="triggerImport">导入全部数据</button>
+        <button
+          v-if="cloudEnabled"
+          type="button"
+          class="btn btn--sm"
+          :disabled="pushing || !ledgerSummary?.months"
+          :title="'把本机明细湖的分片与索引重新推到云端（多端缺天数不对时用）'"
+          @click="handlePushLedger"
+        >
+          {{ pushing ? '推送中…' : '重推明细湖' }}
+        </button>
         <button type="button" class="btn btn--sm btn--danger" @click="handleClear">清空本机数据</button>
         <input
           ref="fileInput"

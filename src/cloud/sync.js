@@ -11,6 +11,7 @@
 //   * 拉取用 kucun_read_state 从细粒度表重建 workspace 与订单文档，保证与云端一致。
 import { cloud, cloudEnabled } from './client.js'
 import { readAccount } from './account.js'
+import { rebuildLedgerIndexLocal } from '@/data/ledgerIndex.js'
 import { saveInventoryViewState } from '@/stores/inventoryView.js'
 import {
   STORE_DOCUMENTS,
@@ -632,6 +633,15 @@ async function reloadFromCloud() {
         bytes: row.bytes ?? 0,
         updatedAt: row.updated_at ?? null,
       })
+    }
+    // 索引只是分片的派生缓存：分片刚落进来，就按本机分片重建一次索引。
+    // 云端那份索引可能是旧导入方留下的（推送顺序上索引晚于分片），
+    // 沿用它算「缺 N 天」就会出现「数据日跟上了、缺天数没跟上」。
+    // 这里只写本机：各端各自重建，别为一份缓存互相抬版本号。
+    try {
+      await rebuildLedgerIndexLocal()
+    } catch (error) {
+      console.warn('按云端分片重建明细湖索引失败，本次按空湖处理', error)
     }
   })
 

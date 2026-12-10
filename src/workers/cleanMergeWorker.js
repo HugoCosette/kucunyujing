@@ -19,7 +19,16 @@ async function commitPending() {
   const result = await job.session.commit()
   self.postMessage({
     type: 'done',
-    summary: { ...job.summary, ledger: { ...job.ledger, committed: Boolean(result) } },
+    summary: {
+      ...job.summary,
+      // months / deleted 交给主线程补推云端：Worker 里没有 window，推送在这里是空操作。
+      ledger: {
+        ...job.ledger,
+        committed: Boolean(result),
+        months: result?.months ?? [],
+        deleted: result?.deleted ?? [],
+      },
+    },
   })
 }
 

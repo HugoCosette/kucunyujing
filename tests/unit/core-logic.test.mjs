@@ -17,6 +17,12 @@ import { buildOrderHistory, filterHistory } from '../../src/purchase/history.js'
 import { computeGrowthRate, isGrowthZeroHit, evaluateScoring } from '../../src/stocking/scoring.js'
 import { createEvaluator, summarizeEvaluation } from '../../src/stocking/engine.js'
 import { createDefaultConfig } from '../../src/stocking/defaults.js'
+import {
+  isLedgerIndexStale,
+  ledgerDaysOf,
+  ledgerEntryOf,
+  sortLedgerEntries,
+} from '../../src/data/ledgerIndex.js'
 
 let passed = 0, failed = 0
 const failures = []
@@ -312,6 +318,53 @@ ok('TC-G06', '专属品显式切「自动」→ 按普通模式备货', () => {
   eq(result.exclusiveEligible, true, '数据上仍是专属品（弹窗据此保留哨兵）')
   eq(result.strategy, 'auto', '策略')
   eq(Boolean(result.coefficients), true, '取到流通品系数')
+})
+
+// ===== H. 明细湖索引（多端同步的派生缓存）=====
+// 索引只是「本机分片有哪些天」的缓存，多端拉取后必须能判出它跟分片不一致，
+// 否则就会按旧 days 算「缺 N 天」——数据日跟上了、缺天数没跟上。
+ok('TC-H01', '索引条目只留元信息、字段缺省兜底', () => {
+  eq(ledgerEntryOf({ month: '2026-12', rowCount: 9, days: ['2026-12-01'], minDay: '2026-12-01', maxDay: '2026-12-09', bytes: 10, updatedAt: 'x', rows: new Uint8Array([1, 2]) }), {
+    month: '2026-12', rowCount: 9, days: ['2026-12-01'], minDay: '2026-12-01', maxDay: '2026-12-09', bytes: 10, updatedAt: 'x',
+  }, '正文不进索引')
+  eq(ledgerEntryOf({ month: '2026-11' }), {
+    month: '2026-11', rowCount: 0, days: [], minDay: '', maxDay: '', bytes: 0, updatedAt: '',
+  }, '缺列兜底')
+})
+
+ok('TC-H02', '索引按月份升序', () => {
+  eq(sortLedgerEntries([{ month: '2026-02' }, { month: '2025-12' }, { month: '2026-01' }]).map((e) => e.month),
+    ['2025-12', '2026-01', '2026-02'])
+})
+
+ok('TC-H03', '索引与分片一致 → 不算过期', () => {
+  const shard = { month: '2026-12', rowCount: 9, days: ['2026-12-01', '2026-12-02'] }
+  eq(isLedgerIndexStale([shard], [shard]), false)
+  eq(isLedgerIndexStale([], []), false, '两边都空')
+})
+
+ok('TC-H04', '索引少了月份 / 多了月份 → 过期', () => {
+  const a = { month: '2026-11', rowCount: 3, days: ['2026-11-01'] }
+  const b = { month: '2026-12', rowCount: 9, days: ['2026-12-01'] }
+  eq(isLedgerIndexStale([a], [a, b]), true, '索引缺 2026-12')
+  eq(isLedgerIndexStale([a, b], [a]), true, '索引多一个月')
+  eq(isLedgerIndexStale([], [b]), true, '索引为空但湖里有分片')
+})
+
+ok('TC-H05', '同月但天数 / 行数变了 → 过期（线上这条 bug 的形态）', () => {
+  const index = { month: '2026-12', rowCount: 4096, days: ['2026-12-01', '2026-12-02'] }
+  const fresh = { month: '2026-12', rowCount: 12000, days: ['2026-12-01', '2026-12-02', '2026-12-03'] }
+  eq(isLedgerIndexStale([index], [fresh]), true, '导入后索引还停在两天')
+  eq(isLedgerIndexStale([fresh], [index]), true, '反向同理')
+  const sameDaysMoreRows = { ...index, rowCount: 5000 }
+  eq(isLedgerIndexStale([index], [sameDaysMoreRows]), true, '天数一样、行数变了也算过期')
+})
+
+ok('TC-H06', '索引里所有天去重升序', () => {
+  eq(ledgerDaysOf([
+    { month: '2026-12', days: ['2026-12-02', '2026-12-01'] },
+    { month: '2026-11', days: ['2026-12-01', '2026-11-30'] },
+  ]), ['2026-11-30', '2026-12-01', '2026-12-02'])
 })
 
 console.log('\n================ TEST SUMMARY ================')
