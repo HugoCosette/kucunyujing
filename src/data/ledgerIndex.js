@@ -86,6 +86,24 @@ export function ledgerDaysOf(entries) {
 }
 
 /**
+ * 拉取云端分片时的月份合并规则：返回**要从本机删掉**的月份。
+ *   云端有的月 → 以云端为准（不删，随后被 upsert 覆盖）
+ *   云端没有的月 → 种子留着（演示兜底），真实数据跟随云端删除
+ * 之前是无条件清空本机湖：云端只有几个月真实数据时，会把 16 个月种子一起抹掉。
+ */
+export function monthsToDrop(localEntries, cloudMonths) {
+  const cloud = new Set(cloudMonths ?? [])
+  return (localEntries ?? [])
+    .filter(
+      (entry) =>
+        entry?.month &&
+        !cloud.has(entry.month) &&
+        ledgerOriginOf(entry) !== LEDGER_ORIGIN_SEED,
+    )
+    .map((entry) => entry.month)
+}
+
+/**
  * 按本机分片重建索引并落盘（**只写本机**，不推云端）。
  * 分片读不出来（IndexedDB 不可用）时抛错，由调用方决定怎么降级。
  */

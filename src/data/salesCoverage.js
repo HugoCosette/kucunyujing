@@ -194,9 +194,10 @@ export async function refreshSalesCoverage({ systemDay = localDateKey(), dataDat
     const summary = await readSalesLedgerSummary()
     const stored = await readSalesLedgerIgnore()
     const next = buildSalesCoverage({
-      // 判缺只认「真实导入」的分片：内置种子是演示原料，每台设备各有一份，
-      // 把它算成「团队有数据」正是两端缺天数各说各话的来源（一端 7 天、一端 21 天）。
-      entries: summary.realEntries ?? summary.entries,
+      // 口径 7/8 原样：日历画的就是「湖里有什么」，缺 = 白格。种子也是湖里的原料，
+      // 引擎真的在用它算报表，所以它算「有数据」——否会连着显示 302 天缺口。
+      // 多端一致性不靠这里过滤：靠同步层（分片补推 + 拉取合并）保证两台设备的湖一样。
+      entries: summary.entries,
       ignoreDays: stored,
       systemDay,
       dataDate: resolvedDataDate,

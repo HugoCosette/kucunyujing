@@ -618,8 +618,9 @@ console.log('\n多端一致性')
   same('种子 · 演示月份数', summary.seedMonths, 1)
   same('种子 · 待上传为空', summary.pendingMonths, [])
   const seedCoverage = await coverageMod.refreshSalesCoverage({ systemDay: SYSTEM_DAY })
-  same('种子 · 不当作有数据（清单为空）', seedCoverage.empty, true)
-  same('种子 · 状态里带待上传数', seedCoverage.pendingMonths, 0)
+  // 口径 7/8：日历画「湖里有什么」，种子也是湖里的原料 → 算有数据
+  same('种子 · 计入日历（不算未导入）', seedCoverage.empty, false)
+  same('种子 · 区间来自种子', seedCoverage.from, '2026-11-01')
 
   // 真实导入另一个月：必须标 import + dirty，并记进待上传队列
   const committed = await mergeDays(['2026-10-05'], 2)
@@ -631,11 +632,12 @@ console.log('\n多端一致性')
   same('导入 · 来源', importedShard.origin, 'import')
   same('导入 · 待上传标记', importedShard.dirty, true)
 
-  // 判缺只认真实分片：种子那月（11-01）不能出现在「有数据」的天里
+  // 日历把种子与真实一起画：11-01（种子）与 10-05（真实）都算有数据
   const mixed = await coverageMod.refreshSalesCoverage({ systemDay: SYSTEM_DAY })
-  same('判缺 · 不算种子（区间起点是真实最早天）', mixed.from, '2026-10-05')
+  same('判缺 · 区间覆盖种子与真实', [mixed.from, mixed.to], ['2026-10-05', '2026-11-01'])
   const seedDay = (mixed.dayStatus ?? []).find((item) => item.day === '2026-11-01')
-  same('判缺 · 种子那天不算有数据', seedDay?.state, 'missing')
+  same('判缺 · 种子那天算有数据', seedDay?.state, 'data')
+  same('判缺 · 状态里带演示月份数', mixed.seedMonths, 1)
 
   // 推送（Node 里 cloudEnabled=false，pushLedgerToCloud 走「已抑制」分支直接算成功）：
   // 成功后必须清 dirty、清队列，否则界面会一直挂着「待上传」。

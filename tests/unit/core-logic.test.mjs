@@ -22,6 +22,7 @@ import {
   ledgerDaysOf,
   ledgerEntryOf,
   ledgerOriginOf,
+  monthsToDrop,
   sortLedgerEntries,
 } from '../../src/data/ledgerIndex.js'
 
@@ -375,6 +376,21 @@ ok('TC-H06', '索引里所有天去重升序', () => {
     { month: '2026-12', days: ['2026-12-02', '2026-12-01'] },
     { month: '2026-11', days: ['2026-12-01', '2026-11-30'] },
   ]), ['2026-11-30', '2026-12-01', '2026-12-02'])
+})
+
+ok('TC-H08', '拉取合并：云端没有的月，种子留着、真实删掉', () => {
+  const local = [
+    { month: '2025-09', origin: 'seed' },
+    { month: '2026-10', origin: 'seed' },
+    { month: '2026-11', origin: 'import' },
+    { month: '2026-12', origin: 'import' },
+  ]
+  // 云端只有 10/11/12 三个月：09 是种子 → 留；12 在云端 → 不动
+  eq(monthsToDrop(local, ['2026-10', '2026-11', '2026-12']), [], '种子不被云端稀疏数据抹掉')
+  // 云端把 11 删了：本机是真实数据 → 跟随删除
+  eq(monthsToDrop(local, ['2026-10', '2026-12']), ['2026-11'], '真实数据跟随云端删除')
+  // 云端全空（清空后）：种子全留，真实全删
+  eq(monthsToDrop(local, []), ['2026-11', '2026-12'])
 })
 
 console.log('\n================ TEST SUMMARY ================')

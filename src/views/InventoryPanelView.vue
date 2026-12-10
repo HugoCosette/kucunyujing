@@ -2007,12 +2007,13 @@ const ledgerPill = computed(() => {
     }
   }
   const range = `${one.from} ~ ${one.to}`
+  const seedNote = one.seedMonths ? `（其中 ${one.seedMonths} 个月是内置演示数据）` : ''
   // 本机有、云端还没收到：别的端看不到这批数据，先别急着判断「有没有缺」
   if (one.pendingMonths > 0) {
     return {
       text: `销售表 ${one.pendingMonths} 月待上传`,
       tone: 'is-warn',
-      title: `本机明细湖覆盖 ${range}，其中 ${one.pendingMonths} 个月还没传到云端：别的端刷新只会看到云端已有的部分。点开「本机数据存储 → 重推明细湖」立即上传`,
+      title: `本机明细湖覆盖 ${range}${seedNote}，其中 ${one.pendingMonths} 个月还没传到云端：别的端刷新只会看到云端已有的部分。点开「本机数据存储 → 重推明细湖」立即上传`,
     }
   }
   if (one.ok) {
@@ -2020,13 +2021,13 @@ const ledgerPill = computed(() => {
     return {
       text: '销售表已完备 ✓',
       tone: 'is-ok',
-      title: `明细湖覆盖 ${range}，期望窗口 ${window} 内没有缺口${ignored}（点击查看销售日历）`,
+      title: `明细湖覆盖 ${range}${seedNote}，期望窗口 ${window} 内没有缺口${ignored}（点击查看销售日历）`,
     }
   }
   return {
     text: `销售表缺 ${one.missingCount} 天，去补导`,
     tone: 'is-warn',
-    title: `明细湖覆盖 ${range}；期望窗口 ${window} 内缺 ${one.missingCount} 天（点击进「销售表 → 销售明细湖」补导）`,
+    title: `明细湖覆盖 ${range}${seedNote}；期望窗口 ${window} 内缺 ${one.missingCount} 天（点击进「销售表 → 销售明细湖」补导）`,
   }
 })
 

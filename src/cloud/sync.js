@@ -14,6 +14,7 @@ import { readAccount } from './account.js'
 import {
   LEDGER_ORIGIN_IMPORT,
   addLedgerQueueMonths,
+  monthsToDrop,
   rebuildLedgerIndexLocal,
   writeLedgerQueue,
 } from '../data/ledgerIndex.js'
@@ -24,6 +25,7 @@ import {
   STORE_SALES_LEDGER,
   STORE_SNAPSHOTS,
   dbClear,
+  dbDelete,
   dbGet,
   dbGetAll,
   dbPut,
@@ -542,7 +544,8 @@ async function reloadFromCloud() {
     // 云端一份快照都没有时，不要把本机已有的快照删掉——那通常意味着「本机导了但没传上去」，
     // 清掉就等于把唯一一份数据销毁了。指针为空时页面不会用它，留着无害。
     if ((snapshots ?? []).length > 0) await dbClear(STORE_SNAPSHOTS)
-    if ((shards ?? []).length > 0) await dbClear(STORE_SALES_LEDGER)
+    // 明细湖不清空，按月份合并（见下方 shards 循环）：无条件清空会把内置种子一起抹掉，
+    // 云端只有几个月真实数据时，清空本机后日历就只剩那几个月。
     for (const row of kvs ?? []) {
       if (row.scope === 'settings' && SETTINGS_KEYS.includes(row.key)) {
         try {
@@ -642,7 +645,20 @@ async function reloadFromCloud() {
         updatedAt: row.updated_at ?? null,
       })
     }
-    // 云端真有分片时，本机队列就没意义了：本机湖已按云端整体覆盖，没有「待上传」这回事。
+    // 明细湖按月份**合并**，不是整体覆盖：
+    //   云端有的月 → 以云端为准（上面已 upsert）；
+    //   云端没有的月 → 本机是种子就留着（演示兜底，删了「清空本机数据」后就只剩几个月），
+    //                 本机是真实数据则跟随云端删除（云端没有 = 被裁掉 / 别人删了）。
+    // 之前这里是无条件 dbClear，云端只有 3 个月真实数据时会把 16 个月种子一起抹掉。
+    const cloudMonths = new Set((shards ?? []).map((row) => row.month))
+    const localEntries = ((await dbGetAll(STORE_SALES_LEDGER)) ?? []).map((record) => ({
+      month: record?.month,
+      origin: record?.origin,
+    }))
+    for (const month of monthsToDrop(localEntries, cloudMonths)) {
+      await dbDelete(STORE_SALES_LEDGER, month)
+    }
+    // 云端真有分片时，本机队列就没意义了：真实分片已按云端对齐，没有「待上传」这回事。
     // 云端一片都没有时不动队列 —— 那说明本机导了还没推上去，队列正是用来续传的。
     if ((shards ?? []).length) await writeLedgerQueue([])
     // 索引只是分片的派生缓存：分片刚落进来，就按本机分片重建一次索引。
