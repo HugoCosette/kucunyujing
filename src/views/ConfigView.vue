@@ -1212,7 +1212,7 @@ function handleProfileMenu(command) {
     <div v-else class="config-bar">
       <h1 class="config-bar__title">{{ configLabel }}</h1>
       <span class="config-bar__domain">数据存储</span>
-      <span class="state">本机 IndexedDB</span>
+      <span class="state">云端同步</span>
       <div class="config-bar__end"></div>
     </div>
 
@@ -1325,7 +1325,7 @@ function handleProfileMenu(command) {
             :class="{ 'is-active': isStoragePanel }"
             @click="activePanel = 'data'"
           >
-            <span class="rail__title">本机数据存储</span>
+            <span class="rail__title">数据与同步</span>
             <span class="rail__meta">{{ inventoryItems.length }} 行</span>
           </button>
         </div>
@@ -1810,7 +1810,7 @@ function handleProfileMenu(command) {
           <!-- SKU 字典：内置字典 + 本机覆盖 + 单独导入更新 -->
           <CleaningDictionaryPanel v-show="isDictionaryPanel" />
 
-          <!-- 本机数据存储：占用 / 快照 / 导出备份 -->
+          <!-- 数据与同步：占用 / 快照 / 导出备份（云端是真源，本机只是缓存） -->
           <DataStoragePanel v-show="isStoragePanel" />
         </div>
       </div>

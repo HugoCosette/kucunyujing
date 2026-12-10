@@ -168,7 +168,7 @@ function requestToggleDebug() {
         )
         ElMessage.warning({
           message:
-            `当前数据日 ${current}，比本机日期落后 ${days} 天：导入今天的表可恢复正常；或在「配置板块 → 本机数据存储」切回上一份快照`,
+            `当前数据日 ${current}，比本机日期落后 ${days} 天：导入今天的表可恢复正常；或在「配置板块 → 数据与同步」切回上一份快照`,
           duration: 6000,
         })
       }

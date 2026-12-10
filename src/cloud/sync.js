@@ -1106,6 +1106,26 @@ export async function initSync() {
   lastVersion = remote
   logDiag('boot', `cloud=${remote} marker=${marker}`)
 
+  // 本机文档缺了云端有的东西 → 必须全量补拉。
+  //
+  // 什么时候会缺：点过「清空本机数据」、清过浏览器站点数据、换设备。
+  // 这时云端的版本号**没有变**，marker 又会话期内保留着，只靠「版本变了才拉」就永远
+  // 补不回来 —— 表现是「春节那 14 天忽略没了，一端缺 8 天、另一端缺 22 天」。
+  // 文档是小体积整份数据（几十 KB ~ 几 MB），缺了就拉一次，代价远小于状态半残。
+  if (remote > 0) {
+    const keys = unwrap(await cloud.database.from('kucun_kv').select('scope,key'))
+    const localDocs = (await dbGetAll(STORE_DOCUMENTS)) ?? []
+    const localKeys = new Set(localDocs.map((row) => row.key))
+    const missingDoc = (keys ?? []).some(
+      (row) => row.scope === 'documents' && row.key !== 'purchaseOrders' && !localKeys.has(row.key),
+    )
+    if (missingDoc) {
+      logDiag('doc-repair', `local docs ${localDocs.length}, cloud keys ${(keys ?? []).length}`)
+      await reloadFromCloud()
+      return session
+    }
+  }
+
   if (remote === 0) {
     await seedCloudFromLocal()
     await flushNow()

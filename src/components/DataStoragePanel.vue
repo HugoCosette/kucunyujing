@@ -10,7 +10,7 @@ import {
   requestPersistence,
   switchSnapshot,
 } from '@/data/persistence'
-import { clearLocalData, exportAllData, importAllData } from '@/data/transfer'
+import { exportAllData, importAllData } from '@/data/transfer'
 import { pushLedgerToCloud, readSalesLedgerSummary } from '@/data/salesLedger'
 import { rebuildLedgerFromSources } from '@/data/seedLedger'
 import { useSalesLedgerBackfill } from '@/composables/useSalesLedgerBackfill'
@@ -74,14 +74,15 @@ const plannedCount = computed(
 const orderCount = computed(() => purchaseStore.orders.orders.length)
 const draftSkuCount = computed(() => Object.keys(purchaseStore.orders.drafts ?? {}).length)
 
-// 明细湖：本机攒了多少个月、多少行、多大；只有种子就明确说「仅演示数据」。
+// 明细湖分两层：内置种子（只读）+ 真实导入。分开写，才看得出「现在这份日历是拿什么算的」。
 const ledgerSummary = ref(null)
 const ledgerText = computed(() => {
   const one = ledgerSummary.value
   if (!one || !one.months) return '未导入'
-  const real = one.realMonths ? `${one.realMonths} 月真实数据` : '仅演示数据'
+  const layers = [`种子 ${one.seedMonths ?? 0} 月`]
+  if (one.realMonths) layers.push(`真实 ${one.realMonths} 月`)
   const pending = one.pendingMonths?.length ? ` · ${one.pendingMonths.length} 月待上传` : ''
-  return `${real} · ${one.rowCount.toLocaleString('zh-CN')} 行 · ${formatBytes(one.bytes)}${pending}`
+  return `${layers.join(' + ')} · ${one.rowCount.toLocaleString('zh-CN')} 行 · ${formatBytes(one.bytes)}${pending}`
 })
 const hasRealLedger = computed(() => Boolean(ledgerSummary.value?.realMonths))
 
@@ -235,22 +236,6 @@ async function handlePushLedger() {
   }
 }
 
-async function handleClear() {
-  try {
-    await ElMessageBox.confirm(
-      '只清空这台电脑上的缓存（导入数据、需安排、订单、清洗字典覆盖），云端与其它同事的数据不受影响。清空后本机会重新灌入内置销售湖，确定继续？',
-      '清空本机数据',
-      { type: 'warning', confirmButtonText: '清空本机', cancelButtonText: '取消' },
-    )
-  } catch {
-    return
-  }
-
-  await clearLocalData()
-  ElMessage.success('已清空，正在重新加载')
-  window.setTimeout(() => window.location.reload(), 400)
-}
-
 /**
  * 团队级清空：所有人回到内置明细。
  *   1. 本机湖重建成纯种子（不动种子层，它只读）；
@@ -289,7 +274,7 @@ async function handleClearTeam() {
 <template>
   <section class="panel">
     <div class="panel__head">
-      <h2 class="panel__title">本机数据存储</h2>
+      <h2 class="panel__title">数据与同步</h2>
       <div class="panel__head-actions">
         <button type="button" class="btn btn--sm" @click="refresh">刷新</button>
       </div>
@@ -350,12 +335,11 @@ async function handleClearTeam() {
           type="button"
           class="btn btn--sm"
           :disabled="clearingTeam || backfill.progress.running"
-          title="清空云端销售湖里全部导入数据（所有同事都会回到内置明细），并按内置明细重算列表"
+          title="清空云端的导入数据，所有同事刷新后都会回到内置明细，并按内置明细重算列表"
           @click="handleClearTeam"
         >
-          {{ clearingTeam ? backfill.progress.message || '处理中…' : '清空销售湖（回到内置）' }}
+          {{ clearingTeam ? backfill.progress.message || '处理中…' : '清空云端数据（回到内置）' }}
         </button>
-        <button type="button" class="btn btn--sm btn--danger" @click="handleClear">清空本机数据</button>
         <input
           ref="fileInput"
           type="file"

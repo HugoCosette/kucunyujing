@@ -2013,7 +2013,7 @@ const ledgerPill = computed(() => {
     return {
       text: `销售表 ${one.pendingMonths} 月待上传`,
       tone: 'is-warn',
-      title: `本机明细湖覆盖 ${range}${seedNote}，其中 ${one.pendingMonths} 个月还没传到云端：别的端刷新只会看到云端已有的部分。点开「本机数据存储 → 重推明细湖」立即上传`,
+      title: `本机明细湖覆盖 ${range}${seedNote}，其中 ${one.pendingMonths} 个月还没传到云端：别的端刷新只会看到云端已有的部分。点开「数据与同步 → 重推明细湖」立即上传`,
     }
   }
   if (one.ok) {
