@@ -13,6 +13,7 @@ import { cloud, cloudEnabled } from './client.js'
 import { readAccount } from './account.js'
 import {
   LEDGER_ORIGIN_IMPORT,
+  LEDGER_ORIGIN_SEED,
   addLedgerQueueMonths,
   monthsToDrop,
   rebuildLedgerIndexLocal,
@@ -43,6 +44,11 @@ const SETTINGS_KEYS = [
 ]
 
 const VERSION_KEY = 'kucunyujing.cloudVersion'
+
+// 云端没有时必须保留本机副本、并补推给云端的文档。
+// 忽略清单是**团队共识**（春节没出库）：任何一台设备清空重灌种子都会写上它，
+// 但只要云端还没有这份文档，别的端一拉就会被整体清空成「没有忽略」。
+const LOCAL_ONLY_DOC_KEYS = ['salesLedgerIgnore']
 
 // 未推完的改动落本机：断网 / 关浏览器都不丢。
 // 只存"小"操作（需安排、草稿、订单、设置这些结构化数据）；
@@ -539,8 +545,24 @@ async function reloadFromCloud() {
       .join('')
   }
 
+  // documents 会被整体清空重建。云端没有的文档不能连本机那份一起丢：
+  // 最典型的是「缺天忽略清单」—— 春节那 14 天如果只在清空过的那台设备上有，
+  // 别的端一拉就变回「缺 21 天」（实测差异正好是 14 天）。留下来并补推给云端。
+  const keepLocalDocs = []
+  for (const key of LOCAL_ONLY_DOC_KEYS) {
+    const hasCloud = (kvs ?? []).some((row) => row.scope === 'documents' && row.key === key)
+    if (hasCloud) continue
+    const local = await dbGet(STORE_DOCUMENTS, key)
+    if (local?.value) keepLocalDocs.push(local)
+  }
+
   await withoutPush(async () => {
     await Promise.all([dbClear(STORE_META), dbClear(STORE_DOCUMENTS)])
+    // 云端没有的那几份文档，清空后立刻写回本机，并补推让其它端也拿到。
+    for (const row of keepLocalDocs) {
+      await dbPut(STORE_DOCUMENTS, row)
+      pushKV('documents', row.key, row.value)
+    }
     // 云端一份快照都没有时，不要把本机已有的快照删掉——那通常意味着「本机导了但没传上去」，
     // 清掉就等于把唯一一份数据销毁了。指针为空时页面不会用它，留着无害。
     if ((snapshots ?? []).length > 0) await dbClear(STORE_SNAPSHOTS)
@@ -639,17 +661,15 @@ async function reloadFromCloud() {
         minDay: row.min_day ?? '',
         maxDay: row.max_day ?? '',
         bytes: row.bytes ?? 0,
-        // 从云端拉下来的必然是团队真实数据：不再有待上传标记，也不算种子
-        origin: LEDGER_ORIGIN_IMPORT,
+        // 来源要跟着分片走：种子也上云了，界面要能区分「演示底稿」与「真实导入」。
+        origin: row.origin === LEDGER_ORIGIN_SEED ? LEDGER_ORIGIN_SEED : LEDGER_ORIGIN_IMPORT,
         dirty: false,
         updatedAt: row.updated_at ?? null,
       })
     }
     // 明细湖按月份**合并**，不是整体覆盖：
     //   云端有的月 → 以云端为准（上面已 upsert）；
-    //   云端没有的月 → 本机是种子就留着（演示兜底，删了「清空本机数据」后就只剩几个月），
-    //                 本机是真实数据则跟随云端删除（云端没有 = 被裁掉 / 别人删了）。
-    // 之前这里是无条件 dbClear，云端只有 3 个月真实数据时会把 16 个月种子一起抹掉。
+    //   云端没有的月 → 本机是种子就留着（演示底稿），本机是真实数据则跟随云端删除。
     const cloudMonths = new Set((shards ?? []).map((row) => row.month))
     const localEntries = ((await dbGetAll(STORE_SALES_LEDGER)) ?? []).map((record) => ({
       month: record?.month,
@@ -658,9 +678,16 @@ async function reloadFromCloud() {
     for (const month of monthsToDrop(localEntries, cloudMonths)) {
       await dbDelete(STORE_SALES_LEDGER, month)
     }
-    // 云端真有分片时，本机队列就没意义了：真实分片已按云端对齐，没有「待上传」这回事。
+    // 云端有哪些月，就以云端为准重置队列（真实分片已对齐，没有「待上传」这回事）；
     // 云端一片都没有时不动队列 —— 那说明本机导了还没推上去，队列正是用来续传的。
     if ((shards ?? []).length) await writeLedgerQueue([])
+    // 本机有、云端没有的种子月：这是「云端还缺底稿」的过渡态（种子刚上云那阵，
+    // 或云端被清空过）。入队交给主线程补推，别在刷新前同步上传拖慢页面。
+    // 只补 seed：真实分片云端没有就该删（上面 monthsToDrop），不能反向覆盖云端。
+    const seedOnly = localEntries
+      .filter((entry) => entry.month && entry.origin === LEDGER_ORIGIN_SEED && !cloudMonths.has(entry.month))
+      .map((entry) => entry.month)
+    if (seedOnly.length) await addLedgerQueueMonths(seedOnly)
     // 索引只是分片的派生缓存：分片刚落进来，就按本机分片重建一次索引。
     // 云端那份索引可能是旧导入方留下的（推送顺序上索引晚于分片），
     // 沿用它算「缺 N 天」就会出现「数据日跟上了、缺天数没跟上」。
@@ -792,34 +819,69 @@ async function flushLedgerSoon() {
 }
 
 /**
- * 自愈：云端湖是空的，而本机有真实导入的分片 —— 说明这批数据从没推上去过
- * （旧版本在 Worker 里推送，一律是空操作）。把它记进待上传队列交给主线程补推，
- * 别的端才拿得到。
+ * 云端明细湖已经有哪几个月。
  *
- * 只认「本机有导入态」的设备：种子从设计上不写 importState，
- * 所以湖里只有演示种子的设备不会把假数据推上去。
+ * 用途：把本机种子补成云端底稿时，只能补云端没有的月 ——
+ * 已有月可能是别的端真实导入的数据，拿演示种子覆盖等于篡改。
+ */
+export async function listCloudLedgerMonths() {
+  if (!cloudEnabled) return []
+  try {
+    const rows = unwrap(await cloud.database.from('kucun_shards').select('month'))
+    return (rows ?? []).map((row) => row.month).filter(Boolean)
+  } catch (error) {
+    console.warn('读取云端明细湖月份失败', error)
+    return []
+  }
+}
+
+/**
+ * 读一份云端文档。忽略清单这类「先看云端有什么、再决定写什么」的场景要用，
+ * 直接 pushKV 会整份覆盖掉别人手动标记的忽略天。
+ */
+export async function readCloudDocument(key) {
+  if (!cloudEnabled) return null
+  try {
+    const row = unwrap(
+      await cloud.database
+        .from('kucun_kv')
+        .select('value')
+        .eq('scope', 'documents')
+        .eq('key', key)
+        .maybeSingle(),
+    )
+    return row?.value ?? null
+  } catch (error) {
+    console.warn(`读取云端文档 ${key} 失败`, error)
+    return null
+  }
+}
+
+/**
+ * 自愈：本机有、云端没有的月份补推上去。
+ *
+ * 旧版本在 Worker 里推送（那里没有 window，cloudEnabled 恒为 false），
+ * 所以「导入过、但云端一片都没有」是常态；连内置种子也一样 —— 种子灌在
+ * ledgerSeedWorker 里，结果只有清空过的那台设备有 16 个月，别的端只有零散几个月。
+ *
+ * 只补云端没有的月：云端已有的月可能是别的端真实导入的数据，
+ * 用本机种子覆盖等于篡改。缺的月补齐后，各端的销售日历就收敛成同一份。
  */
 async function healLedgerQueue() {
   if (!cloudEnabled || ledgerHealed) return
   ledgerHealed = true
   try {
-    const rows = unwrap(await cloud.database.from('kucun_shards').select('month').limit(1))
-    if ((rows ?? []).length) return
-    // 「本机有没有真实数据」不能只看 importState：云端清空后一次拉取就能把它抹掉，
-    // 但本机湖与快照还在。快照只有真实导入才会建（种子不建），两个信号任一成立即可。
-    const state = await dbGet(STORE_DOCUMENTS, 'importState')
-    const snapshots = await dbGetAll(STORE_SNAPSHOTS)
-    const hasRealData = Boolean(state?.value?.dataDate) || (snapshots ?? []).length > 0
-    if (!hasRealData) return
-    const { readSalesLedgerSummary } = await import('../data/salesLedger.js')
+    const rows = unwrap(await cloud.database.from('kucun_shards').select('month'))
+    const cloudMonths = new Set((rows ?? []).map((row) => row.month))
+    const { pushLedgerToCloud, readSalesLedgerSummary } = await import('../data/salesLedger.js')
     const summary = await readSalesLedgerSummary()
-    const months = summary.entries
-      .filter((entry) => entry.origin === LEDGER_ORIGIN_IMPORT)
-      .map((entry) => entry.month)
-    if (!months.length) return
-    logDiag('ledger-heal', `cloud empty, queue ${months.length} months`)
-    await addLedgerQueueMonths(months)
-    await flushLedgerSoon()
+    const mine = summary.entries.map((entry) => entry.month).filter(Boolean)
+    if (!mine.length) return
+    const missing = mine.filter((month) => !cloudMonths.has(month))
+    if (!missing.length) return
+    logDiag('ledger-heal', `cloud ${cloudMonths.size} months, push ${missing.length}`)
+    await addLedgerQueueMonths(missing)
+    await pushLedgerToCloud({ months: missing, includeSeed: true })
   } catch (error) {
     console.warn('明细湖空湖自愈失败', error)
   }

@@ -647,6 +647,15 @@ console.log('\n多端一致性')
   same('推送后 · 队列清空', (await ledger.pendingLedgerMonths()), [])
   same('推送后 · dirty 清掉', (await ledger.readSalesLedgerShard('2026-10')).dirty, false)
   same('推送后 · 来源还是真实数据', (await ledger.readSalesLedgerShard('2026-10')).origin, 'import')
+
+  // 种子也要能上云：否则每台设备各灌一份，清空过的那台有 16 个月、
+  // 别的端只有零散几个月 —— 端2 缺 21 天 / 端3 缺 23 天就是这么来的。
+  const withSeed = await ledger.pushLedgerToCloud({ all: true, includeSeed: true })
+  same('推送 · 含种子时月份数', withSeed.months, 2)
+  same('推送 · 含种子也完成', withSeed.done, true)
+  // 不带 includeSeed 的整湖推送仍然只推真实数据，别把演示数据当成正式数据推。
+  const noSeed = await ledger.pushLedgerToCloud({ all: true })
+  same('推送 · 默认不含种子', noSeed.months, 1)
 }
 
 await server.close()

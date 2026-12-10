@@ -355,18 +355,24 @@ export async function importMissingLedgerDays({ shards = [], keepFrom = '' } = {
  *   months：只推这几个月（导入通常只动一两个分片）；省略或空 = 队列里所有待推月份
  *   deleted：本次被删掉的月份（裁出窗口 / 整天被覆盖后分片已不存在）
  */
-export async function pushLedgerToCloud({ months = null, deleted = [], all = false } = {}) {
+export async function pushLedgerToCloud({ months = null, deleted = [], all = false, includeSeed = false } = {}) {
   const records = await dbGetAll(STORE_SALES_LEDGER)
-  const mine = (records ?? []).filter(
-    (record) => record?.month && ledgerOriginOf(record) === LEDGER_ORIGIN_IMPORT,
-  )
   let wanted = null
   if (Array.isArray(months) && months.length) wanted = new Set(months.filter(Boolean))
   else if (!all) wanted = new Set(await readLedgerQueue())
+  // 全量推（months 为空且非 all）只推真实导入的分片；指定月份 / includeSeed 时也允许种子：
+  // 种子是云端湖的底稿，不上云的话每台设备各灌一份，销售日历永远对不上
+  // （端2 缺 21 天、端3 缺 23 天就是这么来的）。
+  const allowSeed = includeSeed || Boolean(wanted && wanted.size)
+  const mine = (records ?? []).filter((record) => {
+    if (!record?.month) return false
+    const origin = ledgerOriginOf(record)
+    return origin === LEDGER_ORIGIN_IMPORT || (allowSeed && origin === LEDGER_ORIGIN_SEED)
+  })
   const list = wanted ? mine.filter((record) => wanted.has(record.month)) : mine
   const deletions = (deleted ?? []).filter((month) => month && (!wanted || wanted.has(month)))
   if (!list.length && !deletions.length) {
-    // 没有要推的（例如只剩种子）：顺手把队列清干净，别让界面一直挂着「待上传」
+    // 没有要推的：顺手把队列清干净，别让界面一直挂着「待上传」
     await writeLedgerQueue([])
     return { months: 0, rows: 0, entries: 0, done: true, pending: 0 }
   }
@@ -401,7 +407,7 @@ export async function flushLedgerQueue({ force = false } = {}) {
     try {
       const queue = await readLedgerQueue()
       if (!queue.length && !force) return { months: 0, rows: 0, entries: 0, done: true }
-      return await pushLedgerToCloud({ months: force ? null : queue })
+      return await pushLedgerToCloud(force ? { all: true, includeSeed: true } : { months: queue })
     } finally {
       flushingLedger = null
     }

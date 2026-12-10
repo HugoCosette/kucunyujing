@@ -56,6 +56,10 @@ CREATE TABLE IF NOT EXISTS kucun_shards (
   min_day text,
   max_day text,
   bytes bigint DEFAULT 0,
+  -- 'import' = 真实导入；'seed' = 内置演示种子。
+  -- 种子也上云（否则每台设备各灌一份，销售日历永远对不上），
+  -- 但来源要留着：界面标注「含 N 个月内置演示数据」，真实导入会按同名月覆盖它。
+  origin text DEFAULT 'import',
   updated_at timestamptz DEFAULT now(),
   PRIMARY KEY (month)
 );

@@ -197,8 +197,10 @@ async function handlePushLedger() {
   if (pushing.value) return
   pushing.value = true
   try {
-    // 全量重推：把本机所有真实分片（非种子）重新覆盖到云端，用于「云端丢了分片」的修复场景
-    const result = await pushLedgerToCloud({ all: true })
+    // 全量重推：本机所有分片（含内置种子）整体覆盖到云端。
+    // 用于「云端丢了分片 / 别的端日历对不上」的修复场景 —— 销售湖以云端为唯一真源，
+    // 本机这份必须能完整重建它。
+    const result = await pushLedgerToCloud({ all: true, includeSeed: true })
     if (result.done) {
       ElMessage.success(
         `已推送 ${result.months} 个月明细湖（${result.rows.toLocaleString('zh-CN')} 行）到云端，其它端刷新后即可看到`,
@@ -217,9 +219,9 @@ async function handlePushLedger() {
 async function handleClear() {
   try {
     await ElMessageBox.confirm(
-      '清空本机保存的导入数据、需安排、订单与清洗字典覆盖，配置方案保持不变。清空后无法恢复，确定继续？',
+      '只清空这台电脑上的缓存（导入数据、需安排、订单、清洗字典覆盖），云端与其它同事的数据不受影响。清空后本机会重新灌入内置销售湖，确定继续？',
       '清空本机数据',
-      { type: 'warning', confirmButtonText: '清空', cancelButtonText: '取消' },
+      { type: 'warning', confirmButtonText: '清空本机', cancelButtonText: '取消' },
     )
   } catch {
     return

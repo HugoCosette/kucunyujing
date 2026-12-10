@@ -1,6 +1,12 @@
 import seedUrl from '../../tools/cleaning/cache/ledgerSeed.json.gz?url'
 import seedMetaUrl from '../../tools/cleaning/cache/ledgerSeedMeta.json?url'
-import { clearSalesLedger, readSalesLedgerSummary } from './salesLedger'
+import {
+  clearSalesLedger,
+  pushLedgerToCloud,
+  readSalesLedgerIgnore,
+  readSalesLedgerSummary,
+  writeSalesLedgerIgnore,
+} from './salesLedger'
 import { refreshSalesCoverage } from './salesCoverage'
 
 // 内置明细湖种子：和产品资料 / 出码率一样随代码发布（tools/cleaning/cache/），只读。
@@ -60,6 +66,43 @@ function runSeedWorker(mode = 'seed') {
 }
 
 /**
+ * 种子灌完后由主线程补推云端。
+ *
+ * 为什么必须补推：灌种子跑在 ledgerSeedWorker（Worker 里没有 window，
+ * cloud/sync.js 的 cloudEnabled 恒为 false），pushShard / writeDocument 全是空操作。
+ * 结果就是「点了清空本机数据的那台有完整 16 个月，别的端只有零散几个月」——
+ * 端2 缺 21 天（含春节 14 天没被忽略）、端3 缺 23 天（12 月整个没有）都是这个原因。
+ *
+ * 两条规则：
+ *   1. 分片只补云端**没有的月**，云端已有月（真实导入）一律不碰；
+ *   2. 忽略清单取「云端 ∪ 本机」的并集，别把别人手动标的忽略天盖掉。
+ */
+async function pushSeedToCloud() {
+  try {
+    const sync = await import('../cloud/sync.js')
+    const cloudMonths = new Set(await sync.listCloudLedgerMonths())
+    const summary = await readSalesLedgerSummary()
+    const missing = summary.entries
+      .map((entry) => entry.month)
+      .filter((month) => month && !cloudMonths.has(month))
+    if (missing.length) {
+      const result = await pushLedgerToCloud({ months: missing, includeSeed: true })
+      if (!result.done) console.warn('内置销售湖已存本机，云端补推未完成，稍后自动续传')
+    }
+    const localIgnore = await readSalesLedgerIgnore()
+    if (localIgnore.length) {
+      const cloud = await sync.readCloudDocument('salesLedgerIgnore')
+      const cloudDays = Array.isArray(cloud?.days) ? cloud.days : []
+      const merged = [...new Set([...cloudDays, ...localIgnore])].sort()
+      // 长度不同才写：同值重写只会白抬一次云端版本号，让所有端白刷一次。
+      if (merged.length !== cloudDays.length) await writeSalesLedgerIgnore(merged)
+    }
+  } catch (error) {
+    console.warn('把内置销售湖同步到云端失败，下次轮询会重试', error)
+  }
+}
+
+/**
  * 湖为空时灌内置种子；已有数据一律跳过（绝不覆盖用户数据）。
  * 失败只 record 到 console，不影响启动。
  */
@@ -70,8 +113,10 @@ export async function ensureSalesLedgerSeed() {
       const summary = await readSalesLedgerSummary()
       if (summary.rowCount) return { seeded: false, reason: 'non-empty' }
       const result = await runSeedWorker()
-      if (result.seeded) await refreshSalesCoverage()
-      else if (result.error) console.warn('灌入内置销售明细失败，本次以空湖启动', result.error)
+      if (result.seeded) {
+        await refreshSalesCoverage()
+        await pushSeedToCloud()
+      } else if (result.error) console.warn('灌入内置销售明细失败，本次以空湖启动', result.error)
       return result
     } finally {
       running = null
@@ -84,7 +129,10 @@ export async function ensureSalesLedgerSeed() {
 export async function restoreSalesLedgerSeed() {
   await clearSalesLedger()
   const result = await runSeedWorker()
-  if (result.seeded) await refreshSalesCoverage()
+  if (result.seeded) {
+    await refreshSalesCoverage()
+    await pushSeedToCloud()
+  }
   return result
 }
 

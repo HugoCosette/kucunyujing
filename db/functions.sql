@@ -58,7 +58,7 @@ BEGIN
       DELETE FROM kucun_blobs WHERE kind = 'snapshot' AND id = op->>'id';
     ELSIF op->>'kind' = 'shard' THEN
       meta := op->'record';
-      INSERT INTO kucun_shards(month, rows, row_count, days, min_day, max_day, bytes, updated_at)
+      INSERT INTO kucun_shards(month, rows, row_count, days, min_day, max_day, bytes, origin, updated_at)
       VALUES (
         meta->>'month',
         COALESCE(NULLIF(meta->>'rows', ''), ''),
@@ -66,9 +66,11 @@ BEGIN
         COALESCE(meta->'days', '[]'::jsonb),
         COALESCE(meta->>'minDay', meta->>'min_day', ''),
         COALESCE(meta->>'maxDay', meta->>'max_day', ''),
-        COALESCE((meta->>'bytes')::bigint, 0), now())
+        COALESCE((meta->>'bytes')::bigint, 0),
+        COALESCE(NULLIF(meta->>'origin', ''), 'import'), now())
       ON CONFLICT (month) DO UPDATE SET rows = EXCLUDED.rows, row_count = EXCLUDED.row_count, days = EXCLUDED.days,
-        min_day = EXCLUDED.min_day, max_day = EXCLUDED.max_day, bytes = EXCLUDED.bytes, updated_at = now();
+        min_day = EXCLUDED.min_day, max_day = EXCLUDED.max_day, bytes = EXCLUDED.bytes,
+        origin = EXCLUDED.origin, updated_at = now();
     ELSIF op->>'kind' = 'delete_shard' THEN
       DELETE FROM kucun_shards WHERE month = op->>'month';
       DELETE FROM kucun_blobs WHERE kind = 'shard' AND id = op->>'month';

@@ -1,7 +1,6 @@
 import {
   DOC_KEY_IMPORT_STATE,
   DOC_KEY_ORDERS,
-  clearAll,
   isIndexedDbAvailable,
   readDocument,
   readSnapshot,
@@ -15,6 +14,7 @@ import {
   DOC_KEY_SALES_LEDGER_IGNORE,
   DOC_KEY_SALES_LEDGER_INDEX,
   DOC_KEY_SPLIT_SOURCE_SNAPSHOT,
+  clearAll as clearLocalStore,
 } from './indexedDbRepo.js'
 import {
   readCleaningDictionaryOverride,
@@ -187,8 +187,19 @@ export async function importAllData(text) {
   return true
 }
 
+/**
+ * 清空这台设备上的数据（设置里的「清除本机数据」）。
+ *
+ * 只清本机 IndexedDB，**绝不推 clear_all**：
+ * 这个按钮的字面意思就是「把这台设备重置一下」，而云端是团队共享的真源。
+ * 之前走 repo.clearAll（内含 pushClearAll）导致点一下就把云端的设置 / 分片 /
+ * 快照 / 订单全删了 —— 其他端刷新后数据凭空消失，而且删掉的分片再也补不回来
+ * （种子当时还在 Worker 里推不上去）。
+ *
+ * 清完刷新页面，启动流程会重新灌内置销售湖种子，并把种子/忽略清单补推到云端。
+ */
 export async function clearLocalData() {
-  if (isIndexedDbAvailable()) await clearAll()
+  if (isIndexedDbAvailable()) await clearLocalStore()
   for (const key of LEGACY_STORAGE_KEYS) {
     try {
       window.localStorage.removeItem(key)
