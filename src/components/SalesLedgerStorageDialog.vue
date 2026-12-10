@@ -14,6 +14,7 @@ import {
   monthOfDay,
   removeSalesLedgerMonth,
 } from '@/data/salesLedger'
+import { rebuildLedgerFromSources } from '@/data/seedLedger'
 
 // 存储管理：月分片表 + 删单月 + 清空 + 补入更早历史 + 调试模式。
 // 低频运维动作都收在这里，主页面不占版面。
@@ -22,7 +23,7 @@ import {
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
 })
-const emit = defineEmits(['update:modelValue'])
+const emit = defineEmits(['update:modelValue', 'cleared'])
 
 const coverage = salesCoverage
 const busy = ref(false)
@@ -108,9 +109,14 @@ function requestClear() {
   if (confirming.value === 'clear') {
     confirming.value = ''
     void run(async () => {
+      // 只清真实分片（云端同步清），种子层一行不动。
       await clearSalesLedger()
+      // 立刻用种子把湖重建出来：重算要有原料可回放，湖空着重算会直接拒绝。
+      await rebuildLedgerFromSources([])
       emit('update:modelValue', false)
-    }, '已清空销售明细湖')
+      // 让上层按内置明细重算一次，列表也回到种子状态（只清湖不重算，列表还是旧的）。
+      emit('cleared')
+    }, '已清空销售明细湖，正在按内置明细重算')
     return
   }
   confirming.value = 'clear'
@@ -297,9 +303,9 @@ watch(
           :disabled="busy || coverage.empty"
           @click="requestClear"
         >
-          {{ confirming === 'clear' ? '确认清空明细湖' : '清空明细湖' }}
+          {{ confirming === 'clear' ? '确认清空（影响所有人）' : '清空明细湖（回到内置）' }}
         </button>
-        <span class="storage-footer__hint">只删累积明细，不动已导入的库存与销售表</span>
+        <span class="storage-footer__hint">只清导入的明细（云端同步清），内置种子不动；清完按种子重算列表</span>
         <button
           type="button"
           class="btn btn--sm"
@@ -315,7 +321,7 @@ watch(
           class="btn btn--sm"
           :class="{ 'is-confirming': confirming === 'restore' }"
           :disabled="busy || !seed"
-          title="清空明细湖后重灌内置种子（会丢掉你补导过的天）"
+          title="丢掉导入过的明细，湖回到内置种子（所有人都会回到 2025-09 ~ 2026-12-02）"
           @click="requestRestore"
         >
           {{ confirming === 'restore' ? '确认恢复内置明细' : '恢复内置明细' }}

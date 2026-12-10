@@ -1,8 +1,8 @@
 import { isIndexedDbAvailable } from './db.js'
-import { DOC_KEY_IMPORT_STATE, DOC_KEY_ORDERS, listSnapshots, readDocument, writeDocument } from './repo.js'
+import { DOC_KEY_ORDERS, readDocument, writeDocument } from './repo.js'
 import { hydrateFromStorage, requestPersistence } from './persistence.js'
 import { ensureSalesLedgerSeed } from './salesLedgerSeed.js'
-import { flushLedgerQueue, normalizeLegacyOrigins } from './salesLedger.js'
+import { flushLedgerQueue } from './salesLedger.js'
 import { getOrders, setOrdersRuntime } from '@/purchase/persistence.js'
 
 // 启动顺序：先把本机数据读回内存，再挂载应用 —— 这样首屏就是「上次的库存 + 需安排 + 订单」，
@@ -43,19 +43,16 @@ export async function bootstrapPersistence() {
     // 老版本分片没有 origin / dirty：按「本机有没有真实数据痕迹」归一一次。
     // 判据不能只看 importState —— 云端被清空后一次拉取就会把它抹掉，而本机湖还在。
     // 快照只有真实导入才会建（种子不建），所以「导入态 OR 有快照」都算真实数据。
+    // 导入中途断网 / 关页面时留下的待上传队列，启动后接着推。
     void (async () => {
       try {
-        const importState = await readDocument(DOC_KEY_IMPORT_STATE)
-        const snapshots = await listSnapshots()
-        const hasRealData = Boolean(importState?.dataDate) || (snapshots ?? []).length > 0
-        const normalized = await normalizeLegacyOrigins({ hasImportState: hasRealData })
-        if (normalized) console.info(`明细湖来源归一：${normalized} 个分片`)
         await flushLedgerQueue()
       } catch (error) {
-        console.warn('明细湖来源归一 / 续传失败，下次轮询重试', error)
+        console.warn('明细湖续传失败，下次轮询重试', error)
       }
     })()
-    // 内置明细湖种子：湖空时异步灌一次，不阻塞首屏（完成后自己刷新日期清单）。
+    // 内置明细湖种子：种子层空 → 云端拉 / 代码包灌；湖由「种子 ⊕ 真实」合成。
+    // 不阻塞首屏，完成后自己刷新日期清单。
     void ensureSalesLedgerSeed()
     return { supported: true, ...hydrated }
   } catch (error) {

@@ -32,6 +32,12 @@ const { progress, backfill } = useSalesLedgerBackfill()
 const fileInput = ref(null)
 const storageVisible = ref(false)
 
+// 清空明细湖之后：湖已经被清（种子层不动），这里按「种子 + 上次的分表快照」重算一次，
+// 备货列表也跟着回到内置明细状态 —— 只清湖不重算，列表会停在旧快照上。
+function onLedgerCleared() {
+  void backfill.recomputeAll()
+}
+
 // 日历 hover 读数：格子里没有日号了，靠这一行把「哪一天 · 什么情况」读出来
 const hovered = ref(null)
 const hoverText = computed(() => {
@@ -325,7 +331,7 @@ onBeforeUnmount(() => {
       <span class="ledger-progress__text">{{ activeMessage }}</span>
     </div>
 
-    <SalesLedgerStorageDialog v-model="storageVisible" />
+    <SalesLedgerStorageDialog v-model="storageVisible" @cleared="onLedgerCleared" />
 
     <!-- 导出：先选月份范围，再在 Worker 里生成 xlsx -->
     <ElDialog

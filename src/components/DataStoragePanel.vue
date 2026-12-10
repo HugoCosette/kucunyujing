@@ -12,12 +12,32 @@ import {
 } from '@/data/persistence'
 import { clearLocalData, exportAllData, importAllData } from '@/data/transfer'
 import { pushLedgerToCloud, readSalesLedgerSummary } from '@/data/salesLedger'
+import { rebuildLedgerFromSources } from '@/data/seedLedger'
+import { useSalesLedgerBackfill } from '@/composables/useSalesLedgerBackfill'
+import { clearTeamLedger } from '@/cloud/sync'
 import { cloudEnabled } from '@/cloud/client'
 
 // 「登录即可看」= 打开页面就是上次的库存 + 需安排 + 订单，不再需要导入。
 // 这一页只做透明度与兜底：占用多少、什么时候导入的、导出一份留底、彻底清空。
 const inventoryStore = useInventoryStore()
 const purchaseStore = usePurchaseStore()
+
+// 团队级清空：本机湖先重建成纯种子 → 重算快照（列表回到种子状态）→ 最后清云端真实分片。
+// 顺序不能反：先清云端的话，重算跑到一半就被别的端的版本变更触发的刷新打断。
+const clearingTeam = ref(false)
+const backfill = useSalesLedgerBackfill({
+  onApplied: async () => {
+    if (!clearingTeam.value) return
+    clearingTeam.value = false
+    try {
+      await clearTeamLedger()
+      ElMessage.success('销售湖已清空，已回到内置明细；其它端刷新后同步')
+      window.setTimeout(() => window.location.reload(), 900)
+    } catch (error) {
+      ElMessage.error(`清空云端失败：${error?.message ?? error}`)
+    }
+  },
+})
 
 const summary = ref({
   supported: true,
@@ -197,10 +217,9 @@ async function handlePushLedger() {
   if (pushing.value) return
   pushing.value = true
   try {
-    // 全量重推：本机所有分片（含内置种子）整体覆盖到云端。
-    // 用于「云端丢了分片 / 别的端日历对不上」的修复场景 —— 销售湖以云端为唯一真源，
-    // 本机这份必须能完整重建它。
-    const result = await pushLedgerToCloud({ all: true, includeSeed: true })
+    // 全量重推真实分片（本机导过的月份）。种子不走这条路：它在 kucun_seed_shards 里只有一份，
+    // 由 ensureSalesLedgerSeed 负责上传，重推它只会白传 7 MB。
+    const result = await pushLedgerToCloud({ all: true })
     if (result.done) {
       ElMessage.success(
         `已推送 ${result.months} 个月明细湖（${result.rows.toLocaleString('zh-CN')} 行）到云端，其它端刷新后即可看到`,
@@ -230,6 +249,40 @@ async function handleClear() {
   await clearLocalData()
   ElMessage.success('已清空，正在重新加载')
   window.setTimeout(() => window.location.reload(), 400)
+}
+
+/**
+ * 团队级清空：所有人回到内置明细。
+ *   1. 本机湖重建成纯种子（不动种子层，它只读）；
+ *   2. 用「种子湖 + 上次的分表快照（库存 / 生产 / 欠货）」重算一遍，列表也回到种子状态；
+ *   3. 重算完成后才清云端真实分片 —— 各端刷新时看到的就是「种子湖 + 新快照」。
+ */
+async function handleClearTeam() {
+  if (clearingTeam.value || backfill.progress.running) return
+  try {
+    await ElMessageBox.confirm(
+      '会清空云端销售明细湖里全部导入的数据，所有同事都会回到 2025-09 ~ 2026-12-02 的内置明细，并按内置明细重算备货列表。内置种子本身不受影响，之后导入三张分表即可覆盖。确定继续？',
+      '清空销售湖（影响所有人）',
+      { type: 'warning', confirmButtonText: '清空并回到内置', cancelButtonText: '取消' },
+    )
+  } catch {
+    return
+  }
+  clearingTeam.value = true
+  try {
+    await rebuildLedgerFromSources([])
+    await backfill.recomputeAll()
+    // 没有分表快照时 recomputeAll 会提示「先在需求表导入一次」，此时不会触发 onApplied，
+    // 兜底把云端清掉并把标志复位，避免按钮永久卡住。
+    if (clearingTeam.value && !backfill.progress.running) {
+      clearingTeam.value = false
+      await clearTeamLedger()
+      ElMessage.warning('销售湖已清空并回到内置明细；本机没有可复用的分表快照，列表要等下次导入才更新')
+    }
+  } catch (error) {
+    clearingTeam.value = false
+    ElMessage.error(`清空失败：${error?.message ?? error}`)
+  }
 }
 </script>
 
@@ -291,6 +344,16 @@ async function handleClear() {
           @click="handlePushLedger"
         >
           {{ pushing ? '推送中…' : '重推明细湖' }}
+        </button>
+        <button
+          v-if="cloudEnabled"
+          type="button"
+          class="btn btn--sm"
+          :disabled="clearingTeam || backfill.progress.running"
+          title="清空云端销售湖里全部导入数据（所有同事都会回到内置明细），并按内置明细重算列表"
+          @click="handleClearTeam"
+        >
+          {{ clearingTeam ? backfill.progress.message || '处理中…' : '清空销售湖（回到内置）' }}
         </button>
         <button type="button" class="btn btn--sm btn--danger" @click="handleClear">清空本机数据</button>
         <input

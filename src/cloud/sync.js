@@ -13,10 +13,7 @@ import { cloud, cloudEnabled } from './client.js'
 import { readAccount } from './account.js'
 import {
   LEDGER_ORIGIN_IMPORT,
-  LEDGER_ORIGIN_SEED,
   addLedgerQueueMonths,
-  monthsToDrop,
-  rebuildLedgerIndexLocal,
   writeLedgerQueue,
 } from '../data/ledgerIndex.js'
 import { saveInventoryViewState } from '../stores/inventoryView.js'
@@ -24,9 +21,9 @@ import {
   STORE_DOCUMENTS,
   STORE_META,
   STORE_SALES_LEDGER,
+  STORE_SEED,
   STORE_SNAPSHOTS,
   dbClear,
-  dbDelete,
   dbGet,
   dbGetAll,
   dbPut,
@@ -339,6 +336,32 @@ async function pushOne(op) {
         ),
       )
     }
+    case 'seed_shard': {
+      const record = op.record ?? {}
+      const month = String(record.month ?? '')
+      if (!month) return 0
+      unwrap(await cloud.database.rpc('kucun_blob_begin', { p_kind: 'seed', p_id: month, actor }))
+      const text = String(record.rows ?? '')
+      for (let offset = 0, seq = 0; offset < text.length; offset += BLOB_CHUNK, seq += 1) {
+        unwrap(
+          await cloud.database.rpc('kucun_blob_chunk', {
+            p_kind: 'seed',
+            p_id: month,
+            p_seq: seq,
+            p_chunk: text.slice(offset, offset + BLOB_CHUNK),
+            actor,
+          }),
+        )
+      }
+      return Number(
+        unwrap(
+          await cloud.database.rpc('kucun_batch', {
+            ops: [{ kind: 'seed_shard', record: { ...record, rows: '' } }],
+            actor,
+          }),
+        ),
+      )
+    }
     case 'active_snapshot':
       return Number(unwrap(await cloud.database.rpc('kucun_set_snapshot', { p_id: op.id, actor })))
     case 'kv':
@@ -346,6 +369,7 @@ async function pushOne(op) {
     case 'delete_snapshot':
     case 'delete_shard':
     case 'clear_shards':
+    case 'clear_real_shards':
     case 'clear_all':
       return Number(unwrap(await cloud.database.rpc('kucun_batch', { ops: [op], actor })))
     default:
@@ -450,6 +474,14 @@ export function pushShard(record) {
   enqueue({ kind: 'shard', record: { ...record, rows: toBase64(record.rows) } })
 }
 
+/**
+ * 上传内置种子（kucun_seed_shards，只读层）。
+ * 只在云端还没有种子时调用一次；此后所有端都从云端读同一份，不再各灌各的。
+ */
+export function pushSeedShard(record) {
+  enqueue({ kind: 'seed_shard', record: { ...record, rows: toBase64(record.rows) } })
+}
+
 export function pushShardDelete(month) {
   enqueue({ kind: 'delete_shard', month })
 }
@@ -458,12 +490,30 @@ export function pushClearShards() {
   enqueue({ kind: 'clear_shards' })
 }
 
+/**
+ * 团队级「清空数据」：只删云端的**真实分片**，种子层一行不动。
+ * 各端下次拉取时湖会自动重算成纯种子，不需要谁再推种子上去。
+ */
+export function pushClearRealShards() {
+  enqueue({ kind: 'clear_real_shards' })
+}
+
 export function pushSetting(key, value) {
   pushKV('settings', key, value)
 }
 
 export function pushClearAll() {
   enqueue({ kind: 'clear_all' })
+}
+
+/**
+ * 团队级「清空销售湖」：云端真实分片清零，种子层不动。
+ * 调用方负责先把本机湖重建成纯种子、重算快照 —— 否则别人会先看到「湖空了但列表还是旧的」。
+ */
+export async function clearTeamLedger() {
+  if (!cloudEnabled) return true
+  pushClearRealShards()
+  return flushNow()
 }
 
 // ---- 面向业务动作的细粒度推送 ----
@@ -519,11 +569,14 @@ async function reloadFromCloud() {
   if (queue.length) logDiag('reload-drop', `queue=${queue.length}`)
   queue = [] // 未推完的本地改动丢弃，以云端为准
   persistQueue()
-  const [kvs, state, snapshots, shards, blobs] = await Promise.all([
+  const [kvs, state, snapshots, shards, seedShards, blobs] = await Promise.all([
     unwrap(await cloud.database.from('kucun_kv').select('*')),
     unwrap(await cloud.database.rpc('kucun_read_state')),
     unwrap(await cloud.database.from('kucun_snapshots').select('*')),
     unwrap(await cloud.database.from('kucun_shards').select('*')),
+    // 种子层：只读的 16 个月演示明细。与真实分片分开两张表 —— 清空数据只清真实的，
+    // 种子永远在，任何时候都能把湖重建回 2025-09~2026-12-02。
+    unwrap(await cloud.database.from('kucun_seed_shards').select('*')),
     unwrap(await cloud.database.from('kucun_blobs').select('kind,id,seq,chunk')),
   ])
 
@@ -651,9 +704,10 @@ async function reloadFromCloud() {
         bytes: fromBase64(raw),
       })
     }
-    for (const row of shards ?? []) {
-      const raw = readBlob('shard', row.month) ?? row.rows ?? ''
-      await dbPut(STORE_SALES_LEDGER, {
+    // 种子层：云端有就刷本机（种子几乎不变，但换了版本要跟着走）。
+    for (const row of seedShards ?? []) {
+      const raw = readBlob('seed', row.month) ?? row.rows ?? ''
+      await dbPut(STORE_SEED, {
         month: row.month,
         rows: fromBase64(raw),
         rowCount: row.row_count ?? 0,
@@ -661,42 +715,35 @@ async function reloadFromCloud() {
         minDay: row.min_day ?? '',
         maxDay: row.max_day ?? '',
         bytes: row.bytes ?? 0,
-        // 来源要跟着分片走：种子也上云了，界面要能区分「演示底稿」与「真实导入」。
-        origin: row.origin === LEDGER_ORIGIN_SEED ? LEDGER_ORIGIN_SEED : LEDGER_ORIGIN_IMPORT,
-        dirty: false,
         updatedAt: row.updated_at ?? null,
       })
     }
-    // 明细湖按月份**合并**，不是整体覆盖：
-    //   云端有的月 → 以云端为准（上面已 upsert）；
-    //   云端没有的月 → 本机是种子就留着（演示底稿），本机是真实数据则跟随云端删除。
-    const cloudMonths = new Set((shards ?? []).map((row) => row.month))
-    const localEntries = ((await dbGetAll(STORE_SALES_LEDGER)) ?? []).map((record) => ({
-      month: record?.month,
-      origin: record?.origin,
-    }))
-    for (const month of monthsToDrop(localEntries, cloudMonths)) {
-      await dbDelete(STORE_SALES_LEDGER, month)
+    // 湖 = 种子 ⊕ 真实分片，在这里重新合成。
+    //
+    // 这条是「各端一模一样」的根本：湖不再是从云端搬下来的整份副本，而是两份源数据
+    // 算出来的结果。云端真实分片一清空（团队级「清空数据」），所有人下次刷新就自动
+    // 回到纯种子，不需要谁再推一次种子上去。
+    try {
+      const realRecords = (shards ?? []).map((row) => ({
+        month: row.month,
+        rows: fromBase64(readBlob('shard', row.month) ?? row.rows ?? ''),
+        rowCount: row.row_count ?? 0,
+        days: row.days ?? [],
+        minDay: row.min_day ?? '',
+        maxDay: row.max_day ?? '',
+        bytes: row.bytes ?? 0,
+        origin: LEDGER_ORIGIN_IMPORT,
+        dirty: false,
+        updatedAt: row.updated_at ?? null,
+      }))
+      const { rebuildLedgerFromSources } = await import('../data/seedLedger.js')
+      await rebuildLedgerFromSources(realRecords)
+    } catch (error) {
+      console.warn('按种子 + 云端分片重建明细湖失败，保留本机湖', error)
     }
-    // 云端有哪些月，就以云端为准重置队列（真实分片已对齐，没有「待上传」这回事）；
+    // 云端哪些月，就以云端为准重置队列（真实分片已对齐，没有「待上传」这回事）；
     // 云端一片都没有时不动队列 —— 那说明本机导了还没推上去，队列正是用来续传的。
     if ((shards ?? []).length) await writeLedgerQueue([])
-    // 本机有、云端没有的种子月：这是「云端还缺底稿」的过渡态（种子刚上云那阵，
-    // 或云端被清空过）。入队交给主线程补推，别在刷新前同步上传拖慢页面。
-    // 只补 seed：真实分片云端没有就该删（上面 monthsToDrop），不能反向覆盖云端。
-    const seedOnly = localEntries
-      .filter((entry) => entry.month && entry.origin === LEDGER_ORIGIN_SEED && !cloudMonths.has(entry.month))
-      .map((entry) => entry.month)
-    if (seedOnly.length) await addLedgerQueueMonths(seedOnly)
-    // 索引只是分片的派生缓存：分片刚落进来，就按本机分片重建一次索引。
-    // 云端那份索引可能是旧导入方留下的（推送顺序上索引晚于分片），
-    // 沿用它算「缺 N 天」就会出现「数据日跟上了、缺天数没跟上」。
-    // 这里只写本机：各端各自重建，别为一份缓存互相抬版本号。
-    try {
-      await rebuildLedgerIndexLocal()
-    } catch (error) {
-      console.warn('按云端分片重建明细湖索引失败，本次按空湖处理', error)
-    }
   })
 
   const version = unwrap(await cloud.database.from('kucun_version').select('version').eq('id', 1).maybeSingle())
@@ -836,6 +883,74 @@ export async function listCloudLedgerMonths() {
 }
 
 /**
+ * 云端还没有种子时，把本机种子层传上去（整个部署只做一次）。
+ *
+ * 种子是团队资产、只读：上传后所有端都从 kucun_seed_shards 读同一份，
+ * 不再「每台设备各自灌一份演示数据」——那正是各端日历对不上的源头。
+ */
+export async function uploadSeedIfEmpty() {
+  if (!cloudEnabled) return 0
+  try {
+    const rows = unwrap(await cloud.database.from('kucun_seed_shards').select('month').limit(1))
+    if ((rows ?? []).length) return 0
+    const { readSeedShards } = await import('../data/seedLedger.js')
+    const seeds = await readSeedShards()
+    if (!seeds.length) return 0
+    logDiag('seed-upload', `${seeds.length} months`)
+    for (const record of seeds) pushSeedShard(record)
+    await flushNow()
+    return seeds.length
+  } catch (error) {
+    console.warn('上传内置种子失败', error)
+    return 0
+  }
+}
+
+/**
+ * 本机没有种子时从云端拉（换电脑 / 清过站点数据的设备）。
+ * 云端也没有（还没人上传过）返回 0，由调用方退回代码包种子。
+ */
+export async function pullSeedFromCloud() {
+  if (!cloudEnabled) return 0
+  try {
+    const rows = unwrap(await cloud.database.from('kucun_seed_shards').select('*'))
+    if (!(rows ?? []).length) return 0
+    const blobs = unwrap(
+      await cloud.database.from('kucun_blobs').select('kind,id,seq,chunk').eq('kind', 'seed'),
+    )
+    const groups = new Map()
+    for (const row of blobs ?? []) {
+      const list = groups.get(row.id)
+      if (list) list.push(row)
+      else groups.set(row.id, [row])
+    }
+    const records = (rows ?? []).map((row) => ({
+      month: row.month,
+      rows: fromBase64(
+        (groups.get(row.month) ?? [])
+          .slice()
+          .sort((a, b) => Number(a.seq) - Number(b.seq))
+          .map((item) => item.chunk)
+          .join('') || row.rows || '',
+      ),
+      rowCount: row.row_count ?? 0,
+      days: row.days ?? [],
+      minDay: row.min_day ?? '',
+      maxDay: row.max_day ?? '',
+      bytes: row.bytes ?? 0,
+      updatedAt: row.updated_at ?? null,
+    }))
+    const { writeSeedShards } = await import('../data/seedLedger.js')
+    const written = await writeSeedShards(records)
+    logDiag('seed-pull', `${written} months`)
+    return written
+  } catch (error) {
+    console.warn('从云端拉取内置种子失败', error)
+    return 0
+  }
+}
+
+/**
  * 读一份云端文档。忽略清单这类「先看云端有什么、再决定写什么」的场景要用，
  * 直接 pushKV 会整份覆盖掉别人手动标记的忽略天。
  */
@@ -858,30 +973,27 @@ export async function readCloudDocument(key) {
 }
 
 /**
- * 自愈：本机有、云端没有的月份补推上去。
+ * 自愈：本机有、云端没有的真实月份补推上去。
  *
  * 旧版本在 Worker 里推送（那里没有 window，cloudEnabled 恒为 false），
- * 所以「导入过、但云端一片都没有」是常态；连内置种子也一样 —— 种子灌在
- * ledgerSeedWorker 里，结果只有清空过的那台设备有 16 个月，别的端只有零散几个月。
- *
- * 只补云端没有的月：云端已有的月可能是别的端真实导入的数据，
- * 用本机种子覆盖等于篡改。缺的月补齐后，各端的销售日历就收敛成同一份。
+ * 所以「导入过、但云端一片都没有」是常态。只补真实分片 —— 种子走 kucun_seed_shards，
+ * 两者分开之后，清空真实分片不会再连带把种子删掉。
  */
 async function healLedgerQueue() {
   if (!cloudEnabled || ledgerHealed) return
   ledgerHealed = true
   try {
+    void uploadSeedIfEmpty()
     const rows = unwrap(await cloud.database.from('kucun_shards').select('month'))
     const cloudMonths = new Set((rows ?? []).map((row) => row.month))
     const { pushLedgerToCloud, readSalesLedgerSummary } = await import('../data/salesLedger.js')
     const summary = await readSalesLedgerSummary()
-    const mine = summary.entries.map((entry) => entry.month).filter(Boolean)
-    if (!mine.length) return
-    const missing = mine.filter((month) => !cloudMonths.has(month))
+    const realMonths = (summary.realEntries ?? []).map((entry) => entry.month).filter(Boolean)
+    const missing = realMonths.filter((month) => !cloudMonths.has(month))
     if (!missing.length) return
     logDiag('ledger-heal', `cloud ${cloudMonths.size} months, push ${missing.length}`)
     await addLedgerQueueMonths(missing)
-    await pushLedgerToCloud({ months: missing, includeSeed: true })
+    await pushLedgerToCloud({ months: missing })
   } catch (error) {
     console.warn('明细湖空湖自愈失败', error)
   }

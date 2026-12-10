@@ -71,18 +71,37 @@ BEGIN
       ON CONFLICT (month) DO UPDATE SET rows = EXCLUDED.rows, row_count = EXCLUDED.row_count, days = EXCLUDED.days,
         min_day = EXCLUDED.min_day, max_day = EXCLUDED.max_day, bytes = EXCLUDED.bytes,
         origin = EXCLUDED.origin, updated_at = now();
+    ELSIF op->>'kind' = 'seed_shard' THEN
+      -- 内置种子层（只读）：清空数据不动它，任何时候都能把湖重建回种子。
+      meta := op->'record';
+      INSERT INTO kucun_seed_shards(month, rows, row_count, days, min_day, max_day, bytes, updated_at)
+      VALUES (
+        meta->>'month',
+        COALESCE(NULLIF(meta->>'rows', ''), ''),
+        COALESCE((meta->>'rowCount')::int, (meta->>'row_count')::int, 0),
+        COALESCE(meta->'days', '[]'::jsonb),
+        COALESCE(meta->>'minDay', meta->>'min_day', ''),
+        COALESCE(meta->>'maxDay', meta->>'max_day', ''),
+        COALESCE((meta->>'bytes')::bigint, 0), now())
+      ON CONFLICT (month) DO UPDATE SET rows = EXCLUDED.rows, row_count = EXCLUDED.row_count, days = EXCLUDED.days,
+        min_day = EXCLUDED.min_day, max_day = EXCLUDED.max_day, bytes = EXCLUDED.bytes, updated_at = now();
     ELSIF op->>'kind' = 'delete_shard' THEN
       DELETE FROM kucun_shards WHERE month = op->>'month';
       DELETE FROM kucun_blobs WHERE kind = 'shard' AND id = op->>'month';
     ELSIF op->>'kind' = 'clear_shards' THEN
       DELETE FROM kucun_shards;
       DELETE FROM kucun_blobs WHERE kind = 'shard';
+    ELSIF op->>'kind' = 'clear_real_shards' THEN
+      -- 团队级「清空数据」：只清真实分片，种子层一行不动。
+      DELETE FROM kucun_shards;
+      DELETE FROM kucun_blobs WHERE kind = 'shard';
     ELSIF op->>'kind' = 'clear_all' THEN
       -- 注意：新增表时这里必须同步补上，否则「清理存储」会漏清，重新导入后旧数据会复活。
+      -- 种子是只读资产，不在清理范围内（kind='seed' 的 blob 也留着）。
       DELETE FROM kucun_kv;
       DELETE FROM kucun_snapshots;
       DELETE FROM kucun_shards;
-      DELETE FROM kucun_blobs;
+      DELETE FROM kucun_blobs WHERE kind <> 'seed';
       DELETE FROM kucun_orders;
       DELETE FROM kucun_plans;
       DELETE FROM kucun_undo;

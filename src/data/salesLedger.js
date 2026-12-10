@@ -7,7 +7,8 @@ import {
   pushShard,
   pushShardDelete,
 } from '../cloud/sync.js'
-import { STORE_SALES_LEDGER, dbClear, dbDelete, dbGet, dbGetAll, dbPut } from './db.js'
+import { STORE_SALES_LEDGER, STORE_SEED, dbClear, dbDelete, dbGet, dbGetAll, dbPut } from './db.js'
+import { readSeedShards, rowsOf, shardOf } from './seedLedger.js'
 import {
   LEDGER_ORIGIN_IMPORT,
   LEDGER_ORIGIN_SEED,
@@ -274,6 +275,14 @@ export async function removeSalesLedgerMonth(month) {
  * 一律标 `origin: 'seed'`：**种子永远不上云、也不计入缺天**，否则每台设备各灌一份，
  * 云端会被演示数据污染，两端缺天数就会各说各话。
  */
+/**
+ * 灌内置种子 → **写种子层**（STORE_SEED），不写湖。
+ *
+ * 湖由 seedLedger.rebuildLedgerFromSources 用「种子 ⊕ 真实分片」合成。
+ * 以前把种子直接写进湖，真实数据一覆盖同一个月，种子那一版就没了 —— 清空后回不到种子。
+ *
+ * @returns {{months:number, rowCount:number, entries:object[]}}
+ */
 export async function importSalesLedgerShards({ shards = [], keepFrom = '' } = {}) {
   const written = []
   let rowCount = 0
@@ -282,23 +291,22 @@ export async function importSalesLedgerShards({ shards = [], keepFrom = '' } = {
     const rows = Array.isArray(shard?.rows) ? shard.rows : []
     if (!month || !rows.length) continue
     if (keepFrom && month < keepFrom) continue
-    written.push(await writeSalesLedgerShard(month, rows, { origin: LEDGER_ORIGIN_SEED, dirty: false }))
+    const record = shardOf(month, rows, LEDGER_ORIGIN_SEED)
+    await dbPut(STORE_SEED, record)
+    written.push(record)
     rowCount += rows.length
   }
-  if (!written.length) return { months: 0, rowCount: 0, entries: [] }
-  const entries = await writeIndex(written)
-  return { months: entries.length, rowCount, entries }
+  return { months: written.length, rowCount, entries: written }
 }
 
 /**
- * 补入更早的历史（老库升级用）：逐分片读种子，**只写湖里该天不存在的行**。
- * 已有天整段跳过，绝不覆盖用户导入过的天；写完重建索引。
- * 与「恢复内置明细」的区别：那个是清空后重灌，这个是纯增量。
+ * 补入更早的历史（老库升级用）：只补**种子层里没有的天**，已有天一行都不动。
+ * 写完由调用方重组湖（种子 ⊕ 真实）。
  */
 export async function importMissingLedgerDays({ shards = [], keepFrom = '' } = {}) {
-  const entries = await readSalesLedgerIndex()
+  const seeds = await readSeedShards()
   const existingDays = new Set()
-  for (const entry of entries) for (const day of entry.days ?? []) existingDays.add(day)
+  for (const seed of seeds) for (const day of seed.days ?? []) if (day) existingDays.add(day)
 
   const seedDays = new Set()
   const skipped = new Set()
@@ -324,16 +332,12 @@ export async function importMissingLedgerDays({ shards = [], keepFrom = '' } = {
     if (keep.length) byMonth.set(month, keep)
   }
 
-  const next = new Map(entries.map((entry) => [entry.month, entry]))
   for (const [month, added] of byMonth) {
-    const shard = await readSalesLedgerShard(month)
-    const rows = [...(shard?.rows ?? []), ...added]
-    // 补历史不动来源：本来只有种子就还是种子（不上云），真实导入过的月份补完还是要推。
-    const origin = shard ? ledgerOriginOf(shard) : LEDGER_ORIGIN_IMPORT
-    next.set(month, await writeSalesLedgerShard(month, rows, { origin, dirty: origin === LEDGER_ORIGIN_IMPORT }))
+    const current = seeds.find((seed) => seed.month === month)
+    const rows = [...rowsOf(current ?? {}), ...added]
+    await dbPut(STORE_SEED, shardOf(month, rows, LEDGER_ORIGIN_SEED))
   }
   const addedDays = [...seedDays].filter((day) => !skipped.has(day)).sort()
-  if (byMonth.size) await writeIndex([...next.values()])
   return {
     addedDays: addedDays.length,
     addedRows,

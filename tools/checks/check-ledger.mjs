@@ -22,6 +22,7 @@ export const STORE_META = 'meta'
 export const STORE_SNAPSHOTS = 'snapshots'
 export const STORE_DOCUMENTS = 'documents'
 export const STORE_SALES_LEDGER = 'salesLedger'
+export const STORE_SEED = 'seedLedger'
 export function isIndexedDbAvailable() { return true }
 export function openDb() { return Promise.resolve({}) }
 export async function dbGet(store, key) { return bucket(store).get(key) ?? undefined }
@@ -84,6 +85,7 @@ const server = await createServer({
 
 const { SALES_LEDGER_FIELDS, runCleaning } = await server.ssrLoadModule('/src/cleaning/engine.js')
 const ledger = await server.ssrLoadModule('/src/data/salesLedger.js')
+const seedMod = await server.ssrLoadModule('/src/data/seedLedger.js')
 const coverageMod = await server.ssrLoadModule('/src/data/salesCoverage.js')
 const snapshotMod = await server.ssrLoadModule('/src/data/splitSourceSnapshot.js')
 const { buildWorkbook } = await server.ssrLoadModule('/src/utils/xlsxWrite.js')
@@ -356,6 +358,7 @@ console.log('\n内置种子灌入')
     },
   ]
   const first = await ledger.importSalesLedgerShards({ shards: seed, keepFrom: '2025-12' })
+  await seedMod.rebuildFromLocal()
   same('种子灌入 · 分片数', first.months, 2)
   same('种子灌入 · 行数', first.rowCount, 4)
   const summary = await ledger.readSalesLedgerSummary()
@@ -365,8 +368,9 @@ console.log('\n内置种子灌入')
     keepFrom: '2025-12',
   })
   same('种子裁剪 · 窗口外的月跳过', trimmed.months, 0)
-  // 再灌一次：索引按最后一次重建，不会累加出重复月份
+  // 再灌一次：索引按最后一次重建，不会累加出重复月份（种子层按 month upsert）
   await ledger.importSalesLedgerShards({ shards: seed, keepFrom: '2025-12' })
+  await seedMod.rebuildFromLocal()
   same('种子重灌 · 仍是 2 个分片', (await ledger.readSalesLedgerSummary()).months, 2)
 }
 
@@ -381,6 +385,7 @@ console.log('\n补入更早的历史')
     ],
     keepFrom: '2025-12',
   })
+  await seedMod.rebuildFromLocal()
   const beforeShard = await ledger.readSalesLedgerShard('2026-11')
   const merged = await ledger.importMissingLedgerDays({
     shards: [
@@ -399,7 +404,9 @@ console.log('\n补入更早的历史')
   same('补入 · 新增天数', merged.addedDays, 2)
   same('补入 · 新增行数', merged.addedRows, 2)
   same('补入 · 跳过的已有天', merged.skippedDays, 1)
+  await seedMod.rebuildFromLocal()
   same('补入后 · 月份数', (await ledger.readSalesLedgerSummary()).months, 3)
+  await seedMod.rebuildFromLocal()
   const afterShard = await ledger.readSalesLedgerShard('2026-11')
   same(
     '补入后 · 已有天的行原样不动',
@@ -610,9 +617,11 @@ console.log('\n数据日上限')
 console.log('\n多端一致性')
 {
   await ledger.clearSalesLedger()
+  await seedMod.clearSeedShards()
   await ledger.importSalesLedgerShards({
     shards: [{ month: '2026-11', rows: [['布A', '白', '公斤', '10', '2026-11-01', '客一']] }],
   })
+  await seedMod.rebuildFromLocal()
   let summary = await ledger.readSalesLedgerSummary()
   same('种子 · 真实月份数', summary.realMonths, 0)
   same('种子 · 演示月份数', summary.seedMonths, 1)
@@ -656,6 +665,50 @@ console.log('\n多端一致性')
   // 不带 includeSeed 的整湖推送仍然只推真实数据，别把演示数据当成正式数据推。
   const noSeed = await ledger.pushLedgerToCloud({ all: true })
   same('推送 · 默认不含种子', noSeed.months, 1)
+}
+
+// —— 11. 种子层与湖层：种子只读，清空只清真实 ——
+// 这是「点清空后各端都回到 2025-09~2026-12-02」的机制保障。
+console.log('\n种子层与湖层')
+{
+  await ledger.clearSalesLedger()
+  await seedMod.clearSeedShards()
+  await ledger.importSalesLedgerShards({
+    shards: [
+      {
+        month: '2026-11',
+        rows: [
+          ['布S', '白', '公斤', '5', '2026-11-01', '种子客'],
+          ['布S', '白', '公斤', '6', '2026-11-02', '种子客'],
+        ],
+      },
+    ],
+  })
+  await seedMod.rebuildFromLocal()
+  same('种子层 · 湖里能看到种子', (await ledger.readSalesLedgerSummary()).months, 1)
+  same('种子层 · 来源标种子', (await ledger.readSalesLedgerShard('2026-11')).origin, 'seed')
+
+  // 真实导入：覆盖 11-01、新增 11-03
+  await mergeDays(['2026-11-01', '2026-11-03'], 1)
+  await seedMod.rebuildFromLocal()
+  const merged = await ledger.readSalesLedgerShard('2026-11')
+  same('合成 · 真实与种子按日合并', merged.rows.map((row) => row[4]), [
+    '2026-11-01',
+    '2026-11-02',
+    '2026-11-03',
+  ])
+  same('合成 · 有真实数据就标真实', merged.origin, 'import')
+
+  // 清空：只删真实（本机 + 云端），种子层一行不动 → 湖回到纯种子
+  await ledger.clearSalesLedger()
+  await seedMod.rebuildLedgerFromSources([])
+  const back = await ledger.readSalesLedgerShard('2026-11')
+  same('清空后 · 湖回到种子（种子那两天还在）', back.rows.map((row) => row[4]), [
+    '2026-11-01',
+    '2026-11-02',
+  ])
+  same('清空后 · 来源回到种子', back.origin, 'seed')
+  same('清空后 · 种子层未被清掉', (await seedMod.readSeedShards()).length, 1)
 }
 
 await server.close()

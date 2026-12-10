@@ -64,8 +64,25 @@ CREATE TABLE IF NOT EXISTS kucun_shards (
   PRIMARY KEY (month)
 );
 
+-- 内置销售明细种子：只读资产，2025-09 ~ 2026-12-02 共 16 个月演示明细。
+-- 湖（kucun_shards）= 这份种子 ⊕ 真实导入，由客户端合成。
+-- 分成两张表的理由：kucun_shards 以 month 为主键，真实数据一覆盖同一个月，
+-- 种子那一版就永久没了，「清空数据」也就回不到 2025-09~2026-12-02。
+-- 字节仍放 kucun_blobs（kind='seed'）。
+CREATE TABLE IF NOT EXISTS kucun_seed_shards (
+  month text NOT NULL,
+  rows text NOT NULL DEFAULT '',
+  row_count integer DEFAULT 0,
+  days jsonb,
+  min_day text,
+  max_day text,
+  bytes bigint DEFAULT 0,
+  updated_at timestamptz DEFAULT now(),
+  PRIMARY KEY (month)
+);
+
 -- 大块字节分片。快照和明细湖的一次上传会被拆成若干 200KB 片。
--- kind: 'snapshot' | 'shard'；id: 快照 id 或月份。
+-- kind: 'snapshot' | 'shard'（真实分片） | 'seed'（内置种子）；id: 快照 id 或月份。
 CREATE TABLE IF NOT EXISTS kucun_blobs (
   kind text NOT NULL,
   id text NOT NULL,

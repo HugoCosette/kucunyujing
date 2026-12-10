@@ -1,12 +1,7 @@
 import seedUrl from '../../tools/cleaning/cache/ledgerSeed.json.gz?url'
 import seedMetaUrl from '../../tools/cleaning/cache/ledgerSeedMeta.json?url'
-import {
-  clearSalesLedger,
-  pushLedgerToCloud,
-  readSalesLedgerIgnore,
-  readSalesLedgerSummary,
-  writeSalesLedgerIgnore,
-} from './salesLedger'
+import { readSalesLedgerSummary } from './salesLedger'
+import { hasSeedShards, rebuildFromLocal, rebuildLedgerFromSources } from './seedLedger'
 import { refreshSalesCoverage } from './salesCoverage'
 
 // 内置明细湖种子：和产品资料 / 出码率一样随代码发布（tools/cleaning/cache/），只读。
@@ -66,57 +61,45 @@ function runSeedWorker(mode = 'seed') {
 }
 
 /**
- * 种子灌完后由主线程补推云端。
+ * 保证「种子层有种子、湖里能看到它」。
  *
- * 为什么必须补推：灌种子跑在 ledgerSeedWorker（Worker 里没有 window，
- * cloud/sync.js 的 cloudEnabled 恒为 false），pushShard / writeDocument 全是空操作。
- * 结果就是「点了清空本机数据的那台有完整 16 个月，别的端只有零散几个月」——
- * 端2 缺 21 天（含春节 14 天没被忽略）、端3 缺 23 天（12 月整个没有）都是这个原因。
+ * 三层关系（见 data/seedLedger.js）：
+ *   种子层（STORE_SEED / 云端 kucun_seed_shards）只读，永不因为导入或清空而改变；
+ *   湖（STORE_SALES_LEDGER / 云端 kucun_shards）= 种子 ⊕ 真实导入。
  *
- * 两条规则：
- *   1. 分片只补云端**没有的月**，云端已有月（真实导入）一律不碰；
- *   2. 忽略清单取「云端 ∪ 本机」的并集，别把别人手动标的忽略天盖掉。
- */
-async function pushSeedToCloud() {
-  try {
-    const sync = await import('../cloud/sync.js')
-    const cloudMonths = new Set(await sync.listCloudLedgerMonths())
-    const summary = await readSalesLedgerSummary()
-    const missing = summary.entries
-      .map((entry) => entry.month)
-      .filter((month) => month && !cloudMonths.has(month))
-    if (missing.length) {
-      const result = await pushLedgerToCloud({ months: missing, includeSeed: true })
-      if (!result.done) console.warn('内置销售湖已存本机，云端补推未完成，稍后自动续传')
-    }
-    const localIgnore = await readSalesLedgerIgnore()
-    if (localIgnore.length) {
-      const cloud = await sync.readCloudDocument('salesLedgerIgnore')
-      const cloudDays = Array.isArray(cloud?.days) ? cloud.days : []
-      const merged = [...new Set([...cloudDays, ...localIgnore])].sort()
-      // 长度不同才写：同值重写只会白抬一次云端版本号，让所有端白刷一次。
-      if (merged.length !== cloudDays.length) await writeSalesLedgerIgnore(merged)
-    }
-  } catch (error) {
-    console.warn('把内置销售湖同步到云端失败，下次轮询会重试', error)
-  }
-}
-
-/**
- * 湖为空时灌内置种子；已有数据一律跳过（绝不覆盖用户数据）。
- * 失败只 record 到 console，不影响启动。
+ * 所以这里只关心「种子从哪来」，湖由 rebuildFromLocal() 合成：
+ *   1. 本机已有种子 → 湖空才重组（换设备 / 清过站点数据）；
+ *   2. 本机没有 → 先从云端拉（团队只有一份，换电脑也能拿回来）；
+ *   3. 云端也没有（首次部署）→ 用随代码发布的内置文件，灌完传上云端。
+ *
+ * 失败只记 console，不影响启动。
  */
 export async function ensureSalesLedgerSeed() {
   if (running) return running
   running = (async () => {
     try {
-      const summary = await readSalesLedgerSummary()
-      if (summary.rowCount) return { seeded: false, reason: 'non-empty' }
+      if (await hasSeedShards()) {
+        const summary = await readSalesLedgerSummary()
+        // 湖空 = 清过站点数据 / 第一次升级到两层模型，按种子重组一次。
+        if (!summary.rowCount) await rebuildFromLocal()
+        return { seeded: false, reason: 'present' }
+      }
+      const sync = await import('../cloud/sync.js')
+      const pulled = await sync.pullSeedFromCloud()
+      if (pulled) {
+        await rebuildFromLocal()
+        await refreshSalesCoverage()
+        return { seeded: true, from: 'cloud', months: pulled }
+      }
       const result = await runSeedWorker()
       if (result.seeded) {
+        await rebuildFromLocal()
         await refreshSalesCoverage()
-        await pushSeedToCloud()
-      } else if (result.error) console.warn('灌入内置销售明细失败，本次以空湖启动', result.error)
+        // 本机先有、云端还没有：传上去，之后所有端读同一份。
+        await sync.uploadSeedIfEmpty()
+      } else if (result.error) {
+        console.warn('灌入内置销售明细失败，本次以空湖启动', result.error)
+      }
       return result
     } finally {
       running = null
@@ -125,23 +108,32 @@ export async function ensureSalesLedgerSeed() {
   return running
 }
 
-/** 「恢复内置种子」：清空湖后重灌（内部分片结构与正常导入一致） */
+/**
+ * 「恢复内置明细」：丢掉导入过的真实分片（本机 + 云端），湖回到纯种子。
+ * 种子层是资产，**不删也不重灌** —— 以前这里是「清空湖后重灌」，那条路会把种子一起抹掉。
+ */
 export async function restoreSalesLedgerSeed() {
-  await clearSalesLedger()
-  const result = await runSeedWorker()
-  if (result.seeded) {
-    await refreshSalesCoverage()
-    await pushSeedToCloud()
+  if (!(await hasSeedShards())) {
+    const result = await runSeedWorker()
+    if (result.seeded) await rebuildFromLocal()
+    return result
   }
-  return result
+  const { clearSalesLedger } = await import('./salesLedger.js')
+  await clearSalesLedger()
+  const months = await rebuildLedgerFromSources([])
+  await refreshSalesCoverage()
+  return { seeded: true, months, from: 'seed' }
 }
 
 /**
- * 「补入更早的历史」：只把种子里有、湖里没有的天写进去（老库升级用）。
- * 与「恢复内置明细」的区别：那个是清空重灌，这个是纯增量，已有天一行都不动。
+ * 「补入更早的历史」：只往**种子层**补它缺的天，然后重组湖。
+ * 已有天一行都不动。
  */
 export async function importMissingSalesLedgerDays() {
   const result = await runSeedWorker('missing')
-  if (result.seeded) await refreshSalesCoverage()
+  if (result.seeded) {
+    await rebuildFromLocal()
+    await refreshSalesCoverage()
+  }
   return result
 }
