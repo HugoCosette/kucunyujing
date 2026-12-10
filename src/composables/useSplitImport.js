@@ -221,20 +221,18 @@ export function useSplitImport({ sourceImport }) {
     worker.postMessage({ type: 'commit' })
   }
 
-  // 补推明细湖：只推本次动过的月份 + 索引，失败不影响本机数据（本机是已经落好盘的）。
+  // 补推明细湖：Worker 只把月份记进本机待上传队列，真正的推送在这里（主线程）。
+  // 失败不影响本机数据（本机是已经落好盘的），队列留着，轮询会继续续传。
   async function syncLedgerToCloud(ledger) {
     if (!ledger?.committed) return
     try {
-      const result = await pushLedgerToCloud({
-        months: ledger.months ?? [],
-        deleted: ledger.deleted ?? [],
-      })
+      const result = await pushLedgerToCloud({ deleted: ledger.deleted ?? [] })
       if (!result.done) {
-        ElMessage.warning('明细湖已存本机，但还没传完云端：网络恢复后会自动补传')
+        ElMessage.warning('明细湖已存本机，正在后台上传云端：没传完会自动续传')
       }
     } catch (error) {
       console.warn('补推明细湖失败', error)
-      ElMessage.warning('明细湖已存本机，补推云端失败：可到「本机数据存储」点「重推明细湖」')
+      ElMessage.warning('明细湖已存本机，补推云端失败：会自动重试，也可到「本机数据存储」点「重推明细湖」')
     }
   }
 

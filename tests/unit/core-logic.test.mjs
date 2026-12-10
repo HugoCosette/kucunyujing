@@ -21,6 +21,7 @@ import {
   isLedgerIndexStale,
   ledgerDaysOf,
   ledgerEntryOf,
+  ledgerOriginOf,
   sortLedgerEntries,
 } from '../../src/data/ledgerIndex.js'
 
@@ -325,11 +326,20 @@ ok('TC-G06', '专属品显式切「自动」→ 按普通模式备货', () => {
 // 否则就会按旧 days 算「缺 N 天」——数据日跟上了、缺天数没跟上。
 ok('TC-H01', '索引条目只留元信息、字段缺省兜底', () => {
   eq(ledgerEntryOf({ month: '2026-12', rowCount: 9, days: ['2026-12-01'], minDay: '2026-12-01', maxDay: '2026-12-09', bytes: 10, updatedAt: 'x', rows: new Uint8Array([1, 2]) }), {
-    month: '2026-12', rowCount: 9, days: ['2026-12-01'], minDay: '2026-12-01', maxDay: '2026-12-09', bytes: 10, updatedAt: 'x',
-  }, '正文不进索引')
+    month: '2026-12', rowCount: 9, days: ['2026-12-01'], minDay: '2026-12-01', maxDay: '2026-12-09',
+    bytes: 10, origin: 'import', dirty: false, updatedAt: 'x',
+  }, '正文不进索引；来源缺省按真实导入')
   eq(ledgerEntryOf({ month: '2026-11' }), {
-    month: '2026-11', rowCount: 0, days: [], minDay: '', maxDay: '', bytes: 0, updatedAt: '',
+    month: '2026-11', rowCount: 0, days: [], minDay: '', maxDay: '', bytes: 0,
+    origin: 'import', dirty: false, updatedAt: '',
   }, '缺列兜底')
+})
+
+ok('TC-H07', '分片来源：seed 只认显式标记，其余按真实导入', () => {
+  eq(ledgerOriginOf({ origin: 'seed' }), 'seed')
+  eq(ledgerOriginOf({ origin: 'import' }), 'import')
+  eq(ledgerOriginOf({}), 'import', '老记录没有 origin → 当作真实导入（迁移时再按导入态归一）')
+  eq(ledgerOriginOf(null), 'import')
 })
 
 ok('TC-H02', '索引按月份升序', () => {

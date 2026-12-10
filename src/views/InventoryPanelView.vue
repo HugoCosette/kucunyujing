@@ -1997,13 +1997,24 @@ const ledgerPill = computed(() => {
   const one = salesCoverage.value
   const window = `${one.windowStart} ~ ${one.windowEnd}`
   if (one.empty) {
+    const seed = one.seedMonths
+      ? `当前湖里是 ${one.seedMonths} 个月内置演示数据，不算团队真实数据；`
+      : ''
     return {
       text: '销售表未导入',
       tone: 'is-muted',
-      title: `明细湖还没有数据（期望窗口 ${window}）：导入一次带出入库明细的分表就开始累积，之后每天只导昨天一天也能算满一年`,
+      title: `${seed}明细湖还没有真实数据（期望窗口 ${window}）：导入一次带出入库明细的分表就开始累积，之后每天只导昨天一天也能算满一年`,
     }
   }
   const range = `${one.from} ~ ${one.to}`
+  // 本机有、云端还没收到：别的端看不到这批数据，先别急着判断「有没有缺」
+  if (one.pendingMonths > 0) {
+    return {
+      text: `销售表 ${one.pendingMonths} 月待上传`,
+      tone: 'is-warn',
+      title: `本机明细湖覆盖 ${range}，其中 ${one.pendingMonths} 个月还没传到云端：别的端刷新只会看到云端已有的部分。点开「本机数据存储 → 重推明细湖」立即上传`,
+    }
+  }
   if (one.ok) {
     const ignored = one.ignoreDays.length > 0 ? `，已忽略 ${one.ignoreDays.length} 天` : ''
     return {

@@ -9,9 +9,16 @@ import {
 } from '../cloud/sync.js'
 import { STORE_SALES_LEDGER, dbClear, dbDelete, dbGet, dbGetAll, dbPut } from './db.js'
 import {
+  LEDGER_ORIGIN_IMPORT,
+  LEDGER_ORIGIN_SEED,
+  addLedgerQueueMonths,
   ledgerEntryOf as toEntry,
+  ledgerOriginOf,
+  readLedgerQueue,
   rebuildLedgerIndexLocal,
+  removeLedgerQueueMonths,
   sortLedgerEntries as sortEntries,
+  writeLedgerQueue,
 } from './ledgerIndex.js'
 import {
   DOC_KEY_SALES_LEDGER_IGNORE,
@@ -108,7 +115,12 @@ export async function readSalesLedgerShard(month) {
   }
 }
 
-async function writeSalesLedgerShard(month, rows) {
+/**
+ * 写一个月分片。
+ * origin：`import` = 真实数据（要上云、要计入缺天）；`seed` = 内置演示（不上云、不计缺口）。
+ * dirty：本机已写、云端还没有 —— 待上传队列按这个标记续传。
+ */
+async function writeSalesLedgerShard(month, rows, { origin = LEDGER_ORIGIN_IMPORT, dirty = true } = {}) {
   const ordered = [...rows].sort((left, right) => {
     const a = left[DAY_INDEX] ?? ''
     const b = right[DAY_INDEX] ?? ''
@@ -124,11 +136,35 @@ async function writeSalesLedgerShard(month, rows) {
     minDay: days[0] ?? '',
     maxDay: days[days.length - 1] ?? '',
     bytes: bytes.length,
+    origin,
+    dirty: Boolean(dirty),
     updatedAt: new Date().toISOString(),
   }
   await dbPut(STORE_SALES_LEDGER, record)
-  pushShard(record)
+  // 只有真实数据才上云：种子是每台设备各自灌的演示原料，推上去会把团队数据换成假数据。
+  if (origin === LEDGER_ORIGIN_IMPORT) {
+    // 队列落本机（IDB）：Worker 里也能写，主线程读得到，关页面/断网后下次接着推。
+    await addLedgerQueueMonths([month])
+    pushShard(record)
+  }
   return toEntry(record)
+}
+
+/** 推送成功后清 dirty：本机这几个月已经和云端一致了 */
+async function markShardsClean(months) {
+  const wanted = new Set((months ?? []).filter(Boolean))
+  if (!wanted.size) return
+  for (const month of wanted) {
+    try {
+      const record = await dbGet(STORE_SALES_LEDGER, month)
+      if (!record) continue
+      await dbPut(STORE_SALES_LEDGER, { ...record, dirty: false, syncedAt: new Date().toISOString() })
+    } catch (error) {
+      console.warn(`标记分片「${month}」已上传失败`, error)
+    }
+  }
+  await removeLedgerQueueMonths([...wanted])
+  await rebuildLedgerIndexLocal()
 }
 
 async function writeIndex(entries) {
@@ -140,28 +176,80 @@ async function writeIndex(entries) {
   return next
 }
 
-/** 明细湖总览：覆盖区间、总行数、月分片数、体积 */
+/**
+ * 明细湖总览：覆盖区间、总行数、月分片数、体积。
+ * 同时给出「真实数据」与「待上传」两组口径 —— 多端一致性全靠它们：
+ *   realEntries  判缺 / 报完备只看它（种子里那些天不算这个团队有数据）
+ *   pendingMonths 本机有、云端还没收到的月份（>0 说明别的端现在还看不到）
+ *   seedMonths   只用来提示「当前是演示原料」
+ */
 export async function readSalesLedgerSummary() {
   const entries = await readSalesLedgerIndex()
-  const days = new Set()
-  for (const entry of entries) for (const day of entry.days ?? []) days.add(day)
-  const sortedDays = [...days].sort()
+  const daysOf = (list) => {
+    const days = new Set()
+    for (const entry of list) for (const day of entry.days ?? []) if (day) days.add(day)
+    return [...days].sort()
+  }
+  const realEntries = entries.filter((entry) => ledgerOriginOf(entry) === LEDGER_ORIGIN_IMPORT)
+  const pending = await readLedgerQueue()
+  // from / to / days 仍按湖内全量给（引擎、数据日回退基准都按「湖里有什么」看），
+  // 判缺另用 realEntries —— 两者混在一起正是两端缺天数各说各话的来源。
+  const days = daysOf(entries)
+  const realDays = daysOf(realEntries)
   return {
     entries,
+    realEntries,
     months: entries.length,
+    realMonths: realEntries.length,
+    seedMonths: entries.length - realEntries.length,
+    pendingMonths: pending,
     rowCount: entries.reduce((sum, entry) => sum + (entry.rowCount ?? 0), 0),
+    realRowCount: realEntries.reduce((sum, entry) => sum + (entry.rowCount ?? 0), 0),
     bytes: entries.reduce((sum, entry) => sum + (entry.bytes ?? 0), 0),
-    from: sortedDays[0] ?? '',
-    to: sortedDays[sortedDays.length - 1] ?? '',
-    days: sortedDays,
+    from: days[0] ?? '',
+    to: days[days.length - 1] ?? '',
+    days,
+    realFrom: realDays[0] ?? '',
+    realTo: realDays[realDays.length - 1] ?? '',
+    realDays,
   }
 }
 
 export async function clearSalesLedger() {
   await dbClear(STORE_SALES_LEDGER)
   pushClearShards()
+  await writeLedgerQueue([])
   // 索引是 documents 里的一份文档，不能拿它当 store 名删（dbDelete 第一个参数是 store）。
   await deleteDocument(DOC_KEY_SALES_LEDGER_INDEX)
+}
+
+/**
+ * 旧版本记录没有 origin / dirty 字段时的一次性归一。
+ *
+ * 判据用「本机有没有导入态」：种子从设计上就不写 importState（见 销售明细湖.md 口径 17），
+ * 所以没有导入态的设备，它湖里的东西只能是内置种子 —— 标成 seed，从此不上云、不算缺口；
+ * 有导入态的设备，湖里就是它自己导过的真实数据，标成 import 并等主线程补推。
+ *
+ * 只在发现缺字段时执行一次；之后就靠新写入自带的 origin。
+ */
+export async function normalizeLegacyOrigins({ hasImportState = false } = {}) {
+  const records = await dbGetAll(STORE_SALES_LEDGER)
+  const legacy = (records ?? []).filter((record) => !record?.origin)
+  if (!legacy.length) return 0
+  const origin = hasImportState ? LEDGER_ORIGIN_IMPORT : LEDGER_ORIGIN_SEED
+  const months = []
+  for (const record of legacy) {
+    await dbPut(STORE_SALES_LEDGER, {
+      ...record,
+      origin,
+      dirty: false,
+      legacyAt: new Date().toISOString(),
+    })
+    if (origin === LEDGER_ORIGIN_IMPORT) months.push(record.month)
+  }
+  if (months.length) await addLedgerQueueMonths(months)
+  await rebuildLedgerIndexLocal()
+  return legacy.length
 }
 
 /** 删掉一个月的分片（明细湖子面板的「删单月」）。
@@ -170,6 +258,7 @@ export async function removeSalesLedgerMonth(month) {
   if (!month) return null
   await dbDelete(STORE_SALES_LEDGER, month)
   pushShardDelete(month)
+  await removeLedgerQueueMonths([month])
   const entries = await readSalesLedgerIndex()
   return writeIndex(entries.filter((entry) => entry.month !== month))
 }
@@ -177,6 +266,8 @@ export async function removeSalesLedgerMonth(month) {
 /**
  * 灌内置种子：只在湖为空（或主动恢复）时调用，分片结构与正常落湖完全一致。
  * 只写分片与索引，不动业务日 / 快照 / 导入态 —— 它只是把「过去一年」的原料搬进湖里。
+ * 一律标 `origin: 'seed'`：**种子永远不上云、也不计入缺天**，否则每台设备各灌一份，
+ * 云端会被演示数据污染，两端缺天数就会各说各话。
  */
 export async function importSalesLedgerShards({ shards = [], keepFrom = '' } = {}) {
   const written = []
@@ -186,7 +277,7 @@ export async function importSalesLedgerShards({ shards = [], keepFrom = '' } = {
     const rows = Array.isArray(shard?.rows) ? shard.rows : []
     if (!month || !rows.length) continue
     if (keepFrom && month < keepFrom) continue
-    written.push(await writeSalesLedgerShard(month, rows))
+    written.push(await writeSalesLedgerShard(month, rows, { origin: LEDGER_ORIGIN_SEED, dirty: false }))
     rowCount += rows.length
   }
   if (!written.length) return { months: 0, rowCount: 0, entries: [] }
@@ -232,7 +323,9 @@ export async function importMissingLedgerDays({ shards = [], keepFrom = '' } = {
   for (const [month, added] of byMonth) {
     const shard = await readSalesLedgerShard(month)
     const rows = [...(shard?.rows ?? []), ...added]
-    next.set(month, await writeSalesLedgerShard(month, rows))
+    // 补历史不动来源：本来只有种子就还是种子（不上云），真实导入过的月份补完还是要推。
+    const origin = shard ? ledgerOriginOf(shard) : LEDGER_ORIGIN_IMPORT
+    next.set(month, await writeSalesLedgerShard(month, rows, { origin, dirty: origin === LEDGER_ORIGIN_IMPORT }))
   }
   const addedDays = [...seedDays].filter((day) => !skipped.has(day)).sort()
   if (byMonth.size) await writeIndex([...next.values()])
@@ -249,36 +342,66 @@ export async function importMissingLedgerDays({ shards = [], keepFrom = '' } = {
  *
  * 为什么必须有这一步：分表清洗跑在 Worker 里（workers/cleanMergeWorker.js），
  * 而 cloud/sync.js 的 cloudEnabled 依赖 window —— Worker 里没有 window，
- * pushShard / writeDocument 一律是空操作。结果就是「导入的人自己看得到、别人永远没有」：
- * 云端 kucun_shards 一行不剩，其余端只能拿到一份旧索引 —— 数据日 / 业务日跟上了，
- * 缺天数却还按旧 days 算，于是报「销售表缺 N 天」。
- * 所以落湖之后由主线程补推一次；「重推明细湖」按钮也走这里。
+ * pushShard / writeDocument 一律是空操作。结果就是「导入的人自己看得到、别人永远没有」。
+ * 所以推送统一由主线程做：Worker 只负责把月份记进本机队列（ledgerSyncQueue），
+ * 主线程按队列补推，推成功才把 dirty 清掉。断网 / 关页面都不会丢，下次开页面接着推。
  *
  * @param {{ months?: string[]|null, deleted?: string[] }} [options]
- *   months：只推这几个月（导入通常只动一两个分片，没必要整湖重传）；省略或空 = 整湖
+ *   months：只推这几个月（导入通常只动一两个分片）；省略或空 = 队列里所有待推月份
  *   deleted：本次被删掉的月份（裁出窗口 / 整天被覆盖后分片已不存在）
  */
-export async function pushLedgerToCloud({ months = null, deleted = [] } = {}) {
-  const wanted = Array.isArray(months) && months.length ? new Set(months.filter(Boolean)) : null
+export async function pushLedgerToCloud({ months = null, deleted = [], all = false } = {}) {
   const records = await dbGetAll(STORE_SALES_LEDGER)
-  const list = (records ?? []).filter(
-    (record) => record?.month && (!wanted || wanted.has(record.month)),
+  const mine = (records ?? []).filter(
+    (record) => record?.month && ledgerOriginOf(record) === LEDGER_ORIGIN_IMPORT,
   )
-  for (const record of list) pushShard(record)
-  for (const month of deleted ?? []) {
-    if (!month) continue
-    if (wanted && !wanted.has(month)) continue
-    pushShardDelete(month)
+  let wanted = null
+  if (Array.isArray(months) && months.length) wanted = new Set(months.filter(Boolean))
+  else if (!all) wanted = new Set(await readLedgerQueue())
+  const list = wanted ? mine.filter((record) => wanted.has(record.month)) : mine
+  const deletions = (deleted ?? []).filter((month) => month && (!wanted || wanted.has(month)))
+  if (!list.length && !deletions.length) {
+    // 没有要推的（例如只剩种子）：顺手把队列清干净，别让界面一直挂着「待上传」
+    await writeLedgerQueue([])
+    return { months: 0, rows: 0, entries: 0, done: true, pending: 0 }
   }
+  for (const record of list) pushShard(record)
+  for (const month of deletions) pushShardDelete(month)
   // 索引必须跟着重推：别的端「缺 N 天」是按索引里的 days 数的，索引落后等于数据没到。
   const entries = await rebuildIndex({ push: true })
   const done = isSuppressingPush() ? true : await flushNow()
+  if (done) await markShardsClean(list.map((record) => record.month))
   return {
     months: list.length,
     rows: list.reduce((sum, record) => sum + Number(record.rowCount ?? 0), 0),
     entries: entries.length,
     done,
+    pending: done ? 0 : (await readLedgerQueue()).length,
   }
+}
+
+/** 队列里还有哪几个月没推上去（界面用；读本机小文档，很便宜） */
+export async function pendingLedgerMonths() {
+  return readLedgerQueue()
+}
+
+/**
+ * 补推入口：只要有队里月份就推一次。启动、轮询、导入完成后都能安全重复调用
+ * （队列空时直接返回，不会打网络）。
+ */
+let flushingLedger = null
+export async function flushLedgerQueue({ force = false } = {}) {
+  if (flushingLedger) return flushingLedger
+  flushingLedger = (async () => {
+    try {
+      const queue = await readLedgerQueue()
+      if (!queue.length && !force) return { months: 0, rows: 0, entries: 0, done: true }
+      return await pushLedgerToCloud({ months: force ? null : queue })
+    } finally {
+      flushingLedger = null
+    }
+  })()
+  return flushingLedger
 }
 
 // ---- 缺天忽略清单 ----
@@ -466,6 +589,8 @@ export function createSalesLedgerSession() {
 
         cachedIndex = await writeIndex([...next.values()])
         touchedMonths = [...touched.keys()].filter((month) => next.has(month))
+        // 删掉的月份不该留在待上传队列里（删除走 pushShardDelete，由主线程按 done 带回的 deleted 推）
+        if (deletedMonths.length) await removeLedgerQueueMonths(deletedMonths)
       } catch (error) {
         console.warn('写入销售明细湖失败，本次导入照常但湖未更新', error)
         return null

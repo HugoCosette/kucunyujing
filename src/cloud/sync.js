@@ -11,8 +11,13 @@
 //   * 拉取用 kucun_read_state 从细粒度表重建 workspace 与订单文档，保证与云端一致。
 import { cloud, cloudEnabled } from './client.js'
 import { readAccount } from './account.js'
-import { rebuildLedgerIndexLocal } from '@/data/ledgerIndex.js'
-import { saveInventoryViewState } from '@/stores/inventoryView.js'
+import {
+  LEDGER_ORIGIN_IMPORT,
+  addLedgerQueueMonths,
+  rebuildLedgerIndexLocal,
+  writeLedgerQueue,
+} from '../data/ledgerIndex.js'
+import { saveInventoryViewState } from '../stores/inventoryView.js'
 import {
   STORE_DOCUMENTS,
   STORE_META,
@@ -631,9 +636,15 @@ async function reloadFromCloud() {
         minDay: row.min_day ?? '',
         maxDay: row.max_day ?? '',
         bytes: row.bytes ?? 0,
+        // 从云端拉下来的必然是团队真实数据：不再有待上传标记，也不算种子
+        origin: LEDGER_ORIGIN_IMPORT,
+        dirty: false,
         updatedAt: row.updated_at ?? null,
       })
     }
+    // 云端真有分片时，本机队列就没意义了：本机湖已按云端整体覆盖，没有「待上传」这回事。
+    // 云端一片都没有时不动队列 —— 那说明本机导了还没推上去，队列正是用来续传的。
+    if ((shards ?? []).length) await writeLedgerQueue([])
     // 索引只是分片的派生缓存：分片刚落进来，就按本机分片重建一次索引。
     // 云端那份索引可能是旧导入方留下的（推送顺序上索引晚于分片），
     // 沿用它算「缺 N 天」就会出现「数据日跟上了、缺天数没跟上」。
@@ -729,6 +740,10 @@ async function poll() {
   }
 }
 
+// ---- 明细湖：待上传队列的续传与自愈 ----
+let ledgerFlushAt = 0
+let ledgerHealed = false
+
 export function startPolling() {
   if (!cloudEnabled || pollTimer) return
   pollTimer = window.setInterval(() => {
@@ -740,8 +755,54 @@ export function startPolling() {
       void reloadFromCloud()
       return
     }
+    // 明细湖：待上传队列续传（队列空时只是一次本机小文档读，不联网）+ 空湖自愈。
+    if (!ledgerHealed) void healLedgerQueue()
+    if (Date.now() - ledgerFlushAt > 15000) {
+      ledgerFlushAt = Date.now()
+      void flushLedgerSoon()
+    }
     void poll()
   }, 2000)
+}
+
+// 动态 import 避开 sync ↔ salesLedger 的静态循环（salesLedger 需要本文件的推送函数）
+async function flushLedgerSoon() {
+  try {
+    const { flushLedgerQueue } = await import('../data/salesLedger.js')
+    await flushLedgerQueue()
+  } catch (error) {
+    console.warn('补推明细湖失败，下次轮询继续', error)
+  }
+}
+
+/**
+ * 自愈：云端湖是空的，而本机有真实导入的分片 —— 说明这批数据从没推上去过
+ * （旧版本在 Worker 里推送，一律是空操作）。把它记进待上传队列交给主线程补推，
+ * 别的端才拿得到。
+ *
+ * 只认「本机有导入态」的设备：种子从设计上不写 importState，
+ * 所以湖里只有演示种子的设备不会把假数据推上去。
+ */
+async function healLedgerQueue() {
+  if (!cloudEnabled || ledgerHealed) return
+  ledgerHealed = true
+  try {
+    const rows = unwrap(await cloud.database.from('kucun_shards').select('month').limit(1))
+    if ((rows ?? []).length) return
+    const state = await dbGet(STORE_DOCUMENTS, 'importState')
+    if (!state?.value?.dataDate) return
+    const { readSalesLedgerSummary } = await import('../data/salesLedger.js')
+    const summary = await readSalesLedgerSummary()
+    const months = summary.entries
+      .filter((entry) => entry.origin === LEDGER_ORIGIN_IMPORT)
+      .map((entry) => entry.month)
+    if (!months.length) return
+    logDiag('ledger-heal', `cloud empty, queue ${months.length} months`)
+    await addLedgerQueueMonths(months)
+    await flushLedgerSoon()
+  } catch (error) {
+    console.warn('明细湖空湖自愈失败', error)
+  }
 }
 
 // 云端空库时把本机数据作为种子推上去。

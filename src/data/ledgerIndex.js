@@ -9,9 +9,26 @@
 // 拉取完成后、补推云端前都调 rebuildLedgerIndexLocal()，索引不会自己漂。
 // 这里只读写本机，不碰云端（推送在 salesLedger.js 里显式做，避免各端互相抬版本号）。
 import { STORE_DOCUMENTS, STORE_SALES_LEDGER, dbGetAll, dbPut } from './db.js'
+import { readDocument, writeDocument } from './indexedDbRepo.js'
 
 /** 索引文档在 documents store 里的 key（与 indexedDbRepo.DOC_KEY_SALES_LEDGER_INDEX 一致） */
 export const LEDGER_INDEX_KEY = 'salesLedgerIndex'
+
+/** 待上传队列：本机有分片还没推到云端时记在这里（只写本机，不进云端）。 */
+export const LEDGER_QUEUE_KEY = 'ledgerSyncQueue'
+
+/**
+ * 分片来源：
+ *   import = 真实导入（含为了导而回放出来的历史）→ 团队共有的数据，必须上云
+ *   seed   = 内置演示种子 → 只给空库填原料，**永远不上云，也不计入缺天**
+ */
+export const LEDGER_ORIGIN_IMPORT = 'import'
+export const LEDGER_ORIGIN_SEED = 'seed'
+
+/** 老记录没有 origin 时按真实导入算（迁移由 salesLedger.normalizeLegacyOrigins 负责） */
+export function ledgerOriginOf(record) {
+  return record?.origin === LEDGER_ORIGIN_SEED ? LEDGER_ORIGIN_SEED : LEDGER_ORIGIN_IMPORT
+}
 
 /** 分片记录 → 索引条目：只留元信息，不含 gzip 正文 */
 export function ledgerEntryOf(record) {
@@ -22,6 +39,8 @@ export function ledgerEntryOf(record) {
     minDay: record?.minDay ?? '',
     maxDay: record?.maxDay ?? '',
     bytes: record?.bytes ?? 0,
+    origin: ledgerOriginOf(record),
+    dirty: Boolean(record?.dirty),
     updatedAt: record?.updatedAt ?? '',
   }
 }
@@ -80,4 +99,48 @@ export async function rebuildLedgerIndexLocal() {
     updatedAt: stamp,
   })
   return entries
+}
+
+// ---- 待上传队列（本机）----
+// 分片动辄几 MB，塞不进 localStorage；但这个队列只有「哪几个月还没推」这一行信息，
+// 落本机 IDB 就能跨刷新续传 —— 导入中途关页面 / 断网，下次开页面接着推。
+
+function normalizeMonths(months) {
+  return [...new Set((Array.isArray(months) ? months : []).filter(Boolean))].sort()
+}
+
+/** 读待上传月份 */
+export async function readLedgerQueue() {
+  try {
+    const document = await readDocument(LEDGER_QUEUE_KEY)
+    return normalizeMonths(document?.months)
+  } catch {
+    return []
+  }
+}
+
+/** 覆盖写待上传月份（空数组 = 清空） */
+export async function writeLedgerQueue(months) {
+  const next = normalizeMonths(months)
+  try {
+    await writeDocument(LEDGER_QUEUE_KEY, {
+      months: next,
+      updatedAt: new Date().toISOString(),
+    })
+  } catch {
+    // 队列落盘失败不该拖垮导入：本次会话里主线程仍会按 done 带回的月份补推一次
+  }
+  return next
+}
+
+/** 追加 / 移除若干月份 */
+export async function addLedgerQueueMonths(months) {
+  const current = await readLedgerQueue()
+  return writeLedgerQueue([...current, ...(months ?? [])])
+}
+
+export async function removeLedgerQueueMonths(months) {
+  const drop = new Set(normalizeMonths(months))
+  const current = await readLedgerQueue()
+  return writeLedgerQueue(current.filter((month) => !drop.has(month)))
 }

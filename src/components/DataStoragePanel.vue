@@ -54,13 +54,16 @@ const plannedCount = computed(
 const orderCount = computed(() => purchaseStore.orders.orders.length)
 const draftSkuCount = computed(() => Object.keys(purchaseStore.orders.drafts ?? {}).length)
 
-// 明细湖：攒了多少个月、多少行、多大；没有就是「未导入」。
+// 明细湖：本机攒了多少个月、多少行、多大；只有种子就明确说「仅演示数据」。
 const ledgerSummary = ref(null)
 const ledgerText = computed(() => {
   const one = ledgerSummary.value
   if (!one || !one.months) return '未导入'
-  return `${one.months} 个月 · ${one.rowCount.toLocaleString('zh-CN')} 行 · ${formatBytes(one.bytes)}`
+  const real = one.realMonths ? `${one.realMonths} 月真实数据` : '仅演示数据'
+  const pending = one.pendingMonths?.length ? ` · ${one.pendingMonths.length} 月待上传` : ''
+  return `${real} · ${one.rowCount.toLocaleString('zh-CN')} 行 · ${formatBytes(one.bytes)}${pending}`
 })
+const hasRealLedger = computed(() => Boolean(ledgerSummary.value?.realMonths))
 
 async function loadLedgerSummary() {
   try {
@@ -194,15 +197,16 @@ async function handlePushLedger() {
   if (pushing.value) return
   pushing.value = true
   try {
-    const result = await pushLedgerToCloud()
+    // 全量重推：把本机所有真实分片（非种子）重新覆盖到云端，用于「云端丢了分片」的修复场景
+    const result = await pushLedgerToCloud({ all: true })
     if (result.done) {
       ElMessage.success(
         `已推送 ${result.months} 个月明细湖（${result.rows.toLocaleString('zh-CN')} 行）到云端，其它端刷新后即可看到`,
       )
     } else {
-      ElMessage.warning('明细湖还在上传，网络恢复后会自动补传')
+      ElMessage.warning('明细湖还在上传，会自动续传（关页面也不会丢，下次打开接着推）')
     }
-    await loadLedgerSummary()
+    await Promise.all([loadLedgerSummary(), refresh()])
   } catch (error) {
     ElMessage.error(`推送失败：${errorText(error)}`)
   } finally {
@@ -280,7 +284,7 @@ async function handleClear() {
           v-if="cloudEnabled"
           type="button"
           class="btn btn--sm"
-          :disabled="pushing || !ledgerSummary?.months"
+          :disabled="pushing || !hasRealLedger"
           :title="'把本机明细湖的分片与索引重新推到云端（多端缺天数不对时用）'"
           @click="handlePushLedger"
         >

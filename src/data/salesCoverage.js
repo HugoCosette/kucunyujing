@@ -194,7 +194,9 @@ export async function refreshSalesCoverage({ systemDay = localDateKey(), dataDat
     const summary = await readSalesLedgerSummary()
     const stored = await readSalesLedgerIgnore()
     const next = buildSalesCoverage({
-      entries: summary.entries,
+      // 判缺只认「真实导入」的分片：内置种子是演示原料，每台设备各有一份，
+      // 把它算成「团队有数据」正是两端缺天数各说各话的来源（一端 7 天、一端 21 天）。
+      entries: summary.realEntries ?? summary.entries,
       ignoreDays: stored,
       systemDay,
       dataDate: resolvedDataDate,
@@ -203,12 +205,18 @@ export async function refreshSalesCoverage({ systemDay = localDateKey(), dataDat
     if (next.ignoreDays.length !== stored.length) {
       await writeSalesLedgerIgnore(next.ignoreDays)
     }
-    salesCoverage.value = next
-    return next
+    salesCoverage.value = {
+      ...next,
+      // 多端一致性状态：本机待上传多少月、只有种子的月份有多少
+      pendingMonths: (summary.pendingMonths ?? []).length,
+      seedMonths: summary.seedMonths ?? 0,
+      realMonths: summary.realMonths ?? next.months,
+    }
+    return salesCoverage.value
   } catch (error) {
     console.warn('计算销售明细覆盖情况失败，按空湖处理', error)
     const fallback = emptySalesCoverage(systemDay, resolvedDataDate)
-    salesCoverage.value = fallback
-    return fallback
+    salesCoverage.value = { ...fallback, pendingMonths: 0, seedMonths: 0, realMonths: 0 }
+    return salesCoverage.value
   }
 }

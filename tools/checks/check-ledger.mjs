@@ -604,6 +604,49 @@ console.log('\n数据日上限')
   }
 }
 
+// —— 10. 多端一致性：来源 / 待上传队列 / 判缺口径 ——
+// 两端缺天数各说各话的根源是「本机看到什么就算什么」：种子与真实导入混在一起算。
+// 这里锁死三条：种子不算真实数据、真实导入必定进待上传队列、判缺只认真实分片。
+console.log('\n多端一致性')
+{
+  await ledger.clearSalesLedger()
+  await ledger.importSalesLedgerShards({
+    shards: [{ month: '2026-11', rows: [['布A', '白', '公斤', '10', '2026-11-01', '客一']] }],
+  })
+  let summary = await ledger.readSalesLedgerSummary()
+  same('种子 · 真实月份数', summary.realMonths, 0)
+  same('种子 · 演示月份数', summary.seedMonths, 1)
+  same('种子 · 待上传为空', summary.pendingMonths, [])
+  const seedCoverage = await coverageMod.refreshSalesCoverage({ systemDay: SYSTEM_DAY })
+  same('种子 · 不当作有数据（清单为空）', seedCoverage.empty, true)
+  same('种子 · 状态里带待上传数', seedCoverage.pendingMonths, 0)
+
+  // 真实导入另一个月：必须标 import + dirty，并记进待上传队列
+  const committed = await mergeDays(['2026-10-05'], 2)
+  same('导入 · 落湖成功', Boolean(committed), true)
+  summary = await ledger.readSalesLedgerSummary()
+  same('导入 · 待上传月份', summary.pendingMonths, ['2026-10'])
+  same('导入 · 真实月份数', summary.realMonths, 1)
+  const importedShard = await ledger.readSalesLedgerShard('2026-10')
+  same('导入 · 来源', importedShard.origin, 'import')
+  same('导入 · 待上传标记', importedShard.dirty, true)
+
+  // 判缺只认真实分片：种子那月（11-01）不能出现在「有数据」的天里
+  const mixed = await coverageMod.refreshSalesCoverage({ systemDay: SYSTEM_DAY })
+  same('判缺 · 不算种子（区间起点是真实最早天）', mixed.from, '2026-10-05')
+  const seedDay = (mixed.dayStatus ?? []).find((item) => item.day === '2026-11-01')
+  same('判缺 · 种子那天不算有数据', seedDay?.state, 'missing')
+
+  // 推送（Node 里 cloudEnabled=false，pushLedgerToCloud 走「已抑制」分支直接算成功）：
+  // 成功后必须清 dirty、清队列，否则界面会一直挂着「待上传」。
+  const pushed = await ledger.pushLedgerToCloud({ all: true })
+  same('推送 · 报告月份数', pushed.months, 1)
+  same('推送 · 完成', pushed.done, true)
+  same('推送后 · 队列清空', (await ledger.pendingLedgerMonths()), [])
+  same('推送后 · dirty 清掉', (await ledger.readSalesLedgerShard('2026-10')).dirty, false)
+  same('推送后 · 来源还是真实数据', (await ledger.readSalesLedgerShard('2026-10')).origin, 'import')
+}
+
 await server.close()
 
 if (failures.length) {

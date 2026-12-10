@@ -1,7 +1,8 @@
 import { isIndexedDbAvailable } from './db.js'
-import { DOC_KEY_ORDERS, readDocument, writeDocument } from './repo.js'
+import { DOC_KEY_IMPORT_STATE, DOC_KEY_ORDERS, readDocument, writeDocument } from './repo.js'
 import { hydrateFromStorage, requestPersistence } from './persistence.js'
 import { ensureSalesLedgerSeed } from './salesLedgerSeed.js'
+import { flushLedgerQueue, normalizeLegacyOrigins } from './salesLedger.js'
 import { getOrders, setOrdersRuntime } from '@/purchase/persistence.js'
 
 // 启动顺序：先把本机数据读回内存，再挂载应用 —— 这样首屏就是「上次的库存 + 需安排 + 订单」，
@@ -39,6 +40,18 @@ export async function bootstrapPersistence() {
     const orders = await resolveOrdersDocument()
     if (orders) setOrdersRuntime(orders)
     const hydrated = await hydrateFromStorage()
+    // 老版本分片没有 origin / dirty：按「本机有没有导入态」归一一次。
+    // 种子从此不上云、也不算缺天；真实导入过的月份进待上传队列，主线程接着补推。
+    void (async () => {
+      try {
+        const importState = await readDocument(DOC_KEY_IMPORT_STATE)
+        const normalized = await normalizeLegacyOrigins({ hasImportState: Boolean(importState?.dataDate) })
+        if (normalized) console.info(`明细湖来源归一：${normalized} 个分片`)
+        await flushLedgerQueue()
+      } catch (error) {
+        console.warn('明细湖来源归一 / 续传失败，下次轮询重试', error)
+      }
+    })()
     // 内置明细湖种子：湖空时异步灌一次，不阻塞首屏（完成后自己刷新日期清单）。
     void ensureSalesLedgerSeed()
     return { supported: true, ...hydrated }
