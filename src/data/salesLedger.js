@@ -423,6 +423,8 @@ export function createSalesLedgerSession() {
       let keepFrom = ''
       // 被删掉的月份要单独记：分片没了，云端那条也得删，否则别的端还在回放它
       const deletedMonths = []
+      // 动过的月份（分片最终存在的那些）：主线程只补推这几个
+      let touchedMonths = []
       try {
         const entries = await index()
         const lakeMax = entries.reduce((max, entry) => (entry.maxDay > max ? entry.maxDay : max), '')
@@ -463,6 +465,7 @@ export function createSalesLedgerSession() {
         }
 
         cachedIndex = await writeIndex([...next.values()])
+        touchedMonths = [...touched.keys()].filter((month) => next.has(month))
       } catch (error) {
         console.warn('写入销售明细湖失败，本次导入照常但湖未更新', error)
         return null
@@ -479,7 +482,7 @@ export function createSalesLedgerSession() {
       return {
         entries: cachedIndex,
         keepFrom,
-        months: [...new Set([...touched.keys()].filter((month) => next.has(month)))].sort(),
+        months: [...new Set(touchedMonths)].sort(),
         deleted: deletedMonths,
       }
     },
