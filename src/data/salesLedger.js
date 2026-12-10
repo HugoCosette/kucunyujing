@@ -237,7 +237,6 @@ export async function normalizeLegacyOrigins({ hasImportState = false } = {}) {
   const legacy = (records ?? []).filter((record) => !record?.origin)
   if (!legacy.length) return 0
   const origin = hasImportState ? LEDGER_ORIGIN_IMPORT : LEDGER_ORIGIN_SEED
-  const months = []
   for (const record of legacy) {
     await dbPut(STORE_SALES_LEDGER, {
       ...record,
@@ -245,10 +244,11 @@ export async function normalizeLegacyOrigins({ hasImportState = false } = {}) {
       dirty: false,
       legacyAt: new Date().toISOString(),
     })
-    if (origin === LEDGER_ORIGIN_IMPORT) months.push(record.month)
   }
-  if (months.length) await addLedgerQueueMonths(months)
   await rebuildLedgerIndexLocal()
+  // 注意：这里**只打标记、不入队**。
+  // 入队等于「把本机这份推上云端」，而本机可能已经落后（另一台导过更新的数据）。
+  // 真正该补推的场景由 sync.js 的 healLedgerQueue 判：云端湖为空 + 本机有导入态，才入队。
   return legacy.length
 }
 
