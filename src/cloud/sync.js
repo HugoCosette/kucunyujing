@@ -789,8 +789,12 @@ async function healLedgerQueue() {
   try {
     const rows = unwrap(await cloud.database.from('kucun_shards').select('month').limit(1))
     if ((rows ?? []).length) return
+    // 「本机有没有真实数据」不能只看 importState：云端清空后一次拉取就能把它抹掉，
+    // 但本机湖与快照还在。快照只有真实导入才会建（种子不建），两个信号任一成立即可。
     const state = await dbGet(STORE_DOCUMENTS, 'importState')
-    if (!state?.value?.dataDate) return
+    const snapshots = await dbGetAll(STORE_SNAPSHOTS)
+    const hasRealData = Boolean(state?.value?.dataDate) || (snapshots ?? []).length > 0
+    if (!hasRealData) return
     const { readSalesLedgerSummary } = await import('../data/salesLedger.js')
     const summary = await readSalesLedgerSummary()
     const months = summary.entries

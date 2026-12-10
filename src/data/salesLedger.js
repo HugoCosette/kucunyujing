@@ -226,11 +226,16 @@ export async function clearSalesLedger() {
 /**
  * 旧版本记录没有 origin / dirty 字段时的一次性归一。
  *
- * 判据用「本机有没有导入态」：种子从设计上就不写 importState（见 销售明细湖.md 口径 17），
- * 所以没有导入态的设备，它湖里的东西只能是内置种子 —— 标成 seed，从此不上云、不算缺口；
- * 有导入态的设备，湖里就是它自己导过的真实数据，标成 import 并等主线程补推。
+ * 判据用「本机有没有真实数据痕迹」（调用方给）：导入态 OR 有导入快照。
+ * 种子从设计上既不写 importState 也不建快照（见 销售明细湖.md 口径 17），
+ * 所以两者都没有的设备，它湖里的东西只能是内置种子 —— 标成 seed，从此不上云、不算缺口；
+ * 有痕迹的设备，湖里就是它自己导过的真实数据，标成 import。
  *
- * 只在发现缺字段时执行一次；之后就靠新写入自带的 origin。
+ * 为什么不能只看 importState：云端被清空后，一次拉取就会把本机 importState 抹掉，
+ * 而本机湖与快照还在 —— 只看导入态会把真实数据误判成种子。
+ *
+ * 只打标记，**不入队**：入队等于「把本机这份推上云端」，而本机可能已经落后；
+ * 真正该补推的场景由 sync.js 的 healLedgerQueue 判（云端湖为空时才入队）。
  */
 export async function normalizeLegacyOrigins({ hasImportState = false } = {}) {
   const records = await dbGetAll(STORE_SALES_LEDGER)

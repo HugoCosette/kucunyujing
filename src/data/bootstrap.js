@@ -1,5 +1,5 @@
 import { isIndexedDbAvailable } from './db.js'
-import { DOC_KEY_IMPORT_STATE, DOC_KEY_ORDERS, readDocument, writeDocument } from './repo.js'
+import { DOC_KEY_IMPORT_STATE, DOC_KEY_ORDERS, listSnapshots, readDocument, writeDocument } from './repo.js'
 import { hydrateFromStorage, requestPersistence } from './persistence.js'
 import { ensureSalesLedgerSeed } from './salesLedgerSeed.js'
 import { flushLedgerQueue, normalizeLegacyOrigins } from './salesLedger.js'
@@ -40,12 +40,15 @@ export async function bootstrapPersistence() {
     const orders = await resolveOrdersDocument()
     if (orders) setOrdersRuntime(orders)
     const hydrated = await hydrateFromStorage()
-    // 老版本分片没有 origin / dirty：按「本机有没有导入态」归一一次。
-    // 种子从此不上云、也不算缺天；真实导入过的月份进待上传队列，主线程接着补推。
+    // 老版本分片没有 origin / dirty：按「本机有没有真实数据痕迹」归一一次。
+    // 判据不能只看 importState —— 云端被清空后一次拉取就会把它抹掉，而本机湖还在。
+    // 快照只有真实导入才会建（种子不建），所以「导入态 OR 有快照」都算真实数据。
     void (async () => {
       try {
         const importState = await readDocument(DOC_KEY_IMPORT_STATE)
-        const normalized = await normalizeLegacyOrigins({ hasImportState: Boolean(importState?.dataDate) })
+        const snapshots = await listSnapshots()
+        const hasRealData = Boolean(importState?.dataDate) || (snapshots ?? []).length > 0
+        const normalized = await normalizeLegacyOrigins({ hasImportState: hasRealData })
         if (normalized) console.info(`明细湖来源归一：${normalized} 个分片`)
         await flushLedgerQueue()
       } catch (error) {
