@@ -1997,23 +1997,20 @@ const ledgerPill = computed(() => {
   const one = salesCoverage.value
   const window = `${one.windowStart} ~ ${one.windowEnd}`
   if (one.empty) {
-    const seed = one.seedMonths
-      ? `当前湖里是 ${one.seedMonths} 个月内置演示数据，不算团队真实数据；`
-      : ''
     return {
-      text: '销售表未导入',
+      text: '销售表待载入',
       tone: 'is-muted',
-      title: `${seed}明细湖还没有真实数据（期望窗口 ${window}）：导入一次带出入库明细的分表就开始累积，之后每天只导昨天一天也能算满一年`,
+      title: `明细湖还没有数据（期望窗口 ${window}）：内置历史会在打开页面时自动载入；也可以直接导入带出入库明细的分表开始累积`,
     }
   }
   const range = `${one.from} ~ ${one.to}`
-  const seedNote = one.seedMonths ? `（其中 ${one.seedMonths} 个月是内置演示数据）` : ''
+  const seedNote = one.seedMonths ? `（含 ${one.seedMonths} 个月内置历史）` : ''
   // 本机有、云端还没收到：别的端看不到这批数据，先别急着判断「有没有缺」
   if (one.pendingMonths > 0) {
     return {
       text: `销售表 ${one.pendingMonths} 月待上传`,
       tone: 'is-warn',
-      title: `本机明细湖覆盖 ${range}${seedNote}，其中 ${one.pendingMonths} 个月还没传到云端：别的端刷新只会看到云端已有的部分。点开「数据与同步 → 重推明细湖」立即上传`,
+      title: `本机明细湖覆盖 ${range}${seedNote}，其中 ${one.pendingMonths} 个月还没传到云端：别的端刷新只会看到云端已有的部分。点开「数据与同步 → 重推导入数据」立即上传`,
     }
   }
   if (one.ok) {

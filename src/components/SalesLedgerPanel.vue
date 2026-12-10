@@ -89,7 +89,7 @@ const infoText = computed(() => {
     )
   }
   if (isSeedOnly.value) {
-    lines.push(`内置历史明细截至 ${seedInfo.value.to}，正常导入一次即可按自己的数据出报表`)
+    lines.push(`内置历史明细截至 ${seedInfo.value.to}；导入新的分表后，同期天数会按导入数据覆盖`)
   }
   return lines.join('\n')
 })

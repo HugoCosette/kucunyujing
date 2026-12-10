@@ -118,7 +118,8 @@ export async function readSalesLedgerShard(month) {
 
 /**
  * 写一个月分片。
- * origin：`import` = 真实数据（要上云、要计入缺天）；`seed` = 内置演示（不上云、不计缺口）。
+ * origin：`import` = 用户导入（要上云、走待上传队列）；`seed` = 内置历史（随包下发、云端只存一份）。
+ * 两者都是真实数据：判缺、日历、引擎一律按湖内全量算，区别只在「谁负责把它送到云端」。
  * dirty：本机已写、云端还没有 —— 待上传队列按这个标记续传。
  */
 async function writeSalesLedgerShard(month, rows, { origin = LEDGER_ORIGIN_IMPORT, dirty = true } = {}) {
@@ -142,7 +143,7 @@ async function writeSalesLedgerShard(month, rows, { origin = LEDGER_ORIGIN_IMPOR
     updatedAt: new Date().toISOString(),
   }
   await dbPut(STORE_SALES_LEDGER, record)
-  // 只有真实数据才上云：种子是每台设备各自灌的演示原料，推上去会把团队数据换成假数据。
+  // 导入写入的分片才走待上传队列；内置历史单独存 kucun_seed_shards，由一个只读资产负责上云。
   if (origin === LEDGER_ORIGIN_IMPORT) {
     // 队列落本机（IDB）：Worker 里也能写，主线程读得到，关页面/断网后下次接着推。
     await addLedgerQueueMonths([month])
@@ -182,7 +183,7 @@ async function writeIndex(entries) {
  * 同时给出「真实数据」与「待上传」两组口径 —— 多端一致性全靠它们：
  *   realEntries  判缺 / 报完备只看它（种子里那些天不算这个团队有数据）
  *   pendingMonths 本机有、云端还没收到的月份（>0 说明别的端现在还看不到）
- *   seedMonths   只用来提示「当前是演示原料」
+ *   seedMonths   内置历史月数（提示「这份湖里有多少是随包下发的」）
  */
 export async function readSalesLedgerSummary() {
   const entries = await readSalesLedgerIndex()
@@ -193,8 +194,8 @@ export async function readSalesLedgerSummary() {
   }
   const realEntries = entries.filter((entry) => ledgerOriginOf(entry) === LEDGER_ORIGIN_IMPORT)
   const pending = await readLedgerQueue()
-  // from / to / days 仍按湖内全量给（引擎、数据日回退基准都按「湖里有什么」看），
-  // 判缺另用 realEntries —— 两者混在一起正是两端缺天数各说各话的来源。
+  // from / to / days 按湖内全量给：内置历史与导入都是真实数据，引擎、判缺、数据日基准
+  // 一律看「湖里有什么」。realEntries 只用于同步（哪些月份要走待上传队列）。
   const days = daysOf(entries)
   const realDays = daysOf(realEntries)
   return {
@@ -273,7 +274,7 @@ export async function removeSalesLedgerMonth(month) {
  * 灌内置种子：只在湖为空（或主动恢复）时调用，分片结构与正常落湖完全一致。
  * 只写分片与索引，不动业务日 / 快照 / 导入态 —— 它只是把「过去一年」的原料搬进湖里。
  * 一律标 `origin: 'seed'`：**种子永远不上云、也不计入缺天**，否则每台设备各灌一份，
- * 云端会被演示数据污染，两端缺天数就会各说各话。
+ * 云端会被重复上传的副本污染，两端缺天数就会各说各话。
  */
 /**
  * 灌内置种子 → **写种子层**（STORE_SEED），不写湖。

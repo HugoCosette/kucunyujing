@@ -20,7 +20,7 @@ export const LEDGER_QUEUE_KEY = 'ledgerSyncQueue'
 /**
  * 分片来源：
  *   import = 真实导入（含为了导而回放出来的历史）→ 团队共有的数据，必须上云
- *   seed   = 内置演示种子 → 只给空库填原料，**永远不上云，也不计入缺天**
+ *   seed   = 内置历史（真实数据、随包下发）→ 不进待上传队列，由种子层单独同步
  */
 export const LEDGER_ORIGIN_IMPORT = 'import'
 export const LEDGER_ORIGIN_SEED = 'seed'
@@ -88,7 +88,7 @@ export function ledgerDaysOf(entries) {
 /**
  * 拉取云端分片时的月份合并规则：返回**要从本机删掉**的月份。
  *   云端有的月 → 以云端为准（不删，随后被 upsert 覆盖）
- *   云端没有的月 → 种子留着（演示兜底），真实数据跟随云端删除
+ *   云端没有的月 → 内置历史的月留着（本地基线），导入的月跟随云端删除
  * 之前是无条件清空本机湖：云端只有几个月真实数据时，会把 16 个月种子一起抹掉。
  */
 export function monthsToDrop(localEntries, cloudMonths) {

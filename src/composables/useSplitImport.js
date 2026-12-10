@@ -232,7 +232,7 @@ export function useSplitImport({ sourceImport }) {
       }
     } catch (error) {
       console.warn('补推明细湖失败', error)
-      ElMessage.warning('明细湖已存本机，补推云端失败：会自动重试，也可到「本机数据存储」点「重推明细湖」')
+      ElMessage.warning('明细湖已存本机，补推云端失败：会自动重试，也可到「数据与同步」点「重推导入数据」')
     }
   }
 

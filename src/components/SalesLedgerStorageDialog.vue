@@ -37,7 +37,7 @@ onMounted(async () => {
 const seedSummary = computed(() => {
   const one = seed.value
   if (!one) return ''
-  return `内置种子 ${one.from} ~ ${one.to} · ${Number(one.rowCount).toLocaleString('zh-CN')} 行 / ${one.months} 个月 · 含 ${one.ignoreDays} 天忽略`
+  return `内置历史 ${one.from} ~ ${one.to} · ${Number(one.rowCount).toLocaleString('zh-CN')} 行 / ${one.months} 个月 · 含 ${one.ignoreDays} 天忽略`
 })
 
 const rows = computed(() => {
@@ -305,13 +305,13 @@ watch(
         >
           {{ confirming === 'clear' ? '确认清空（影响所有人）' : '清空明细湖（回到内置）' }}
         </button>
-        <span class="storage-footer__hint">只清导入的明细（云端同步清），内置种子不动；清完按种子重算列表</span>
+        <span class="storage-footer__hint">只清导入的明细（云端同步清），内置历史不动；清完按内置历史重算列表</span>
         <button
           type="button"
           class="btn btn--sm"
           :class="{ 'is-confirming': confirming === 'fill' }"
           :disabled="busy || !seed"
-          title="只把种子里有、湖里没有的天写进去；已有天一行都不动（老库从 13 个月扩到 16 个月用）"
+          title="只把内置历史里有、湖里没有的天写进去；已有天一行都不动（老库从 13 个月扩到 16 个月用）"
           @click="requestFillEarlier"
         >
           {{ confirming === 'fill' ? '确认补入更早的历史' : '补入更早的历史' }}
@@ -321,7 +321,7 @@ watch(
           class="btn btn--sm"
           :class="{ 'is-confirming': confirming === 'restore' }"
           :disabled="busy || !seed"
-          title="丢掉导入过的明细，湖回到内置种子（所有人都会回到 2025-09 ~ 2026-12-02）"
+          title="丢掉导入过的明细，湖回到内置历史（所有人都会回到 2025-09 ~ 2026-12-02）"
           @click="requestRestore"
         >
           {{ confirming === 'restore' ? '确认恢复内置明细' : '恢复内置明细' }}

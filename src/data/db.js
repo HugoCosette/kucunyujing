@@ -9,7 +9,7 @@ export const STORE_SNAPSHOTS = 'snapshots'
 export const STORE_DOCUMENTS = 'documents'
 // 销售明细湖：按月分片存出入库明细的原样行，供清洗时回放（见 src/data/salesLedger.js）。
 export const STORE_SALES_LEDGER = 'salesLedger'
-// 内置种子：只读的 16 个月演示明细，**不是湖**。湖 = 种子 ⊕ 真实导入（data/seedLedger.js 合成）。
+// 内置种子：只读的 16 个月历史明细（真实数据，随包下发），**不是湖**。湖 = 种子 ⊕ 导入（data/seedLedger.js 合成）。
 // 分成两层的理由：同一个月只能有一行，真实数据一覆盖，种子版本就永久丢了 —— 那时「清空湖」
 // 只能回到空，回不到 2025-09~2026-12-02。
 export const STORE_SEED = 'seedLedger'

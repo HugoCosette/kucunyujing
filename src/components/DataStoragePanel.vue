@@ -74,17 +74,28 @@ const plannedCount = computed(
 const orderCount = computed(() => purchaseStore.orders.orders.length)
 const draftSkuCount = computed(() => Object.keys(purchaseStore.orders.drafts ?? {}).length)
 
-// 明细湖分两层：内置种子（只读）+ 真实导入。分开写，才看得出「现在这份日历是拿什么算的」。
+// 明细湖就是团队的真实数据，只分两个来源：内置历史（随包下发，团队共用一份）与用户导入。
+// 卡片直接报总量，有导入时补一句「导入 N 月」——不把内置那部分说成演示数据。
 const ledgerSummary = ref(null)
 const ledgerText = computed(() => {
   const one = ledgerSummary.value
-  if (!one || !one.months) return '未导入'
-  const layers = [`种子 ${one.seedMonths ?? 0} 月`]
-  if (one.realMonths) layers.push(`真实 ${one.realMonths} 月`)
+  if (!one || !one.months) return '待载入'
+  const imported = one.realMonths ? ` · 导入 ${one.realMonths} 月` : ''
   const pending = one.pendingMonths?.length ? ` · ${one.pendingMonths.length} 月待上传` : ''
-  return `${layers.join(' + ')} · ${one.rowCount.toLocaleString('zh-CN')} 行 · ${formatBytes(one.bytes)}${pending}`
+  return `${one.months} 个月 · ${one.rowCount.toLocaleString('zh-CN')} 行 · ${formatBytes(one.bytes)}${imported}${pending}`
 })
-const hasRealLedger = computed(() => Boolean(ledgerSummary.value?.realMonths))
+const ledgerHint = computed(() => {
+  const one = ledgerSummary.value
+  if (!one || !one.months) return '销售明细湖还没有数据：内置历史会在打开页面时自动载入'
+  const parts = [
+    `覆盖 ${one.from} ~ ${one.to}，共 ${one.months} 个月 / ${one.rowCount.toLocaleString('zh-CN')} 行`,
+  ]
+  if (one.seedMonths) parts.push(`其中 ${one.seedMonths} 个月是内置历史（随程序下发，团队共用一份）`)
+  if (one.realMonths) parts.push(`其中 ${one.realMonths} 个月来自导入`)
+  if (one.pendingMonths?.length) parts.push(`${one.pendingMonths.length} 个月还没传到云端`)
+  return parts.join('；')
+})
+const hasImportedLedger = computed(() => Boolean(ledgerSummary.value?.realMonths))
 
 async function loadLedgerSummary() {
   try {
@@ -218,12 +229,12 @@ async function handlePushLedger() {
   if (pushing.value) return
   pushing.value = true
   try {
-    // 全量重推真实分片（本机导过的月份）。种子不走这条路：它在 kucun_seed_shards 里只有一份，
-    // 由 ensureSalesLedgerSeed 负责上传，重推它只会白传 7 MB。
+    // 全量重推导入分片（本机导过的月份）。内置历史不走这条路：它在 kucun_seed_shards 里
+    // 团队只有一份，由种子层同步负责，重推它只会白传 7 MB。
     const result = await pushLedgerToCloud({ all: true })
     if (result.done) {
       ElMessage.success(
-        `已推送 ${result.months} 个月明细湖（${result.rows.toLocaleString('zh-CN')} 行）到云端，其它端刷新后即可看到`,
+        `已推送 ${result.months} 个月导入数据（${result.rows.toLocaleString('zh-CN')} 行）到云端，其它端刷新后即可看到`,
       )
     } else {
       ElMessage.warning('明细湖还在上传，会自动续传（关页面也不会丢，下次打开接着推）')
@@ -238,15 +249,15 @@ async function handlePushLedger() {
 
 /**
  * 团队级清空：所有人回到内置明细。
- *   1. 本机湖重建成纯种子（不动种子层，它只读）；
- *   2. 用「种子湖 + 上次的分表快照（库存 / 生产 / 欠货）」重算一遍，列表也回到种子状态；
- *   3. 重算完成后才清云端真实分片 —— 各端刷新时看到的就是「种子湖 + 新快照」。
+ *   1. 本机湖重建成纯内置历史（不动种子层，它只读）；
+ *   2. 用「内置历史湖 + 上次的分表快照（库存 / 生产 / 欠货）」重算一遍，列表也回到内置状态；
+ *   3. 重算完成后才清云端导入分片 —— 各端刷新时看到的就是「内置历史湖 + 新快照」。
  */
 async function handleClearTeam() {
   if (clearingTeam.value || backfill.progress.running) return
   try {
     await ElMessageBox.confirm(
-      '会清空云端销售明细湖里全部导入的数据，所有同事都会回到 2025-09 ~ 2026-12-02 的内置明细，并按内置明细重算备货列表。内置种子本身不受影响，之后导入三张分表即可覆盖。确定继续？',
+      '会清空云端销售明细湖里由导入写入的数据，所有同事刷新后都会回到内置历史明细（2025-09 ~ 2026-12-02），并按它重算备货列表。内置历史是团队共用的只读数据，不会被删除；之后导入三张分表即可覆盖同期数据。确定继续？',
       '清空销售湖（影响所有人）',
       { type: 'warning', confirmButtonText: '清空并回到内置', cancelButtonText: '取消' },
     )
@@ -302,7 +313,7 @@ async function handleClearTeam() {
           <span class="storage-card__label">分订单</span>
           <strong class="storage-card__value">{{ orderCount }} 张 · 草稿 {{ draftSkuCount }} 个 SKU</strong>
         </div>
-        <div class="storage-card">
+        <div class="storage-card" :title="ledgerHint">
           <span class="storage-card__label">销售明细湖</span>
           <strong class="storage-card__value">{{ ledgerText }}</strong>
         </div>
@@ -324,11 +335,11 @@ async function handleClearTeam() {
           v-if="cloudEnabled"
           type="button"
           class="btn btn--sm"
-          :disabled="pushing || !hasRealLedger"
-          :title="'把本机明细湖的分片与索引重新推到云端（多端缺天数不对时用）'"
+          :disabled="pushing || !hasImportedLedger"
+          :title="'把本机导入的月份重新推到云端（内置历史在云端只有一份，不需要重推）'"
           @click="handlePushLedger"
         >
-          {{ pushing ? '推送中…' : '重推明细湖' }}
+          {{ pushing ? '推送中…' : '重推导入数据' }}
         </button>
         <button
           v-if="cloudEnabled"
@@ -355,7 +366,7 @@ async function handleClearTeam() {
           <span class="storage-block__hint">切回只回滚导入的库存与销售表，需安排和订单不动</span>
         </div>
         <p v-if="!summary.snapshots.length" class="form__note">
-          还没有导入过数据（当前显示的是演示种子数据）。
+          还没有导入记录。当前用的是内置历史明细（随程序下发、团队共用一份，可直接当基线），导入总表后按自己的数据出报表。
         </p>
         <ul v-else class="snapshot-list">
           <li

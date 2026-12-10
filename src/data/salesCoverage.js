@@ -208,7 +208,7 @@ export async function refreshSalesCoverage({ systemDay = localDateKey(), dataDat
     }
     salesCoverage.value = {
       ...next,
-      // 多端一致性状态：本机待上传多少月、只有种子的月份有多少
+      // 多端一致性状态：本机待上传多少月、内置历史（随包下发的真实数据）多少月、导入多少月
       pendingMonths: (summary.pendingMonths ?? []).length,
       seedMonths: summary.seedMonths ?? 0,
       realMonths: summary.realMonths ?? next.months,

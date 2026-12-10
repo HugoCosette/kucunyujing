@@ -6,7 +6,7 @@ import { flushLedgerQueue } from './salesLedger.js'
 import { getOrders, setOrdersRuntime } from '@/purchase/persistence.js'
 
 // 启动顺序：先把本机数据读回内存，再挂载应用 —— 这样首屏就是「上次的库存 + 需安排 + 订单」，
-// 不需要再导入一次；本机没有数据时保持原有行为（演示种子数据）。
+// 不需要再导入一次；本机没有数据时保持原有行为（内置历史明细）。
 
 function stampOf(document) {
   const stamp = Date.parse(document?.updatedAt ?? '')

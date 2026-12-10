@@ -574,7 +574,7 @@ async function reloadFromCloud() {
     unwrap(await cloud.database.rpc('kucun_read_state')),
     unwrap(await cloud.database.from('kucun_snapshots').select('*')),
     unwrap(await cloud.database.from('kucun_shards').select('*')),
-    // 种子层：只读的 16 个月演示明细。与真实分片分开两张表 —— 清空数据只清真实的，
+    // 种子层：只读的 16 个月内置历史明细。与导入分片分开两张表 —— 清空数据只清导入的，
     // 种子永远在，任何时候都能把湖重建回 2025-09~2026-12-02。
     unwrap(await cloud.database.from('kucun_seed_shards').select('*')),
     unwrap(await cloud.database.from('kucun_blobs').select('kind,id,seq,chunk')),
@@ -869,7 +869,7 @@ async function flushLedgerSoon() {
  * 云端明细湖已经有哪几个月。
  *
  * 用途：把本机种子补成云端底稿时，只能补云端没有的月 ——
- * 已有月可能是别的端真实导入的数据，拿演示种子覆盖等于篡改。
+ * 已有月可能是别的端导入的数据，拿内置历史覆盖等于篡改。
  */
 export async function listCloudLedgerMonths() {
   if (!cloudEnabled) return []
@@ -886,7 +886,7 @@ export async function listCloudLedgerMonths() {
  * 云端还没有种子时，把本机种子层传上去（整个部署只做一次）。
  *
  * 种子是团队资产、只读：上传后所有端都从 kucun_seed_shards 读同一份，
- * 不再「每台设备各自灌一份演示数据」——那正是各端日历对不上的源头。
+ * 不再「每台设备各自灌一份副本」——那正是各端日历对不上的源头。
  */
 export async function uploadSeedIfEmpty() {
   if (!cloudEnabled) return 0
