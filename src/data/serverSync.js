@@ -26,7 +26,7 @@ export async function applyServerSnapshot(data, stores) {
   const { inventory, purchase } = stores ?? {}
   if (!inventory || !purchase) return
 
-  // 别人导入了新事实层：本端内存里还是旧快照，整页重开最稳（避免半套状态）。
+  // 别人导入了新事实层 / 清空了工作区：本端内存里还是旧数据，整页重开最稳。
   // 自己刚提交的那次不刷新，免得把「导入成功」的提示打断。
   const factVersion = Number(data.workspace?.factVersion ?? 0)
   if (appliedFactVersion === null) {
@@ -114,6 +114,15 @@ function scheduleSync() {
 export function connectServerEvents(stores) {
   targets = stores
   if (!isServerMode || source || typeof EventSource === 'undefined') return
+  // 先记住当前事实版本：否则「另一端点清空/导入」时本端 appliedFactVersion 还是 null，
+  // 第一次事件只会被当成初始值记下来，不会触发重载。
+  void loadServerRepo()
+    .then((data) => {
+      if (appliedFactVersion === null) {
+        appliedFactVersion = Number(data.workspace?.factVersion ?? 0)
+      }
+    })
+    .catch(() => {})
   source = new EventSource('/api/v1/events')
   source.addEventListener('change', (event) => {
     let payload = null
