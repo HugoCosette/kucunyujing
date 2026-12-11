@@ -21,14 +21,14 @@ export function seedAvailable() {
   return fs.existsSync(seedMetaPath())
 }
 
-/** 工作区是不是「空的」：没快照、没分片、没导入态 */
+/** 工作区是不是「空的」：没有快照、也没有导入态。
+ *  不看湖分片：清空后湖会先装种子湖，这时仍然要能把种子快照装上。 */
 export function isWorkspaceEmpty(workspaceId = env.workspaceId) {
   const workspace = getWorkspace()
   if (!workspace || workspace.active_snapshot_id) return false
   const count = (sql) => db.prepare(sql).get(workspaceId).c
   return (
     count('SELECT count(*) c FROM snapshots WHERE workspace_id = ?') === 0 &&
-    count('SELECT count(*) c FROM ledger_shards WHERE workspace_id = ?') === 0 &&
     count("SELECT count(*) c FROM documents WHERE workspace_id = ? AND key = 'importState'") === 0
   )
 }
