@@ -12,6 +12,7 @@ import {
   saveManualSkus,
   saveProfiles,
 } from '@/stocking'
+import { newProfileId } from '@/purchase/ids.js'
 
 // 配置以「方案文件」为单位：一个文件里有多套方案，同一时刻只有 activeProfileId 生效。
 // 主面板、销售表、SKU 弹窗与两个配置页读到的都是当前方案的配置，切换方案即全站生效。
@@ -70,7 +71,7 @@ export const useStockingConfigStore = defineStore('stocking-config', () => {
 
   async function duplicateProfile(name) {
     const active = getActiveProfile(profileFile.value)
-    const id = `profile-${Date.now().toString(36)}`
+    const id = newProfileId()
     const used = new Set(profileFile.value.profiles.map((profile) => profile.name))
     const base = String(name ?? '').trim() || `${active.name} 副本`
     let finalName = base

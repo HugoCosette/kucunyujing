@@ -1,11 +1,12 @@
 import fileManual from './manualSkus.json'
+import { readSettingText, writeSettingText } from '@/data/repo.js'
 import { AUTO_OVERRIDE_MODE_ID } from './constants.js'
 import { normalizeConfig } from './validate.js'
 
 // 手动清单：唯一标识 → { modeId, coefficients }。
-// 它描述"人对商品的长期决定"，所以独立成文件，跨导入、跨刷新都有效。
+// 它描述"人对商品的长期决定"，所以独立成一份数据，跨导入、跨刷新都有效；
+// 写入走 repo 的 settings 段（本机 localStorage / 服务端文档），源文件只是默认值。
 export const MANUAL_FILE_NAME = 'manualSkus.json'
-export const MANUAL_SAVE_ENDPOINT = '/__stocking-manual/save'
 export const MANUAL_STORAGE_KEY = 'stocking-manual:v1'
 
 let currentManual = null
@@ -62,7 +63,7 @@ export function normalizeManualSkus(manual, config) {
 
 function readCache() {
   try {
-    const raw = window.localStorage.getItem(MANUAL_STORAGE_KEY)
+    const raw = readSettingText(MANUAL_STORAGE_KEY)
     if (!raw) return null
     const parsed = JSON.parse(raw)
     return { ...parsed, updatedAt: parsed?.updatedAt }
@@ -73,11 +74,7 @@ function readCache() {
 }
 
 function writeCache(manual) {
-  try {
-    window.localStorage.setItem(MANUAL_STORAGE_KEY, JSON.stringify(manual))
-  } catch (error) {
-    console.warn('Failed to cache manual skus', error)
-  }
+  writeSettingText(MANUAL_STORAGE_KEY, JSON.stringify(manual))
 }
 
 function stampOf(manual) {
@@ -97,23 +94,7 @@ export function loadManualSkus(config) {
   return currentManual
 }
 
-async function writeManualFile(manual) {
-  if (!import.meta.env.DEV) return false
-
-  try {
-    const response = await fetch(MANUAL_SAVE_ENDPOINT, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: `${JSON.stringify(manual, null, 2)}\n`,
-    })
-    return response.ok
-  } catch (error) {
-    console.warn('Failed to write manual skus file', error)
-    return false
-  }
-}
-
-// 保存：先更新运行时与本地缓存，开发态再写回 src/stocking/manualSkus.json。
+// 保存：更新运行时并写入 repo 的 settings 段；written 恒为 false（不再回写源文件）。
 export async function saveManualSkus(manual, config) {
   const next = normalizeManualSkus(
     { ...manual, updatedAt: new Date().toISOString() },
@@ -121,8 +102,7 @@ export async function saveManualSkus(manual, config) {
   )
   currentManual = next
   writeCache(next)
-  const written = await writeManualFile(next)
-  return { manual: next, written }
+  return { manual: next, written: false }
 }
 
 export function setManualRuntime(manual, config) {

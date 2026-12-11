@@ -1,18 +1,19 @@
 import fileProfiles from './config.json'
+import { readSettingText, writeSettingText } from '@/data/repo.js'
 import { createDefaultConfig } from './defaults.js'
 import { getActiveProfile, normalizeConfig, normalizeProfileFile } from './validate.js'
 
-// 配置文件是唯一真相：开发态保存会直接写回磁盘，部署后的静态站点写不了盘则退化为本地缓存。
+// 配置文件是默认值（随版本发布），运行时的改动走 repo 的 settings 段：
+// 本机模式写 localStorage，服务端模式写服务端文档。文件本身不再被开发态改写。
 // 文件内有多套「配置方案」，同一时刻只有 activeProfileId 生效。
 export const CONFIG_FILE_NAME = 'stockingConfig.json'
-export const CONFIG_SAVE_ENDPOINT = '/__stocking-config/save'
 export const CONFIG_STORAGE_KEY = 'stocking-config:v4'
 
 let currentProfiles = null
 
 function readCache() {
   try {
-    const raw = window.localStorage.getItem(CONFIG_STORAGE_KEY)
+    const raw = readSettingText(CONFIG_STORAGE_KEY)
     if (!raw) return null
     return normalizeProfileFile(JSON.parse(raw))
   } catch (error) {
@@ -22,11 +23,7 @@ function readCache() {
 }
 
 function writeCache(profiles) {
-  try {
-    window.localStorage.setItem(CONFIG_STORAGE_KEY, JSON.stringify(profiles))
-  } catch (error) {
-    console.warn('Failed to cache stocking config', error)
-  }
+  writeSettingText(CONFIG_STORAGE_KEY, JSON.stringify(profiles))
 }
 
 function stampOf(profiles) {
@@ -76,29 +73,13 @@ export function setConfigRuntime(config) {
   return getConfig()
 }
 
-async function writeProfilesFile(profiles) {
-  if (!import.meta.env.DEV) return false
-
-  try {
-    const response = await fetch(CONFIG_SAVE_ENDPOINT, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: `${JSON.stringify(profiles, null, 2)}\n`,
-    })
-    return response.ok
-  } catch (error) {
-    console.warn('Failed to write stocking config file', error)
-    return false
-  }
-}
-
-// 保存：先更新运行时与本地缓存，开发态再写回 src/stocking/config.json。
+// 保存：更新运行时并写入 repo 的 settings 段（本机是 localStorage，服务端是服务端文档）。
+// written 恒为 false —— 开发态不再回写 config.json；保留字段是为了不打断既有调用方。
 export async function saveProfiles(profiles) {
   const next = normalizeProfileFile({ ...profiles, updatedAt: new Date().toISOString() })
   currentProfiles = next
   writeCache(next)
-  const written = await writeProfilesFile(next)
-  return { profiles: next, config: getActiveProfile(next).config, written }
+  return { profiles: next, config: getActiveProfile(next).config, written: false }
 }
 
 // 兼容旧调用：把单份配置写进当前激活方案。

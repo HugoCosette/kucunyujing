@@ -8,8 +8,9 @@
   "scripts": {
     "dev": "vite --open",
     "build": "vite build",
+    "build:server": "vite build --base=/",
     "preview": "vite preview",
-    "test": "node tests/unit/core-logic.test.mjs"
+    "test": "node tests/unit/core-logic.test.mjs && node tests/unit/repo-contract.test.mjs"
   },
   "dependencies": {
     "echarts": "^6.1.0",

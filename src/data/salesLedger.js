@@ -1,12 +1,16 @@
 import { gunzipSync, gzipSync, strFromU8, strToU8 } from 'fflate'
 import { SALES_LEDGER_FIELDS, cellText } from '@/cleaning/engine'
-import { STORE_SALES_LEDGER, dbClear, dbDelete, dbGet, dbGetAll, dbPut } from './db.js'
 import {
   DOC_KEY_SALES_LEDGER_IGNORE,
   DOC_KEY_SALES_LEDGER_INDEX,
+  clearLedgerShards,
   deleteDocument,
+  deleteLedgerShard,
+  listLedgerShards,
   readDocument,
+  readLedgerShard,
   writeDocument,
+  writeLedgerShard,
 } from './repo.js'
 
 // 销售明细湖：把「出入库明细」的原样行按月分片存下来，清洗时回放，等价于「当天导了一整年」。
@@ -65,7 +69,7 @@ function sortEntries(entries) {
 
 /** 索引缺失或损坏时以分片为准重建：分片头部就带 days / minDay / maxDay，不用解压正文。 */
 async function rebuildIndex() {
-  const records = await dbGetAll(STORE_SALES_LEDGER)
+  const records = await listLedgerShards()
   const entries = sortEntries((records ?? []).map(toEntry))
   if (entries.length) {
     await writeDocument(DOC_KEY_SALES_LEDGER_INDEX, {
@@ -93,7 +97,7 @@ export async function readSalesLedgerIndex() {
 export async function readSalesLedgerShard(month) {
   if (!month) return null
   try {
-    const record = await dbGet(STORE_SALES_LEDGER, month)
+    const record = await readLedgerShard(month)
     if (!record) return null
     let rows = []
     if (record.rows) {
@@ -129,7 +133,7 @@ async function writeSalesLedgerShard(month, rows) {
     bytes: bytes.length,
     updatedAt: new Date().toISOString(),
   }
-  await dbPut(STORE_SALES_LEDGER, record)
+  await writeLedgerShard(record)
   return toEntry(record)
 }
 
@@ -160,7 +164,7 @@ export async function readSalesLedgerSummary() {
 }
 
 export async function clearSalesLedger() {
-  await dbClear(STORE_SALES_LEDGER)
+  await clearLedgerShards()
   // 索引是 documents 里的一份文档，不能拿它当 store 名删（dbDelete 第一个参数是 store）。
   await deleteDocument(DOC_KEY_SALES_LEDGER_INDEX)
 }
@@ -169,7 +173,7 @@ export async function clearSalesLedger() {
  *  只影响之后的回放，页面上的数字要等下次重算才变。 */
 export async function removeSalesLedgerMonth(month) {
   if (!month) return null
-  await dbDelete(STORE_SALES_LEDGER, month)
+  await deleteLedgerShard(month)
   const entries = await readSalesLedgerIndex()
   return writeIndex(entries.filter((entry) => entry.month !== month))
 }
@@ -405,7 +409,7 @@ export function createSalesLedgerSession() {
           const kept = (shard?.rows ?? []).filter((values) => !newDays.has(values[DAY_INDEX]))
           const rows = [...kept, ...addedRows]
           if (!rows.length) {
-            await dbDelete(STORE_SALES_LEDGER, month)
+            await deleteLedgerShard(month)
             next.delete(month)
             continue
           }
@@ -414,7 +418,7 @@ export function createSalesLedgerSession() {
 
         for (const month of [...next.keys()]) {
           if (month >= keepFrom) continue
-          await dbDelete(STORE_SALES_LEDGER, month)
+          await deleteLedgerShard(month)
           next.delete(month)
         }
 

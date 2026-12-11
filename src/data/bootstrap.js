@@ -1,5 +1,4 @@
-import { isIndexedDbAvailable } from './db.js'
-import { DOC_KEY_ORDERS, readDocument, writeDocument } from './repo.js'
+import { DOC_KEY_ORDERS, isIndexedDbAvailable, readDocument, writeDocument } from './repo.js'
 import { hydrateFromStorage, requestPersistence } from './persistence.js'
 import { ensureSalesLedgerSeed } from './salesLedgerSeed.js'
 import { getOrders, setOrdersRuntime } from '@/purchase/persistence.js'
@@ -41,6 +40,7 @@ export async function bootstrapPersistence() {
     const hydrated = await hydrateFromStorage()
     // 内置明细湖种子：湖空时异步灌一次，不阻塞首屏（完成后自己刷新日期清单）。
     void ensureSalesLedgerSeed()
+    // hydrated.prime 交给 main.js 在挂载前放进 store：数据层不 import store，避免反向依赖。
     return { supported: true, ...hydrated }
   } catch (error) {
     console.warn('读取本机持久化数据失败，先用默认数据启动', error)

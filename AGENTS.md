@@ -10,7 +10,7 @@
 | --- | --- |
 | 开发服务器 | `npm run dev` |
 | 构建（改完至少过这一步） | `npm run build` |
-| 核心逻辑单测（零依赖，CI 必跑） | `npm test` |
+| 核心逻辑 + repo 契约单测（零依赖，CI 必跑） | `npm test` |
 | 预览构建产物 | `npm run preview` |
 | 备货口径自检（校验当前方案 + 跑样例断言，不符即非零退出） | `node tools/checks/check-stocking.mjs` |
 | 销售明细湖自检（清单 / 忽略 / 并入幂等 / 数据日上限 / 存 16 算 13 / 种子灌入 / 补入更早历史 / 缺出码率 / 导出 / 快照往返） | `node tools/checks/check-ledger.mjs` |
@@ -51,7 +51,7 @@
 5. **同一批货只能算一次**：预计库存的「在途」只来自 `src/purchase/inTransit.js`（`在途 = 生产中（排期快照未回货） + 今日已下单（当前业务日确认、未登记到货）`）。排期表是当日快照，回仓当天就从导出里消失、同时进库存结存表，**不要再恢复回货明细分表或「排单累计 − 回货累计」的流水相消，也不要恢复切换日基线**；但允许保留上一份排期明细（快照里的 `productionRows`）做按行比对，它不是回货流水。业务日 = 导入数据日 + 1（排期「下单日期」最大值，缺列退回明细「做账日期」），不读系统时间；累计下单只留在订单流水（已到仓判据 / 订单详情入口），主面板不展示；数据日确认的分订单没进下个数据日的排期即自动作废。**在仓只来自库存结存表，不与出入库明细勾稽**（调拨 / 领用 / 盘亏 / 线下发货不在明细里），所以预计库存会「无缘无故」跳一下——这是口径本身，不许加对账、基线或补偿去"修"它（见 [滚动备货策略.md](./docs/specs/滚动备货策略.md) 口径 5 与边界）。
 6. **「删除」是屏蔽**：写 `src/stocking/hiddenSkus.json`，源表与销售数据不动，解除在 `/hidden`。
 7. **跨导入一律按 `skuId` 关联**：需安排 / 撤销快照存 `meta.workspace`，分订单以唯一标识为键；不要用行 `id`（导入后会重排）。
-8. **业务数据只经 `src/data/` 一层**：页面与 store 不直连 IndexedDB；设置类（下单设置 / 备货方案 / 手动清单 / 屏蔽清单）仍走 localStorage + 开发态写回 JSON，不要挪进 IndexedDB。
+8. **业务数据只经 `src/data/` 一层**：页面与 store 不直连 IndexedDB；`repo.js` 是七段契约（meta / documents / snapshots / ledger / settings / storage / events），只有 `indexedDbRepo.js` 可以 import `db.js`。设置类（下单设置 / 备货方案 / 手动清单 / 屏蔽清单）仍存 localStorage，但一律走 `repo.settings`，**不要再加开发态写回 `src/*.json`**，也不要挪进 IndexedDB。
 9. **不重复造第二份**：列表页不新增第二套表头（下单历史是单表头 + 批次分组带）；待下单列表直接由需安排（`planned > 0`）派生、采购状态组「已下单 / 已到仓」由在途判据得出；SKU 弹窗主面板与销售表共用；新页面导出用 `src/utils/xlsxWrite.js` 的 `saveWorkbook()`。
 10. **改口径必须同步文档**：改清洗字段 / 单位 → 数据清洗规则.md；改模式 / 系数 / 评分 → 模式与系数设置.md；改下单 / 缸 / 到货 → 采购下单流程.md；改导入 / 持久化 / 种子 → 数据持久化方案.md；改面板交互 → 前端视图与交互.md。改清洗或模式口径时**提醒用户核对模式区间、系数与预警**。
 
@@ -73,7 +73,7 @@
 | `tools/cleaning/` | 清洗引擎 `engine.mjs` + 命令行 `clean-merge.js` + 种子构建 `build-ledger-seed.mjs` + `cache/` 字典 + `data/` 原始表；自包含目录，可单独复制走，不参与网页构建但**不要删除或改名** |
 | `tools/checks/` | 口径自检：`check-stocking.mjs`（备货）、`check-ledger.mjs`（销售明细湖）、`check-production-diff.mjs`（生产中按行比对）；只断言不落盘，任意目录可跑 |
 | `tools/demo-data/` | 造数与演示数据生成器（`simulate-*` / `build-real-rolling-demo`），读 `../cleaning/data` 与 `src/` 口径，写 `demo-data/output/` 或 `docs/测试数据/`；自带 `package.json` |
-| `tests/` | `unit/core-logic.test.mjs`：核心逻辑断言（零依赖，`npm test`，CI 必跑）；改口径后先跑它，再跑 `tools/checks/*` |
+| `tests/` | `unit/core-logic.test.mjs`：核心逻辑断言；`unit/repo-contract.test.mjs`：repo 契约（结构 + 行为 + 只有 `indexedDbRepo` 可碰 `db.js`）。两套都零依赖，`npm test` 一起跑，CI 必跑；改口径后先跑它，再跑 `tools/checks/*` |
 | `docs/` | 入口见 [`docs/README.md`](./docs/README.md)：`specs/` 是各域口径（**以它为准**）、`guides/` 是给人读的功能指南（业务与数据流，不含公式，**不是事实源**）、`架构图.md` 是模块全景、`需求文档/` 是现行与近期需求（状态见其 README，**不是事实源**）、`reports/` 是一次性汇报与版本对比、`archive/需求文档/` 是已被取代的原文（1.1~1.6，**不要当现状读**）。演示数据的 Excel **一律不入库**，用 `tools/demo-data/` 生成剧本：`滚动导入演示2.0/` 是 16 个纯模拟 SKU × 9 天的教学数据（场景 A/B 阶梯、场景 C 六色覆盖外单 / 没下成 / 少排 / 多排 / 分批 / 新老交替），`滚动导入-真实11月/` 是真实 12 个月销售 + 反推结存 + 剧本排期的 10 天（数据日 11-23 → 12-02，12 个演员 SKU） |
 
 ## 3. 最容易被改错的几件事

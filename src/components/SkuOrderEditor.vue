@@ -17,6 +17,7 @@ import {
 } from '@/purchase'
 import { formatQuantity } from '@/utils/inventory'
 import { QUANTITY_MAX, vQuantityDigits } from '@/utils/quantityInput'
+import { newDraftEntryId } from '@/purchase/ids.js'
 
 // 单个 SKU 的分订单编辑器：采购下单页按需安排拆单时使用，缸规则换算也在这里。
 // 染厂来自「下单设置」里该 SKU 的可选染厂，允许临时手输（不回写设置）；
@@ -163,7 +164,7 @@ function addEntry() {
   updateEntries([
     ...props.modelValue,
     {
-      id: `so-${Date.now().toString(36)}-${props.modelValue.length + 1}`,
+      id: newDraftEntryId(props.modelValue.length + 1),
       ...factory,
       assignee: previous?.assignee || assigneeOptions.value[0] || '',
       quantityMode: useVat ? 'vat' : 'kg',

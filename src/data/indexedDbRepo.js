@@ -6,41 +6,37 @@ import {
   dbClear,
   dbDelete,
   dbGet,
+  dbGetAll,
   dbPut,
   isIndexedDbAvailable,
 } from './db.js'
+import {
+  DOC_KEY_CLEANING_DICTIONARY,
+  DOC_KEY_IMPORT_DIFF,
+  DOC_KEY_IMPORT_STATE,
+  DOC_KEY_ORDERS,
+  DOC_KEY_SALES_LEDGER_IGNORE,
+  DOC_KEY_SALES_LEDGER_INDEX,
+  DOC_KEY_SPLIT_SOURCE_SNAPSHOT,
+  META_KEY_SNAPSHOT_INDEX,
+  META_KEY_WORKSPACE,
+} from './repoKeys.js'
 
-// 阶段一（本机 IndexedDB）的实现。对外只暴露「文档 / 快照 / 元信息」三类读写，
+// 阶段一（本机 IndexedDB）的适配器：实现 repo 契约里的「元信息 / 文档 / 快照 / 明细湖分片 / 设置」几段。
 // 页面与 store 一律通过 repo.js 调用，换成阶段二的 HTTP 实现时调用方不用改。
 
-export const META_KEY_WORKSPACE = 'workspace'
-export const META_KEY_SNAPSHOT_INDEX = 'snapshots'
-
-// 订单与草稿体积最大，单独成一份文档；设置类（下单设置 / 备货方案 / 手动清单 / 屏蔽清单）
-// 仍是小体量，继续走 localStorage，只在「导出全部数据」时一起打包。
-export const DOC_KEY_ORDERS = 'purchaseOrders'
-
-// 导入状态：只记最后一次结算日期（YYYY-MM-DD），防止同一天重复导入时把已进排期的单再判一次作废。
-export const DOC_KEY_IMPORT_STATE = 'importState'
-
-// 「SKU 数据变动」：每次导入后跟上一份比出来的差异（只留变动的行 + 汇总）。
-// 这是报表而不是事实层，独立一份文档，不进快照、不随快照回滚。
-export const DOC_KEY_IMPORT_DIFF = 'importDiff'
-
-// 清洗字典的本机覆盖：设置页单独导入产品资料 / 出码率后写入，优先于随代码发布的内置字典。
-export const DOC_KEY_CLEANING_DICTIONARY = 'cleaningDictionary'
-
-// 销售明细湖的分片索引：每片一个月，只存元信息（行数 / 有行的日 / 首末日 / 体积），
-// 日期清单与「补入 / 覆盖」核对靠它秒算，不用解压任何分片。分片本身在 salesLedger store 里。
-export const DOC_KEY_SALES_LEDGER_INDEX = 'salesLedgerIndex'
-
-// 缺天忽略清单：只压「日期监测清单」的告警（春节等连续休假确实没有出库），
-// 不进清洗引擎、不从统计窗口里剔除，有数据的天自动失效。
-export const DOC_KEY_SALES_LEDGER_IGNORE = 'salesLedgerIgnore'
-
-// 分表快照：正常导入成功后把「库存结存 / 欠货 / 生产排单」的原始行留一份，
-// 补导（只有历史明细、没有当天分表）时用它凑齐 5 张表的输入重跑引擎。
-export const DOC_KEY_SPLIT_SOURCE_SNAPSHOT = 'splitSourceSnapshot'
+// 键名定义在 repoKeys.js（两个适配器共用），这里再导出一份，保持既有 import 路径可用。
+export {
+  DOC_KEY_CLEANING_DICTIONARY,
+  DOC_KEY_IMPORT_DIFF,
+  DOC_KEY_IMPORT_STATE,
+  DOC_KEY_ORDERS,
+  DOC_KEY_SALES_LEDGER_IGNORE,
+  DOC_KEY_SALES_LEDGER_INDEX,
+  DOC_KEY_SPLIT_SOURCE_SNAPSHOT,
+  META_KEY_SNAPSHOT_INDEX,
+  META_KEY_WORKSPACE,
+}
 
 export { isIndexedDbAvailable }
 
@@ -104,6 +100,60 @@ export async function deleteSnapshot(id) {
   await dbDelete(STORE_SNAPSHOTS, id)
   const index = (await listSnapshots()).filter((entry) => entry.id !== id)
   await writeMeta(META_KEY_SNAPSHOT_INDEX, index)
+}
+
+// ---- 明细湖分片：一片一个月，正文是 gzip 字节 ----
+// 压缩、索引、裁剪这些口径都在 salesLedger.js；这里只做原样读写，好让服务端实现只换这一层。
+
+export async function listLedgerShards() {
+  return (await dbGetAll(STORE_SALES_LEDGER)) ?? []
+}
+
+export function readLedgerShard(month) {
+  return month ? dbGet(STORE_SALES_LEDGER, month) : Promise.resolve(null)
+}
+
+export async function writeLedgerShard(record) {
+  await dbPut(STORE_SALES_LEDGER, record)
+  return record
+}
+
+export function deleteLedgerShard(month) {
+  return month ? dbDelete(STORE_SALES_LEDGER, month) : Promise.resolve()
+}
+
+export function clearLedgerShards() {
+  return dbClear(STORE_SALES_LEDGER)
+}
+
+// ---- 设置段 ----
+// 本机实现就是 localStorage；服务端实现在 bootstrap 时把服务端文档预载成内存缓存，
+// 所以读取保持同步，调用方（loadSettings / loadProfiles / loadManualSkus ...）不用改成 await。
+
+export function readSettingText(key) {
+  try {
+    return window.localStorage.getItem(key)
+  } catch {
+    return null
+  }
+}
+
+export function writeSettingText(key, text) {
+  try {
+    window.localStorage.setItem(key, text)
+    return true
+  } catch (error) {
+    console.warn(`Failed to cache ${key}`, error)
+    return false
+  }
+}
+
+export function removeSettingText(key) {
+  try {
+    window.localStorage.removeItem(key)
+  } catch {
+    // 隐私模式下 localStorage 可能不可用，忽略即可。
+  }
 }
 
 export async function clearAll() {

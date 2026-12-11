@@ -22,6 +22,7 @@ import { ElMessage } from 'element-plus'
 import App from './App.vue'
 import router from './router'
 import { bootstrapPersistence } from './data/bootstrap'
+import { primeInventoryState } from './stores/inventory'
 
 const app = createApp(App)
 
@@ -35,6 +36,8 @@ bootstrapPersistence()
     return { failed: error }
   })
   .then((result) => {
+    // 首屏直接用读回来的库存 / 需安排 / 导入状态，不先渲染一遍演示种子。
+    if (result?.prime) primeInventoryState(result.prime)
     app.use(router)
     app.mount('#app')
     if (result?.failed) {

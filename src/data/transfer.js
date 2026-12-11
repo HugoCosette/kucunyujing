@@ -1,20 +1,20 @@
 import {
   DOC_KEY_IMPORT_STATE,
   DOC_KEY_ORDERS,
-  clearAll,
-  isIndexedDbAvailable,
-  readDocument,
-  readSnapshot,
-  writeDocument,
-  writeSnapshot,
-} from './repo.js'
-import { STORE_SALES_LEDGER, dbClear, dbGetAll, dbPut } from './db.js'
-import { flushWorkspace, getWorkspace, setWorkspaceRecord } from './persistence.js'
-import {
   DOC_KEY_SALES_LEDGER_IGNORE,
   DOC_KEY_SALES_LEDGER_INDEX,
   DOC_KEY_SPLIT_SOURCE_SNAPSHOT,
-} from './indexedDbRepo.js'
+  clearAll,
+  clearLedgerShards,
+  isIndexedDbAvailable,
+  listLedgerShards,
+  readDocument,
+  readSnapshot,
+  writeDocument,
+  writeLedgerShard,
+  writeSnapshot,
+} from './repo.js'
+import { flushWorkspace, getWorkspace, setWorkspaceRecord } from './persistence.js'
 import {
   readCleaningDictionaryOverride,
   writeCleaningDictionaryOverride,
@@ -98,7 +98,7 @@ export async function exportAllData() {
   const workspace = getWorkspace()
   const snapshot = workspace.activeSnapshotId ? await readSnapshot(workspace.activeSnapshotId) : null
   // 明细湖分片本身已经是 gzip 字节，base64 一层就能装进 JSON（13 个月约 7–9 MB）。
-  const ledgerShards = (await dbGetAll(STORE_SALES_LEDGER)).map((record) => ({
+  const ledgerShards = (await listLedgerShards()).map((record) => ({
     ...record,
     rows: toBase64(record.rows ?? new Uint8Array()),
   }))
@@ -144,9 +144,9 @@ export async function importAllData(text) {
 
   // 明细湖：先清再写，避免旧分片残留（分片按月份为键，不清的话没被覆盖的月份会留着）。
   if (payload.salesLedger) {
-    await dbClear(STORE_SALES_LEDGER)
+    await clearLedgerShards()
     for (const shard of payload.salesLedger.shards ?? []) {
-      await dbPut(STORE_SALES_LEDGER, { ...shard, rows: fromBase64(shard.rows) })
+      await writeLedgerShard({ ...shard, rows: fromBase64(shard.rows) })
     }
     if (payload.salesLedger.index) {
       await writeDocument(DOC_KEY_SALES_LEDGER_INDEX, payload.salesLedger.index)

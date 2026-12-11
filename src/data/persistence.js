@@ -22,7 +22,7 @@ import {
   gunzipText,
   parseSnapshotText,
 } from './serialize.js'
-import { primeInventoryState } from '@/stores/inventory'
+import { newSnapshotId } from '@/purchase/ids.js'
 import { defaultSkuAliases } from '@/data/inventoryItems'
 
 // 持久化的业务口径：事实层（导入数据）生成快照，计划层（需安排）按 skuId 单独存，
@@ -187,10 +187,6 @@ function compressText(text) {
   })
 }
 
-function newSnapshotId() {
-  return `snap-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
-}
-
 let factJob = null
 let factTimer = 0
 let factBusy = false
@@ -326,25 +322,20 @@ export async function hydrateFromStorage() {
 
   const importState = await readImportState()
   const hasPlans = Object.keys(record.plans).length > 0
-  const prime = (extra = {}) =>
-    primeInventoryState({
-      planLayer: hasPlans ? getWorkspace() : null,
-      importState,
-      ...extra,
-    })
+  const base = { planLayer: hasPlans ? getWorkspace() : null, importState }
+  // 数据层只把读到的值交回去，不 import store（避免 data → stores 反向依赖）；
+  // bootstrap 拿到 prime 后，在挂载前调用 primeInventoryState。
+  const primeOf = (payload = null) =>
+    hasPlans || importState || payload ? { ...base, ...(payload ?? {}) } : null
 
-  const noSnapshot = { supported: true, restored: false }
+  const noSnapshot = { supported: true, restored: false, prime: primeOf() }
   if (!record.activeSnapshotId) {
     // 没有导入过快照（例如只在演示数据上采纳过需安排）：事实层用种子数据，计划层照样要挂回来。
-    if (hasPlans || importState) prime()
     return noSnapshot
   }
 
   const snapshot = await readSnapshot(record.activeSnapshotId)
-  if (!snapshot?.bytes) {
-    if (hasPlans || importState) prime()
-    return noSnapshot
-  }
+  if (!snapshot?.bytes) return noSnapshot
 
   let payload = null
   try {
@@ -354,22 +345,20 @@ export async function hydrateFromStorage() {
   } catch (error) {
     lastError = error
     console.error('快照解压失败，仍用种子数据启动', error)
-    if (hasPlans || importState) prime()
-    return { supported: true, restored: false, error }
+    return { supported: true, restored: false, error, prime: primeOf() }
   }
 
-  // 在挂载前把状态放好，store 创建时直接用它，不会先渲染一遍种子数据。
   // 需安排交给 store 按 skuId 挂回行上（行 id 会随快照变化，不能存 id）。
-  prime({
-    inventoryItems: payload.items,
-    salesSheet: payload.salesSheet,
-    productionRows: payload.productionRows,
-  })
   return {
     supported: true,
     restored: true,
     snapshotId: record.activeSnapshotId,
     itemCount: payload.items.length,
+    prime: primeOf({
+      inventoryItems: payload.items,
+      salesSheet: payload.salesSheet,
+      productionRows: payload.productionRows,
+    }),
   }
 }
 

@@ -636,9 +636,7 @@ async function confirmConfig() {
   draftVersion.value += 1
   clearHistory()
   ElMessage.success(
-    saved.written
-      ? `「${activeProfileName.value}」已保存到 src/stocking/config.json`
-      : `「${activeProfileName.value}」已保存到本地缓存（部署环境无法写源文件，可点击“导出方案”覆盖）`,
+    `「${activeProfileName.value}」已保存到本机缓存（要带走或覆盖源文件请点“导出方案”）`,
   )
 }
 

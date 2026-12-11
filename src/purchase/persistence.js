@@ -2,23 +2,26 @@ import fileSettings from './settings.json'
 import fileOrders from './orders.json'
 import { normalizeOrders, normalizeSettings } from './validate.js'
 import { defaultSkuAliases } from '@/data/inventoryItems'
-import { DOC_KEY_ORDERS, writeDocument } from '@/data/repo.js'
+import {
+  DOC_KEY_ORDERS,
+  readSettingText,
+  removeSettingText,
+  writeDocument,
+  writeSettingText,
+} from '@/data/repo.js'
 
-// 与 src/stocking 同一套持久化策略：JSON 源文件是默认值，开发态设置写回磁盘，
-// 构建产物里的设置走 localStorage；订单与草稿体积会涨到几十 MB，一律走 IndexedDB
+// 与 src/stocking 同一套持久化策略：JSON 源文件是默认值，运行时的设置走 repo 的 settings 段
+// （本机 localStorage / 服务端文档）；订单与草稿体积会涨到几十 MB，一律走 documents 段
 // （localStorage 单源约 5 MB，装不下就会静默丢单）。
 // orders.json 是出厂种子且必须为空（updatedAt 固定在 epoch，任何本机文档都比它新）；
-// 开发态回写只写 orders.dev.json 这份调试镜像，不参与启动读取 —— 否则种子里会带着
-// 上一个浏览器 / 端口下的真实订单，新 origin 一打开就继承别人的下单记录。
+// 开发态也不再回写任何 src/*.json，避免把种子写脏、误提交真实订单。
 
 export const SETTINGS_FILE_NAME = 'purchaseSettings.json'
-export const SETTINGS_SAVE_ENDPOINT = '/__purchase-settings/save'
 export const SETTINGS_STORAGE_KEY = 'purchase-settings:v1'
 
 export const ORDERS_FILE_NAME = 'purchaseOrders.json'
-export const ORDERS_SAVE_ENDPOINT = '/__purchase-orders/save'
 export const ORDERS_STORAGE_KEY = 'purchase-orders:v1'
-// 订单只在小体量时留一份 localStorage 副本，超过就只认 IndexedDB。
+// 订单只在小体量时留一份 localStorage 副本，超过就只认 documents 段。
 const ORDERS_CACHE_LIMIT = 1024 * 1024
 
 let currentSettings = null
@@ -52,7 +55,7 @@ function normalizePurchaseOrders(value, options) {
 
 function readCache(storageKey, normalize) {
   try {
-    const raw = window.localStorage.getItem(storageKey)
+    const raw = readSettingText(storageKey)
     if (!raw) return null
     return normalize(JSON.parse(raw))
   } catch (error) {
@@ -64,12 +67,12 @@ function readCache(storageKey, normalize) {
 function writeCache(storageKey, value, { limit = 0 } = {}) {
   try {
     const text = JSON.stringify(value)
-    // 超过上限的文档不写 localStorage：IndexedDB 才是它的存储介质。
+    // 超过上限的文档不写 settings 段：documents 段才是它的存储介质。
     if (limit > 0 && text.length > limit) {
-      window.localStorage.removeItem(storageKey)
+      removeSettingText(storageKey)
       return
     }
-    window.localStorage.setItem(storageKey, text)
+    writeSettingText(storageKey, text)
   } catch (error) {
     console.warn(`Failed to cache ${storageKey}`, error)
   }
@@ -78,22 +81,6 @@ function writeCache(storageKey, value, { limit = 0 } = {}) {
 function stampOf(value) {
   const stamp = Date.parse(value?.updatedAt ?? '')
   return Number.isFinite(stamp) ? stamp : 0
-}
-
-async function writeJsonFile(endpoint, value) {
-  if (!import.meta.env.DEV) return false
-
-  try {
-    const response = await fetch(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: `${JSON.stringify(value, null, 2)}\n`,
-    })
-    return response.ok
-  } catch (error) {
-    console.warn(`Failed to write ${endpoint}`, error)
-    return false
-  }
 }
 
 function downloadJson(fileName, value) {
@@ -145,24 +132,22 @@ export function setOrdersRuntime(orders) {
   return currentOrders
 }
 
-// 保存：先更新运行时与本地缓存，开发态再写回 src/purchase/settings.json。
+// 保存：更新运行时并写入 repo 的 settings 段；written 恒为 false（不再回写源文件）。
 export async function saveSettings(settings) {
   const next = normalizeSettings({ ...settings, updatedAt: new Date().toISOString() })
   currentSettings = next
   writeCache(SETTINGS_STORAGE_KEY, next)
-  const written = await writeJsonFile(SETTINGS_SAVE_ENDPOINT, next)
-  return { settings: next, written }
+  return { settings: next, written: false }
 }
 
-// 保存：先更新运行时，再落 IndexedDB（唯一真相），开发态顺手写回 src/purchase/orders.dev.json。
-// persisted=false 表示本机数据没存住（例如隐私模式禁用 IndexedDB），调用方要提示用户。
+// 保存：更新运行时，再落 documents 段（订单的唯一真相）。
+// persisted=false 表示没存住（例如服务端不可用 / 配额不足），调用方要提示用户。
 export async function saveOrders(orders) {
   const next = normalizePurchaseOrders({ ...orders, updatedAt: new Date().toISOString() })
   currentOrders = next
   writeCache(ORDERS_STORAGE_KEY, next, { limit: ORDERS_CACHE_LIMIT })
   const persisted = await persistOrdersDocument(next)
-  const written = await writeJsonFile(ORDERS_SAVE_ENDPOINT, next)
-  return { orders: next, written, persisted }
+  return { orders: next, written: false, persisted }
 }
 
 async function persistOrdersDocument(orders) {

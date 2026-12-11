@@ -2,6 +2,7 @@ import { computed, shallowRef } from 'vue'
 import { defineStore } from 'pinia'
 import { ElMessage } from 'element-plus'
 import { businessMonthKey, businessNowIso } from '@/utils/businessClock'
+import { batchIdOf, newBatchSeed, newReceiptId, orderIdOf } from '@/purchase/ids.js'
 import {
   buildOrderIndex,
   loadOrders,
@@ -122,8 +123,8 @@ export const usePurchaseStore = defineStore('purchase', () => {
   // targets: [{ skuId, product, color, entries? }]；返回实际生成的订单与跳过原因。
   function submitOrders(targets) {
     const at = nowIso()
-    const seed = Date.now().toString(36)
-    const batchId = `bt-${seed}`
+    const seed = newBatchSeed()
+    const batchId = batchIdOf(seed)
     const drafts = { ...orders.value.drafts }
     const created = []
     const skipped = []
@@ -149,7 +150,7 @@ export const usePurchaseStore = defineStore('purchase', () => {
           continue
         }
         created.push({
-          id: `so-${seed}-${created.length + 1}`,
+          id: orderIdOf(seed, created.length + 1),
           batchId,
           skuId,
           product: String(target?.product ?? '').trim(),
@@ -250,7 +251,7 @@ export const usePurchaseStore = defineStore('purchase', () => {
         ...order,
         receipts: [
           ...order.receipts,
-          { id: `rc-${Date.now().toString(36)}-${order.receipts.length + 1}`, at, qty: amount, by: String(by ?? '').trim() },
+          { id: newReceiptId(order.receipts.length + 1), at, qty: amount, by: String(by ?? '').trim() },
         ],
         updatedAt: at,
       }

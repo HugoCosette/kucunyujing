@@ -105,7 +105,6 @@ export {
 
 export {
   CONFIG_FILE_NAME,
-  CONFIG_SAVE_ENDPOINT,
   CONFIG_STORAGE_KEY,
   activateProfile,
   exportConfigFile,
@@ -123,7 +122,6 @@ export {
 
 export {
   MANUAL_FILE_NAME,
-  MANUAL_SAVE_ENDPOINT,
   MANUAL_STORAGE_KEY,
   exportManualFile,
   findDanglingSkuIds,
@@ -134,7 +132,6 @@ export {
 } from './manual.js'
 
 export {
-  HIDDEN_SAVE_ENDPOINT,
   HIDDEN_STORAGE_KEY,
   countHiddenSkus,
   loadHiddenSkus,

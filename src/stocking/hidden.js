@@ -1,10 +1,11 @@
 import fileHidden from './hiddenSkus.json'
+import { readSettingText, writeSettingText } from '@/data/repo.js'
 import { normalizeProductName, normalizeSkuId } from '../utils/inventory.js'
 
 // 屏蔽清单：主面板上的「删除」只把品名 / SKU 记到这里，源表数据一行不动。
-// 和手动清单同一思路——它是"人对商品的长期决定"，独立成文件，跨导入、跨刷新保留。
+// 和手动清单同一思路——它是"人对商品的长期决定"，跨导入、跨刷新都保留；
+// 写入走 repo 的 settings 段（本机 localStorage / 服务端文档），源文件只是默认值。
 // products 存品名（SPU），skus 以唯一标识（SKU）为键，值只是恢复时给人看的快照。
-export const HIDDEN_SAVE_ENDPOINT = '/__stocking-hidden/save'
 export const HIDDEN_STORAGE_KEY = 'stocking-hidden:v1'
 
 let currentHidden = null
@@ -52,7 +53,7 @@ export function normalizeHiddenSkus(source) {
 
 function readCache() {
   try {
-    const raw = window.localStorage.getItem(HIDDEN_STORAGE_KEY)
+    const raw = readSettingText(HIDDEN_STORAGE_KEY)
     if (!raw) return null
     return JSON.parse(raw)
   } catch (error) {
@@ -62,11 +63,7 @@ function readCache() {
 }
 
 function writeCache(hidden) {
-  try {
-    window.localStorage.setItem(HIDDEN_STORAGE_KEY, JSON.stringify(hidden))
-  } catch (error) {
-    console.warn('Failed to cache hidden skus', error)
-  }
+  writeSettingText(HIDDEN_STORAGE_KEY, JSON.stringify(hidden))
 }
 
 function stampOf(hidden) {
@@ -87,23 +84,7 @@ export function loadHiddenSkus() {
   return currentHidden
 }
 
-async function writeHiddenFile(hidden) {
-  if (!import.meta.env.DEV) return false
-
-  try {
-    const response = await fetch(HIDDEN_SAVE_ENDPOINT, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: `${JSON.stringify(hidden, null, 2)}\n`,
-    })
-    return response.ok
-  } catch (error) {
-    console.warn('Failed to write hidden skus file', error)
-    return false
-  }
-}
-
-// 保存：先更新运行时与本地缓存，开发态再写回 src/stocking/hiddenSkus.json。
+// 保存：更新运行时并写入 repo 的 settings 段；written 恒为 false（不再回写源文件）。
 export async function saveHiddenSkus(hidden) {
   const next = normalizeHiddenSkus({
     ...hidden,
@@ -111,8 +92,7 @@ export async function saveHiddenSkus(hidden) {
   })
   currentHidden = next
   writeCache(next)
-  const written = await writeHiddenFile(next)
-  return { hidden: next, written }
+  return { hidden: next, written: false }
 }
 
 // 屏蔽数量按 SKU 计：整组屏蔽的品名按当前数据里该品名的 SKU 数展开，
