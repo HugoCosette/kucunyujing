@@ -33,12 +33,9 @@ function ensureStores(db) {
   }
 }
 
-export function openDb() {
-  if (!isIndexedDbAvailable()) return Promise.reject(new Error('当前环境不支持 IndexedDB'))
-  if (dbPromise) return dbPromise
-
-  dbPromise = new Promise((resolve, reject) => {
-    const request = indexedDB.open(DB_NAME, DB_VERSION)
+function openAt(version) {
+  return new Promise((resolve, reject) => {
+    const request = version ? indexedDB.open(DB_NAME, version) : indexedDB.open(DB_NAME)
     request.onupgradeneeded = () => ensureStores(request.result)
     request.onsuccess = () => resolve(request.result)
     request.onerror = () => reject(request.error ?? new Error('打开 IndexedDB 失败'))
@@ -46,7 +43,34 @@ export function openDb() {
     // 不 reject 的话启动流程会一直挂着、页面白屏；宁可回退到种子数据也要能进得去。
     request.onblocked = () =>
       reject(new Error('本机数据正在被另一个标签页占用，关闭其它标签页后刷新即可恢复'))
-  }).catch((error) => {
+  })
+}
+
+// 本代码必须有的表：缺任何一张都说明本机库更老，需要升一级补建。
+const REQUIRED_STORES = [STORE_META, STORE_SNAPSHOTS, STORE_DOCUMENTS, STORE_SALES_LEDGER]
+
+// 本机库可能被更高版本的分支升级过（服务器版把 DB_VERSION 提到 3、多一张 seedLedger）。这时按
+// DB_VERSION 打开会抛 VersionError，旧代码不能因此把整份本机数据判死：退回「按现有版本打开」，
+// 多出来的表不管它；只有确实缺表时才升一级补建。绝不删库、绝不丢数据。
+async function openLatest() {
+  let db
+  try {
+    db = await openAt(DB_VERSION)
+  } catch (error) {
+    if (error?.name !== 'VersionError') throw error
+    db = await openAt()
+  }
+  if (!REQUIRED_STORES.some((name) => !db.objectStoreNames.contains(name))) return db
+  const nextVersion = db.version + 1
+  db.close()
+  return openAt(nextVersion)
+}
+
+export function openDb() {
+  if (!isIndexedDbAvailable()) return Promise.reject(new Error('当前环境不支持 IndexedDB'))
+  if (dbPromise) return dbPromise
+
+  dbPromise = openLatest().catch((error) => {
     // 打开失败时清掉缓存，下一次调用还能重试。
     dbPromise = null
     throw error
