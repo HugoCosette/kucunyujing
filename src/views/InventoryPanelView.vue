@@ -38,6 +38,8 @@ import { persistFactLayer, schedulePlanPersist } from '@/data/persistence'
 import { isServerMode } from '@/data/repo'
 import { currentUser } from '@/data/session'
 import { getImportLock } from '@/data/importCommit'
+import { saveManualSnapshot } from '@/data/manualSku'
+import { markCommitted } from '@/data/importCommit'
 import { orderSummaryOf } from '@/purchase'
 import { groupRowsByProduct } from '@/utils/productGroups'
 import { QUANTITY_MAX, vQuantityDigits } from '@/utils/quantityInput'
@@ -331,8 +333,22 @@ function scheduleRevealSkuRow(item, attempt = 0) {
 }
 
 function handleSkuAdded(item) {
-  // 手动添加的行属于事实层：并入当前快照（不新建快照，否则 5 个名额很快被手动添加占满）。
-  persistFactLayer(inventoryStore, { createSnapshot: false, source: 'manual' })
+  // 手动添加的行属于事实层：整份快照覆盖当前快照（与导入同一条原子提交路径）。
+  // 之前用 persistFactLayer 的防抖链路，失败是静默的（只 console.error），
+  // 表现为「提示添加成功、刷新后消失」，所以改成显式失败 + 回滚内存行。
+  if (isServerMode) {
+    saveManualSnapshot(inventoryStore)
+      .then((result) => markCommitted(result))
+      .catch((error) => {
+        inventoryStore.inventoryItems = inventoryStore.inventoryItems.filter(
+          (row) => row.skuId !== item.skuId,
+        )
+        inventoryStore.bumpFactRevision()
+        ElMessage.error(`保存失败：${error?.message || error}（这条 SKU 未写入，请重试）`)
+      })
+  } else {
+    persistFactLayer(inventoryStore, { createSnapshot: false, source: 'manual' })
+  }
   // watch(inventoryItems.length) 会在 nextTick 前重建行，这里等重建完成后再定位新行。
   nextTick(() => {
     // 品名级屏蔽会连新加的 SKU 一起挡住，这里直接给出解除入口，不让用户以为添加失败。

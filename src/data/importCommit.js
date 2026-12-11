@@ -55,10 +55,13 @@ export async function commitImportBundle({
   splitSource = undefined,
   importState = undefined,
   autoVoidOrderIds = [],
+  replaceActive = false,
   idempotencyKey = '',
 } = {}) {
   const body = {
     idempotencyKey: idempotencyKey || newIdempotencyKey(),
+    // 手动保存（添加 SKU / 改库存）：覆盖当前快照，不新建
+    replaceActive,
     snapshot: snapshot
       ? {
           hash: snapshot.hash,

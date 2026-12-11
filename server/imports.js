@@ -5,7 +5,7 @@ import { gzipSync } from 'node:zlib'
 
 import { db, nowIso, transaction } from './db.js'
 import { env, paths } from './env.js'
-import { audit } from './store.js'
+import { audit, getWorkspace } from './store.js'
 
 // 导入提交（步骤 4）：一次请求 = 一份新事实层。
 // 顺序刻意是「文件先落盘 → 再提交数据库」：
@@ -195,9 +195,25 @@ export function commitImport(body, { userId, userName, workspaceId = env.workspa
     let snapshotSize = existing?.size ?? 0
     const at = nowIso()
 
-    if (!isLedgerOnly && !existing) {
-      snapshotId = `snap-${crypto.randomBytes(9).toString('hex')}`
-      snapshotPath = path.join('snapshots', `${snapshotId}.json.gz`)
+    // 手动保存（添加 SKU / 改库存）：覆盖当前快照而不是新建一条，
+    // 走和导入完全相同的「文件 tmp→rename + 单事务 + 版本号」逻辑。
+    const replaceTarget =
+      !isLedgerOnly && body?.replaceActive === true
+        ? db
+            .prepare('SELECT * FROM snapshots WHERE workspace_id = ? AND id = ?')
+            .get(workspaceId, getWorkspace()?.active_snapshot_id ?? '') ?? null
+        : null
+    if (replaceTarget) {
+      snapshotId = replaceTarget.id
+      snapshotPath = replaceTarget.file_path
+      snapshotSize = replaceTarget.size ?? 0
+    }
+
+    if (!isLedgerOnly && (!existing || replaceTarget)) {
+      if (!replaceTarget) {
+        snapshotId = `snap-${crypto.randomBytes(9).toString('hex')}`
+        snapshotPath = path.join('snapshots', `${snapshotId}.json.gz`)
+      }
       const bytes = toBuffer(snapshot.bytesBase64)
       snapshotSize = writeFileAtomic(path.join(env.dataDir, snapshotPath), bytes)
       writtenFiles.push(path.join(env.dataDir, snapshotPath))
@@ -218,7 +234,21 @@ export function commitImport(body, { userId, userName, workspaceId = env.workspa
 
     // 3) 数据库事务
     const result = transaction(() => {
-      if (!isLedgerOnly && !existing) {
+      if (replaceTarget) {
+        // 覆盖当前快照：只更新内容元信息，id / created_at 不变
+        db.prepare(
+          `UPDATE snapshots SET hash = ?, size = ?, item_count = ?, sku_count = ?, sale_sku_count = ?
+           WHERE workspace_id = ? AND id = ?`,
+        ).run(
+          hash,
+          snapshotSize,
+          Number(snapshot.itemCount) || 0,
+          Number(snapshot.skuCount) || 0,
+          Number(snapshot.saleSkuCount) || 0,
+          workspaceId,
+          replaceTarget.id,
+        )
+      } else if (!isLedgerOnly && !existing) {
         db.prepare(
           `INSERT INTO snapshots (id, workspace_id, hash, file_path, item_count, sku_count, sale_sku_count, size, source, created_at, created_by)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
