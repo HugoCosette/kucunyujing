@@ -5,6 +5,7 @@ import { db } from './db.js'
 import { env } from './env.js'
 import authRoutes from './routes/auth.js'
 import eventRoutes from './routes/events.js'
+import importRoutes from './routes/imports.js'
 import readRoutes from './routes/read.js'
 import writeRoutes from './routes/write.js'
 
@@ -56,6 +57,7 @@ export function buildServer({ logger } = {}) {
   app.register(authRoutes, { prefix: '/api/v1' })
   app.register(readRoutes, { prefix: '/api/v1' })
   app.register(writeRoutes, { prefix: '/api/v1' })
+  app.register(importRoutes, { prefix: '/api/v1' })
   app.register(eventRoutes, { prefix: '/api/v1' })
   return app
 }
