@@ -65,6 +65,23 @@ function toSegments(days) {
   return segments
 }
 
+/** 已知节假日：这些天没有出库很正常。没数据时自动按「已忽略（蓝）」处理，
+ *  只压提醒、不进引擎、不改任何数字（与手动忽略同一语义）。
+ *  目前写在代码里；步骤 6 会挪到「配置板块 → 销售日历」里可维护。 */
+export const HOLIDAY_RANGES = [{ from: '2026-02-15', to: '2026-02-21', label: '春节' }]
+
+function holidayDaysIn(start, end) {
+  const days = []
+  for (const range of HOLIDAY_RANGES) {
+    let day = range.from
+    while (day <= range.to) {
+      if (day >= start && day <= end) days.push(day)
+      day = addDaysToDateKey(day, 1)
+    }
+  }
+  return days
+}
+
 /**
  * 清单本体（纯函数，可单测）：
  *   covered = 有行的日 ∪ 忽略的日，其余都是缺。
@@ -91,7 +108,10 @@ export function buildSalesCoverage({
 
   // 有数据的天优先：忽略清单里同时有数据的天不算忽略（导入已经补上了）。
   // 不再只留覆盖窗口内的：窗口外的过去天同样是「没数据」，点一下忽略也要能留住。
-  const ignoredRaw = [...new Set(Array.isArray(ignoreDays) ? ignoreDays : [])]
+  // 节假日（春节）没数据时自动算忽略，免得每年都手动点一遍。
+  const ignoredRaw = [
+    ...new Set([...(Array.isArray(ignoreDays) ? ignoreDays : []), ...holidayDaysIn(start, end)]),
+  ]
     .filter((day) => day && day < systemDay && !dataDays.has(day))
     .sort()
 

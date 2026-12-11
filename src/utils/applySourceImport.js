@@ -3,6 +3,7 @@ import { resolveBaseMonthIndex } from '@/stocking'
 import { buildFactSnapshot, persistFactLayer, writeImportState } from '@/data/persistence'
 import { commitImportBundle, markCommitted } from '@/data/importCommit'
 import { isServerMode } from '@/data/repo'
+import { refreshSalesCoverage } from '@/data/salesCoverage'
 import { buildImportDiff, captureImportBaseline, saveImportDiff } from '@/data/importDiff'
 import { pendingOrderTotalsOf } from '@/purchase/resolve'
 import { applyAutoVoid } from '@/purchase/autoVoid'
@@ -157,6 +158,12 @@ export function applySourceImport(
           autoVoidOrderIds,
         })
         markCommitted(result)
+        // 本端也要重算日历：否则「缺 N 天」停在导入前的数字，和对端（重载过）对不上
+        try {
+          await refreshSalesCoverage()
+        } catch (error) {
+          console.warn('导入后重算销售日历失败', error)
+        }
         return result.snapshotId || result.snapshotHash || ''
       } catch (error) {
         console.error('导入写入服务端失败', error)

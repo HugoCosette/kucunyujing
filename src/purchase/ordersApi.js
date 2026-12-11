@@ -2,9 +2,11 @@
 // 所有调用都返回服务端组装好的订单对象（含 receipts / revisions），调用方直接回填 store。
 
 async function request(path, options = {}) {
+  const hasBody = options.body !== undefined
   const response = await fetch(`/api/v1${path}`, {
     credentials: 'same-origin',
-    headers: { 'Content-Type': 'application/json', ...(options.headers ?? {}) },
+    // 只有带 body 才声明 JSON：DELETE 无 body 时带上这个头会被 Fastify 判 400
+    headers: hasBody ? { 'Content-Type': 'application/json', ...(options.headers ?? {}) } : { ...(options.headers ?? {}) },
     ...options,
   })
   if (response.status === 401) {

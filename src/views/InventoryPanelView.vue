@@ -35,6 +35,9 @@ import { MAIN_PANEL } from '@/data/panels'
 import { refreshSalesCoverage, salesCoverage } from '@/data/salesCoverage'
 import { debugMode } from '@/data/debugMode'
 import { persistFactLayer, schedulePlanPersist } from '@/data/persistence'
+import { isServerMode } from '@/data/repo'
+import { currentUser } from '@/data/session'
+import { getImportLock } from '@/data/importCommit'
 import { orderSummaryOf } from '@/purchase'
 import { groupRowsByProduct } from '@/utils/productGroups'
 import { QUANTITY_MAX, vQuantityDigits } from '@/utils/quantityInput'
@@ -371,6 +374,19 @@ const {
   start: startSplitImport,
   cancel: cancelSplitImport,
 } = useSplitImport({ sourceImport })
+
+// 导入是「一人导、其他人只读」：点按钮就先看导入锁，别人在导直接拦下（比等到提交时才 409 友好）
+async function openSplitImport() {
+  if (isServerMode) {
+    const lock = await getImportLock()
+    const me = currentUser()
+    if (lock && lock.ownerUserId && lock.ownerUserId !== me?.id) {
+      ElMessage.warning(`${lock.ownerName || '其他人'}正在导入，等 TA 完成后再试`)
+      return
+    }
+  }
+  triggerSplitImport()
+}
 
 // 字典段只读，写入口在配置板块：这里只负责把「去更新」的点击转成路由跳转。
 function openDictionaryPanel() {
@@ -2132,7 +2148,7 @@ async function handleSourcesImported(summary, diff) {
           class="import-split-button"
           size="small"
           title="选择分表（出入库明细 / 库存结存表 / 生产排期，产品资料与出码率可走缓存；欠货可选，不导则全 0），先清洗出总表与销售表再导入"
-          @click="triggerSplitImport"
+          @click="openSplitImport"
         >
           导入分表
         </ElButton>

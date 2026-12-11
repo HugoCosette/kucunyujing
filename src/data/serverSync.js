@@ -8,6 +8,7 @@ import { getConfig, refreshProfiles } from '@/stocking/persistence'
 import { refreshManualSkus } from '@/stocking/manual'
 import { refreshHiddenSkus } from '@/stocking/hidden'
 import { refreshSettings } from '@/purchase/persistence'
+import { refreshSalesCoverage } from './salesCoverage.js'
 
 // 服务端实时同步：别人改了之后，SSE 推一条事件过来，这里重新拉一次 bootstrap，
 // 把计划（行上的 planned）与订单（整份文档）替换成本机状态。
@@ -85,6 +86,9 @@ function applyServerSettings(stores) {
     stocking.hidden = hidden
   }
   if (purchase) purchase.settings = settings
+
+  // 忽略清单 / 清洗字典这类「派生自文档」的东西，reload 或重算一次才算真的同步
+  void refreshSalesCoverage()
 }
 
 export async function syncFromServer(stores = targets) {
