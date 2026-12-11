@@ -3,11 +3,10 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useRouter } from 'vue-router'
 import { useDictionaryDiff } from '@/composables/useDictionaryDiff'
-import { useSalesLedgerBackfill } from '@/composables/useSalesLedgerBackfill'
-import { applyDictionaryPatch, spuRowsOf } from '@/utils/dictionaryPatch'
+import { useDictionaryRateWrite } from '@/composables/useDictionaryRateWrite'
+import { spuRowsOf } from '@/utils/dictionaryPatch'
 import { DIFF_KIND, buildRateGapSheets } from '@/utils/dictDiff'
 import { saveWorkbook } from '@/utils/xlsxWrite'
-import { readSplitSourceSnapshot } from '@/data/splitSourceSnapshot'
 import { localDateKey } from '@/utils/dayRange'
 import { MAIN_PANEL } from '@/data/panels'
 
@@ -18,13 +17,12 @@ import { MAIN_PANEL } from '@/data/panels'
 const PAGE_SIZE = 30
 const router = useRouter()
 const { result, loading, error, progress, meta, refresh } = useDictionaryDiff()
-const { progress: recomputeProgress, recomputeAll } = useSalesLedgerBackfill()
+const { busy, hasSnapshot, recomputeProgress, syncSnapshot, applyRates } =
+  useDictionaryRateWrite({ onApplied: () => refresh({ force: true }) })
 
 const keyword = ref('')
 const page = ref(1)
 const rateDraft = ref({})
-const busy = ref(false)
-const hasSnapshot = ref(true)
 
 const systemDay = computed(() => localDateKey())
 const lakeEmpty = computed(() => !result.value?.stats?.lakeSkuCount)
@@ -79,11 +77,7 @@ function goImport() {
 
 onMounted(async () => {
   await refresh()
-  try {
-    hasSnapshot.value = Boolean(await readSplitSourceSnapshot())
-  } catch {
-    hasSnapshot.value = false
-  }
+  await syncSnapshot()
 })
 
 async function handleRefresh() {
@@ -109,27 +103,14 @@ async function handleApply() {
 }
 
 async function writeRates(filled) {
-  busy.value = true
-  try {
-    const names = filled.map((row) => row.name)
-    const applied = await applyDictionaryPatch({
-      colors: spuRowsOf(result.value?.skus ?? [], names),
-      rates: filled.map((row) => ({ 品名: row.name, 出码率: row.rate })),
-      sourceFiles: ['缺出码率面板'],
-    })
-    rateDraft.value = {}
-    ElMessage.success(
-      `已写入 ${applied.addedSku} 个 SKU / ${applied.addedRate} 条出码率，${
-        hasSnapshot.value ? '正在重算…' : '下次正常导入后生效'
-      }`,
-    )
-    await refresh({ force: true })
-    if (hasSnapshot.value) await recomputeAll()
-  } catch (failed) {
-    ElMessage.error(`应用失败：${failed instanceof Error ? failed.message : failed}`)
-  } finally {
-    busy.value = false
-  }
+  const names = filled.map((row) => row.name)
+  const applied = await applyRates({
+    colors: spuRowsOf(result.value?.skus ?? [], names),
+    rates: filled.map((row) => ({ 品名: row.name, 出码率: row.rate })),
+    sourceFiles: ['缺出码率面板'],
+    successText: (result) => `已写入 ${result.addedSku} 个 SKU / ${result.addedRate} 条出码率`,
+  })
+  if (applied) rateDraft.value = {}
 }
 
 const rateFileInput = ref(null)
@@ -138,17 +119,11 @@ async function onRateFilePicked(event) {
   const file = event.target?.files?.[0] ?? null
   if (event.target) event.target.value = ''
   if (!file || busy.value) return
-  busy.value = true
-  try {
-    const applied = await applyDictionaryPatch({ ratesFile: file, sourceFiles: [file.name] })
-    ElMessage.success(`已导入出码率：新增 ${applied.addedRate} 条（共 ${applied.rateCount} 条）`)
-    await refresh({ force: true })
-    if (hasSnapshot.value) await recomputeAll()
-  } catch (failed) {
-    ElMessage.error(`导入失败：${failed instanceof Error ? failed.message : failed}`)
-  } finally {
-    busy.value = false
-  }
+  await applyRates({
+    ratesFile: file,
+    sourceFiles: [file.name],
+    successText: (applied) => `已导入出码率：新增 ${applied.addedRate} 条（共 ${applied.rateCount} 条）`,
+  })
 }
 
 function handleExport() {

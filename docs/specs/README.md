@@ -25,7 +25,6 @@
 | [数据持久化方案.md](./数据持久化方案.md) | 快照 / 计划层 / 订单 / 基线 / 备份恢复 | `src/data/repo.js`、`persistence.js` | [04-数据存储与恢复](../guides/04-数据存储与恢复.md) |
 | [前端视图与交互.md](./前端视图与交互.md) | 面板、列、筛选、弹窗、导入、屏蔽 | `src/views/`、`src/components/` | [05-界面与操作](../guides/05-界面与操作.md) |
 | [主面板性能优化.md](./主面板性能优化.md) | 行缓存、虚拟滚动、Worker | `src/views/InventoryPanelView.vue` | [05-界面与操作](../guides/05-界面与操作.md) |
-| [离线打包说明.md](./离线打包说明.md) | Windows 桌面版、`app://` 外壳、热更新 | `electron/main.cjs` | [06-打包与部署](../guides/06-打包与部署.md) |
 | [开发迭代记录.md](./开发迭代记录.md) | 里程碑索引（详细历史看 `git log`） | — | — |
 | [文档规范.md](./文档规范.md) | **文档怎么写、怎么维护**（含 guides 的写法与更新要求） | — | — |
 

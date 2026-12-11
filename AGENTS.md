@@ -22,8 +22,6 @@
 | 真实体量演示数据（2 万 SKU × 7 天，读 `tools/cleaning/data`） | `cd tools/demo-data; node --max-old-space-size=6144 simulate-real-rolling.mjs --skus 20000 --days 7` |
 | 造数目录首次安装依赖（`xlsx` / `fflate`，与 `cleaning/` 各装一份） | `cd tools/demo-data; npm install` |
 | 离线跑清洗（读 `tools/cleaning/data/`，写 `output/`） | `cd tools/cleaning; npm install; npm run clean` |
-| 桌面开发（Electron + HMR） | `npm run desktop:dev` |
-| 打 Windows 离线包（dir 免安装 / nsis 安装包） | `npm run pack:win:dir` / `npm run pack:win`（详见 [离线打包说明.md](./docs/specs/离线打包说明.md)） |
 
 仓库没有 lint / 单元测试 / 格式化配置，`npm run build` 是唯一的自动校验；其余按 §4 的「手验」逐条走。
 
@@ -45,7 +43,7 @@
    | 品名父行聚合 | `src/utils/productGroups.js` | [前端视图与交互.md](./docs/specs/前端视图与交互.md) |
    | 在途（生产中 + 今日已下单） | `src/purchase/inTransit.js`（生产中来自排期快照；业务日来自导入数据） | [滚动备货策略.md](./docs/specs/滚动备货策略.md) 口径 1–4 |
    | 销售明细湖（累积 / 回放 / 只收数据日及以前 / 存 16 算 13 / 销售日历与忽略 / 数据日回退防护） | `src/data/salesLedger.js`、`src/data/salesCoverage.js`、`src/data/debugMode.js`（引擎侧是 `engine.mjs` 的 `ledger` 适配器 + `resolveLedgerCutoff` / `resolveActiveWindow`） | [销售明细湖.md](./docs/specs/销售明细湖.md) |
-   | 内置明细湖种子 + 缺出码率面板（四档分类 / 面板只列缺系数 / 导出可回导 / 增量补字典） | `src/data/salesLedgerSeed.js`、`src/utils/dictDiff.js`、`src/utils/dictionaryPatch.js` | [销售明细湖.md](./docs/specs/销售明细湖.md) 口径 17–18 |
+   | 内置明细湖种子 + 缺出码率面板（四档分类 / 面板只列缺系数 / 导出可回导 / 增量补字典 / 出码率写入后重算） | `src/data/salesLedgerSeed.js`、`src/utils/dictDiff.js`、`src/utils/dictionaryPatch.js`、`src/composables/useDictionaryRateWrite.js` | [销售明细湖.md](./docs/specs/销售明细湖.md) 口径 17–18 |
    | 导入后「SKU 数据变动」（生产中 → 进仓 / 昨日已下单 → 生产中 / →作废） | `src/data/importDiff.js`、`src/data/productionDiff.js` | [前端视图与交互.md](./docs/specs/前端视图与交互.md) 口径 11 |
 
 3. **主面板只有「需安排」可编辑**（另有采购下单页的分订单数量、紧急补货弹窗的数量）。品名 / 颜色 / 库存 / 销量这类导入值一律纯文本只读，不要改回 `ElInput` / `ElInputNumber`；要改数据就重新导入或改源表。
@@ -76,7 +74,6 @@
 | `tools/checks/` | 口径自检：`check-stocking.mjs`（备货）、`check-ledger.mjs`（销售明细湖）、`check-production-diff.mjs`（生产中按行比对）；只断言不落盘，任意目录可跑 |
 | `tools/demo-data/` | 造数与演示数据生成器（`simulate-*` / `build-real-rolling-demo`），读 `../cleaning/data` 与 `src/` 口径，写 `demo-data/output/` 或 `docs/测试数据/`；自带 `package.json` |
 | `tests/` | `unit/core-logic.test.mjs`：核心逻辑断言（零依赖，`npm test`，CI 必跑）；改口径后先跑它，再跑 `tools/checks/*` |
-| `electron/` | 桌面外壳：`main.cjs`（`app://` 固定 origin + 窗口）、`dev.mjs`（开发态起 Vite 再拉 Electron）、`make-update.mjs`（生成前端热更新包），配置在 `electron-builder.json` |
 | `docs/` | 入口见 [`docs/README.md`](./docs/README.md)：`specs/` 是各域口径（**以它为准**）、`guides/` 是给人读的功能指南（业务与数据流，不含公式，**不是事实源**）、`架构图.md` 是模块全景、`需求文档/` 是现行与近期需求（状态见其 README，**不是事实源**）、`reports/` 是一次性汇报与版本对比、`archive/需求文档/` 是已被取代的原文（1.1~1.6，**不要当现状读**）。演示数据的 Excel **一律不入库**，用 `tools/demo-data/` 生成剧本：`滚动导入演示2.0/` 是 16 个纯模拟 SKU × 9 天的教学数据（场景 A/B 阶梯、场景 C 六色覆盖外单 / 没下成 / 少排 / 多排 / 分批 / 新老交替），`滚动导入-真实11月/` 是真实 12 个月销售 + 反推结存 + 剧本排期的 10 天（数据日 11-23 → 12-02，12 个演员 SKU） |
 
 ## 3. 最容易被改错的几件事
@@ -100,7 +97,6 @@
 | 采购下单 / 缸规则 / 到货 | [采购下单流程.md](./docs/specs/采购下单流程.md) | 需安排（= 待下单列表）→ 拆单 → 确认下单 → 到货；缸数与公斤单向换算；下单历史能看到批次；生成并导入 `docs/测试数据/滚动导入演示2.0` 的 day-01→03（`cd tools/demo-data; node simulate-ladder.mjs`），看 `今日已下单 → 生产中 → 进仓`（或作废）迁移时预计库存不跳 |
 | 持久化 / 种子 / 快照 | [数据持久化方案.md](./docs/specs/数据持久化方案.md) | 刷新页面数据还在；「设置 → 数据 → 本机数据存储」有快照与占用；清空后回到种子 |
 | 主面板大表性能 | [主面板性能优化.md](./docs/specs/主面板性能优化.md) | 3 万行级筛选与滚动不卡；虚拟列表滚动位置切页回来不变 |
-| Windows 离线桌面版 | [离线打包说明.md](./docs/specs/离线打包说明.md) | `npm run build` 产物仍是 `/kucunyujing/` 前缀；`npm run pack:win:dir` 启动后 origin 为 `app://kucunyujing`，切页与刷新数据都在；覆盖 `resources/web` 后数据仍在 |
 | 改了什么 | [开发迭代记录.md](./docs/specs/开发迭代记录.md) | 迭代归档，详细历史以 `git log` 为准；过程写 commit message（成文材料放 `docs/reports/`） |
 | 文档怎么写 / 怎么维护 | [文档规范.md](./docs/specs/文档规范.md) | 改任何文档或发现口径漂移时读它；平时不用读 |
 | **想理解功能（人读）** | [guides/README.md](./docs/guides/README.md) → 按域选篇 | 读完能不看代码讲清数据从哪来到哪去；specs 读不懂意图时来这里 |

@@ -11,8 +11,7 @@ import {
   clearCleaningDictionaryOverride,
   writeCleaningDictionaryOverride,
 } from '@/data/cleaningDictionary'
-import { readSplitSourceSnapshot } from '@/data/splitSourceSnapshot'
-import { useSalesLedgerBackfill } from '@/composables/useSalesLedgerBackfill'
+import { useDictionaryRateWrite } from '@/composables/useDictionaryRateWrite'
 
 // 清洗字典 = 导入分表时「产品资料 / 出码率」缺省时用的稳定字典。
 // 内置字典随代码发布、只读；这里可以单独导入产品资料 / 出码率，写成本机覆盖并立即生效。
@@ -20,14 +19,13 @@ import { useSalesLedgerBackfill } from '@/composables/useSalesLedgerBackfill'
 const PAGE_SIZE = 50
 
 const loading = ref(true)
-const busy = ref(false)
 const error = ref('')
 const bundled = shallowRef(null)
 const effective = shallowRef(null)
 
-// 更新出码率会让「码」单位 SKU 的历史公斤销量整段变，所以写完可以当场重算一次
-// （复用明细湖 + 上次导入的分表快照，与补导走同一条路径）。
-const { progress: recomputeProgress, recomputeAll } = useSalesLedgerBackfill({})
+// 出码率写入 + 重算与「缺出码率」面板共用一份实现；保存后留在当前页，不跳回第 1 页。
+const { busy, hasSnapshot, recomputeProgress, syncSnapshot, applyRates, offerRecompute } =
+  useDictionaryRateWrite({ onApplied: () => refresh({ keepPage: true }) })
 
 const productFile = shallowRef(null)
 const ratesFile = shallowRef(null)
@@ -40,6 +38,7 @@ const keyword = ref('')
 const unitFilter = ref('all')
 const skuPage = ref(1)
 const ratePage = ref(1)
+const rateDraft = ref({})
 
 const productInput = ref(null)
 const ratesInput = ref(null)
@@ -57,7 +56,7 @@ function formatTime(iso) {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
 }
 
-async function refresh() {
+async function refresh({ keepPage = false } = {}) {
   loading.value = true
   error.value = ''
   try {
@@ -67,8 +66,11 @@ async function refresh() {
     ])
     bundled.value = bundledCache
     effective.value = effectiveCache
-    skuPage.value = 1
-    ratePage.value = 1
+    if (!keepPage) {
+      skuPage.value = 1
+      ratePage.value = 1
+    }
+    resetRateDraft()
   } catch (failed) {
     error.value = errorText(failed)
   } finally {
@@ -76,7 +78,10 @@ async function refresh() {
   }
 }
 
-onMounted(refresh)
+onMounted(async () => {
+  await refresh()
+  await syncSnapshot()
+})
 
 const skuCount = computed(() => effective.value?.productMaster?.length ?? 0)
 const productCount = computed(() => {
@@ -132,6 +137,35 @@ const pagedRateRows = computed(() => {
   const start = (ratePage.value - 1) * PAGE_SIZE
   return rateRows.value.slice(start, start + PAGE_SIZE)
 })
+
+// 出码率明细就地编辑：草稿以品名为键（跨分页保留），保存时只提交与当前字典不同的正数。
+const rateBase = computed(() => {
+  const map = new Map()
+  for (const row of effective.value?.rates ?? []) map.set(row.品名, Number(row.出码率) || 0)
+  return map
+})
+
+function resetRateDraft() {
+  const next = {}
+  for (const row of effective.value?.rates ?? []) next[row.品名] = row.出码率
+  rateDraft.value = next
+}
+
+const rateChanges = computed(() => {
+  const changes = []
+  for (const [name, value] of Object.entries(rateDraft.value)) {
+    const rate = Number(value)
+    if (!(rate > 0)) continue
+    const base = rateBase.value.get(name)
+    if (Number.isFinite(base) && Math.abs(base - rate) < 1e-9) continue
+    changes.push({ 品名: name, 出码率: rate })
+  }
+  return changes
+})
+
+const rateDraftInvalid = computed(
+  () => Object.values(rateDraft.value).filter((value) => !(Number(value) > 0)).length,
+)
 
 watch(keyword, () => {
   skuPage.value = 1
@@ -347,19 +381,39 @@ async function handleSave() {
   }
 }
 
-// 写完字典问一句要不要当场重算：不重算的话，页面上的销量还是旧系数算出来的。
-async function offerRecompute() {
-  if (!(await readSplitSourceSnapshot())) return
+// 就地保存出码率：写完本机覆盖后按新系数重算主面板与销售表（没有快照时只能等下次导入）。
+async function handleSaveRates() {
+  const changes = rateChanges.value
+  if (!changes.length) {
+    ElMessage.warning('出码率没有修改')
+    return
+  }
+  const preview = changes
+    .slice(0, 3)
+    .map((row) => `${row.品名} → ${row.出码率}`)
+    .join('、')
   try {
     await ElMessageBox.confirm(
-      '是否立即按新字典重算主面板与销售表？（用明细湖里的历史明细 + 上次导入的分表快照重跑，约 10–30 秒）',
-      '立即重算',
-      { type: 'info', confirmButtonText: '立即重算', cancelButtonText: '稍后' },
+      `将更新 ${changes.length} 个品名的出码率（${preview}${changes.length > 3 ? ' 等' : ''}），这会把它们过去一年的公斤销量按新系数重算。\n${
+        hasSnapshot.value
+          ? '保存后会立即重算主面板与销售表。'
+          : '还没有分表快照：保存后要等下次正常导入才会生效。'
+      }`,
+      '保存出码率',
+      {
+        type: 'warning',
+        confirmButtonText: hasSnapshot.value ? '保存并重算' : '保存',
+        cancelButtonText: '取消',
+      },
     )
   } catch {
     return
   }
-  await recomputeAll()
+  await applyRates({
+    rates: changes,
+    sourceFiles: ['配置板块出码率明细'],
+    successText: `已保存 ${changes.length} 个品名的出码率`,
+  })
 }
 
 async function handleReset() {
@@ -391,7 +445,7 @@ async function handleReset() {
     <div class="panel__head">
       <h2 class="panel__title">SKU 字典与出码率</h2>
       <div class="panel__head-actions">
-        <button type="button" class="btn btn--sm" :disabled="loading || busy" @click="refresh">
+        <button type="button" class="btn btn--sm" :disabled="loading || busy" @click="refresh()">
           刷新
         </button>
       </div>
@@ -400,7 +454,7 @@ async function handleReset() {
     <div class="panel__body">
       <p class="form__note">
         导入分表时没选「产品资料 / 出码率」，清洗会使用这份字典。内置字典随版本发布、不可直接改写；
-        在这里单独导入会保存为本机覆盖，刷新和重启都保留。
+        在明细里改出码率或单独导入产品资料 / 出码率，都会保存为本机覆盖，刷新和重启都保留。
       </p>
 
       <div class="storage-grid">
@@ -431,6 +485,9 @@ async function handleReset() {
       </div>
 
       <p v-if="error" class="form__note">最近一次读取失败：{{ error }}</p>
+      <p v-if="recomputeProgress.running" class="form__note">
+        正在按新字典重算：{{ recomputeProgress.message }}（{{ recomputeProgress.percent }}%）
+      </p>
 
       <div class="storage-block">
         <div class="storage-block__head">
@@ -503,10 +560,6 @@ async function handleReset() {
           </span>
           <span class="dict-diff__total">写入后：{{ diff.nextSkuCount }} 条 SKU · {{ diff.nextRateCount }} 条出码率</span>
         </div>
-
-        <p v-if="recomputeProgress.running" class="form__note">
-          正在按新字典重算：{{ recomputeProgress.message }}（{{ recomputeProgress.percent }}%）
-        </p>
 
         <div class="storage-actions">
           <button
@@ -624,6 +677,37 @@ async function handleReset() {
         <template v-else>
           <p class="form__note">
             出码率按品名（SPU）一条，同一品名的颜色共用；码单位的 SKU 靠它换算成公斤。
+            直接改下面的数值再保存，就写成本机覆盖并重算主面板与销售表。
+          </p>
+
+          <div class="dict-rate-actions">
+            <button
+              type="button"
+              class="btn btn--primary btn--sm"
+              :disabled="!rateChanges.length || busy"
+              @click="handleSaveRates"
+            >
+              保存出码率{{ rateChanges.length ? ` ${rateChanges.length}` : '' }}
+            </button>
+            <button
+              v-if="rateChanges.length"
+              type="button"
+              class="btn btn--text btn--sm"
+              :disabled="busy"
+              @click="resetRateDraft"
+            >
+              撤销修改
+            </button>
+            <span class="dict-rate-actions__hint">
+              {{
+                hasSnapshot
+                  ? '保存后立即按新字典重算主面板与销售表'
+                  : '还没有分表快照：保存后等下次正常导入才生效'
+              }}
+            </span>
+          </div>
+          <p v-if="rateDraftInvalid" class="dict-rate-actions__warn">
+            有 {{ rateDraftInvalid }} 行是空值或 ≤ 0，保存时会跳过
           </p>
 
           <div class="dict-table-wrap">
@@ -637,7 +721,16 @@ async function handleReset() {
               <tbody>
                 <tr v-for="row in pagedRateRows" :key="row.品名">
                   <td>{{ row.品名 }}</td>
-                  <td class="is-num">{{ row.出码率 }}</td>
+                  <td class="is-num">
+                    <input
+                      v-model="rateDraft[row.品名]"
+                      class="dict-rate-input"
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      :title="`一码等于多少公斤（当前 ${row.出码率}）`"
+                    />
+                  </td>
                 </tr>
               </tbody>
             </table>
@@ -794,6 +887,43 @@ async function handleReset() {
   flex-basis: 100%;
   color: var(--industrial-replenish);
   font-weight: 600;
+}
+
+.dict-rate-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.dict-rate-actions__hint {
+  color: var(--industrial-muted);
+  font-size: 12px;
+}
+
+.dict-rate-actions__warn {
+  margin: 0 0 8px;
+  color: var(--industrial-replenish);
+  font-size: 12px;
+}
+
+.dict-rate-input {
+  width: 92px;
+  height: 24px;
+  padding: 0 6px;
+  border: 1px solid var(--industrial-grid-light);
+  border-radius: 3px;
+  background: var(--industrial-panel);
+  color: var(--industrial-text);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.dict-rate-input:focus {
+  outline: none;
+  border-color: var(--industrial-primary);
 }
 
 .dict-search {

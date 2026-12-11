@@ -2,7 +2,7 @@
 
 网布 / 布料的**备货与采购下单决策工具**：导入分表 → 判模式、算「需安排」→ 按缸规则拆单下单 → 追踪在途（生产中 + 今日已下单）与回仓。
 
-纯前端项目：Vue 3 + Vite + Element Plus + Pinia，纯 JavaScript（无 TS、无测试框架）。数据存在本机 IndexedDB，可打包成 Windows 离线桌面版。
+纯前端项目：Vue 3 + Vite + Element Plus + Pinia，纯 JavaScript（无 TS、无测试框架）。数据存在本机 IndexedDB。
 
 ## 快速开始
 
@@ -13,8 +13,6 @@ npm run build        # 生产构建，改完至少过这一步
 npm test             # 核心逻辑单测（零依赖，node 直接跑）
 npm run preview      # 预览构建产物
 ```
-
-桌面版：`npm run desktop:dev`（Electron + HMR）；打包 `npm run pack:win:dir`（免安装目录）或 `npm run pack:win`（NSIS 安装包），详见 [离线打包说明](./docs/specs/离线打包说明.md)。
 
 ## 四个面板
 
@@ -38,7 +36,6 @@ npm run preview      # 预览构建产物
 | `src/utils/` `src/composables/` `src/workers/` | 解析计算、导入流程、清洗与压缩 |
 | `tools/` | 离线工具：`cleaning/`（清洗引擎 + 命令行）、`checks/`（口径自检）、`demo-data/`（造数） |
 | `tests/` | `unit/core-logic.test.mjs`（`npm test`） |
-| `electron/` | 桌面外壳与热更新包生成 |
 | `docs/` | 文档，见下 |
 
 ## 文档在哪
@@ -73,6 +70,5 @@ CI（`.github/workflows/deploy-pages.yml`）在每次 push 到 `main` 时依次�
 ## 部署
 
 线上是 GitHub Pages 项目站点（`base = /kucunyujing/`），由上面的 workflow 自动发布。
-桌面版产 `dist-desktop/`，用相对路径，由 electron-builder 打进 `release/`。
 
 

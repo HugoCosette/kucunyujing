@@ -2,7 +2,7 @@
 
 本目录只放**造测试数据**的脚本，和清洗口径无关。
 清洗的唯一实现在 [`../cleaning/engine.mjs`](../cleaning/engine.mjs)，命令行入口是 [`../cleaning/clean-merge.js`](../cleaning/clean-merge.js)；
-这里的脚本都会调用 `engine.mjs` 与 `src/` 里的备货口径做逐日自检，但不含任何口径，也不参与网页 / 桌面构建。
+这里的脚本都会调用 `engine.mjs` 与 `src/` 里的备货口径做逐日自检，但不含任何口径，也不参与网页构建。
 
 ## 脚本一览
 

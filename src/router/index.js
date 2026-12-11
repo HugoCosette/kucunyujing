@@ -1,4 +1,4 @@
-import { createRouter, createWebHashHistory, createWebHistory } from 'vue-router'
+import { createRouter, createWebHistory } from 'vue-router'
 import InventoryPanelView from '../views/InventoryPanelView.vue'
 import SalesPanelView from '../views/SalesPanelView.vue'
 import SalesLedgerView from '../views/SalesLedgerView.vue'
@@ -9,12 +9,8 @@ import HiddenSkusView from '../views/HiddenSkusView.vue'
 import { MAIN_PANEL } from '@/data/panels'
 
 const router = createRouter({
-  // 桌面离线版跑在 app:// 自定义协议下：hash 路由不依赖服务端回退；
-  // 线上构建仍是 history 模式，深链刷新靠 dist/404.html，两者互不影响。
-  history:
-    import.meta.env.MODE === 'desktop'
-      ? createWebHashHistory()
-      : createWebHistory(import.meta.env.BASE_URL),
+  // history 模式：深链刷新靠 dist/404.html 回退到入口页。
+  history: createWebHistory(import.meta.env.BASE_URL),
   routes: [
     {
       path: MAIN_PANEL.path,
