@@ -1,5 +1,7 @@
 import { computed, onBeforeUnmount, reactive, ref, shallowRef } from 'vue'
 import { ElMessage } from 'element-plus'
+import { isServerMode } from '@/data/repo'
+import { acquireImportLock, releaseImportLock } from '@/data/importCommit'
 import { CLEANING_CACHE_ROLE_IDS, readCleaningCacheStatus } from '@/utils/cleaningCache'
 import { SPLIT_TABLE_ROLES, matchSplitTableFiles } from '@/utils/splitTableImport'
 import { readSheetHeader } from '@/utils/xlsxStream'
@@ -122,11 +124,13 @@ export function useSplitImport({ sourceImport }) {
   onBeforeUnmount(disposeWorker)
 
   function finish() {
+    // 松开导入锁：清洗/写入结束（成功、取消、报错都走这里）
+    if (isServerMode) void releaseImportLock()
     disposeWorker()
     progress.running = false
   }
 
-  function start() {
+  async function start() {
     if (progress.running) return
 
     const { assigned, missing, unmatched, retired, mismatched } = matching.value
@@ -152,6 +156,14 @@ export function useSplitImport({ sourceImport }) {
       )
     }
 
+    if (isServerMode) {
+      try {
+        await acquireImportLock()
+      } catch (error) {
+        ElMessage.warning(error?.message || '其他人正在导入，请等 TA 完成后再试')
+        return
+      }
+    }
     progress.running = true
     resetProgress()
     progress.message = '准备清洗…'

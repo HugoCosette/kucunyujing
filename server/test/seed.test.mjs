@@ -57,18 +57,17 @@ test('空库装入种子：快照 / 分片 / 导入态都到位', () => {
 test('已有数据时不再装（绝不覆盖）', () => {
   const again = installSeed()
   assert.equal(again.installed, false)
-  assert.equal(again.reason, 'not-empty')
+  assert.ok(['not-empty', 'seeded-before'].includes(again.reason), again.reason)
 })
 
-test('清空后重装：回到种子那一天', () => {
+test('清空后不会自动装回种子（人为清空就是空库）', () => {
   resetWorkspace({ userId: null, userName: 'test' })
-  assert.equal(isWorkspaceEmpty(), true)
   const result = installSeed()
-  assert.equal(result.installed, true)
+  assert.equal(result.installed, false)
+  assert.equal(result.reason, 'seeded-before')
   const workspace = getWorkspace()
-  assert.equal(workspace.active_snapshot_id, meta.snapshot.id)
-  const state = db.prepare("SELECT value_json FROM documents WHERE key = 'importState'").get()
-  assert.equal(JSON.parse(state.value_json).dataDate, meta.importState.dataDate)
+  assert.equal(workspace.active_snapshot_id, null)
+  assert.equal(db.prepare('select count(*) c from snapshots').get().c, 0)
 })
 
 test.after(() => {

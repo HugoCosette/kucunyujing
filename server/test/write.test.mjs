@@ -236,16 +236,13 @@ test('清空工作区：业务数据清空，账号保留，factVersion 抬一�
   assert.equal(db.prepare('select count(*) c from order_drafts').get().c, 0)
   assert.equal(db.prepare('select count(*) c from plans').get().c, 0)
   assert.equal(db.prepare('select count(*) c from users').get().c, 1, '账号必须保留')
-  // 清空后会自动装回内置种子：快照/分片/导入态来自种子，而不是空库
-  assert.equal(db.prepare('select count(*) c from snapshots').get().c, 1, '装回内置种子快照')
-  assert.ok(db.prepare('select count(*) c from ledger_shards').get().c >= 12, '装回种子湖分片')
-  const state = JSON.parse(
-    db.prepare("select value_json from documents where key = 'importState'").get().value_json,
-  )
-  assert.match(state.dataDate, /^\d{4}-\d{2}-\d{2}$/)
+    // 清空 = 真清空（种子只在首次空库启动时装一次）
+  assert.equal(db.prepare('select count(*) c from snapshots').get().c, 0)
+  assert.equal(db.prepare('select count(*) c from ledger_shards').get().c, 0)
+  assert.ok(db.prepare("select count(*) c from documents where key = 'seedState'").get(), '留清空标记')
   const after = db.prepare('select fact_version, active_snapshot_id from workspaces where id = ?').get('default')
   assert.ok(after.fact_version > before, '版本必须往前')
-  assert.ok(after.active_snapshot_id, '必须指向种子快照')
+  assert.equal(after.active_snapshot_id, null)
 
   const audit = db.prepare("select count(*) c FROM audit_log WHERE action = 'workspace.reset'").get()
   assert.equal(audit.c, 1)

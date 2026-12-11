@@ -41,6 +41,11 @@ function copyFile(from, to) {
 /** 把 server/seed/ 装进当前工作区；不是空库就跳过（绝不覆盖使用中的数据） */
 export function installSeed(workspaceId = env.workspaceId) {
   if (!seedAvailable()) return { installed: false, reason: 'no-seed' }
+  // 只装一次：装过 / 被人为清空过都记在 documents.seedState，重启不再装回来
+  const seededBefore = db
+    .prepare('SELECT value_json FROM documents WHERE workspace_id = ? AND key = ?')
+    .get(workspaceId, 'seedState')
+  if (seededBefore) return { installed: false, reason: 'seeded-before' }
   if (!isWorkspaceEmpty(workspaceId)) return { installed: false, reason: 'not-empty' }
 
   const meta = JSON.parse(fs.readFileSync(seedMetaPath(), 'utf8'))
@@ -113,7 +118,13 @@ export function installSeed(workspaceId = env.workspaceId) {
     db.prepare(
       'UPDATE workspaces SET active_snapshot_id = ?, fact_version = fact_version + 1, updated_at = ? WHERE id = ?',
     ).run(meta.snapshot.id, at, workspaceId)
-  })
+
+      // 记下「种子已装过」，之后即使库被清空，重启也不会自动装回来
+      db.prepare(
+        `INSERT OR REPLACE INTO documents (workspace_id, key, value_json, revision, updated_at, updated_by)
+         VALUES (?, 'seedState', ?, 1, ?, 'seed')`,
+      ).run(workspaceId, JSON.stringify({ installedAt: at, snapshotId: meta.snapshot.id }), at)
+    })
 
   const workspace = getWorkspace()
   return {

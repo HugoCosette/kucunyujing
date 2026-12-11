@@ -22,6 +22,32 @@ export async function getImportLock() {
 /** 本端刚提交过的版本号：SSE 回推时据此判断「是不是我自己导的」 */
 export let lastCommittedFactVersion = 0
 
+/** 开始清洗就占锁（别人此时点导入会立刻被拦） */
+export async function acquireImportLock() {
+  const response = await fetch('/api/v1/imports/lock', {
+    method: 'POST',
+    credentials: 'same-origin',
+  })
+  if (!response.ok) {
+    let message = '其他人正在导入，请等 TA 完成后再试'
+    try {
+      message = (await response.json())?.error?.message ?? message
+    } catch {
+      // 非 JSON 错误体
+    }
+    throw new Error(message)
+  }
+  return (await response.json())?.lock ?? null
+}
+
+export async function releaseImportLock() {
+  try {
+    await fetch('/api/v1/imports/lock', { method: 'DELETE', credentials: 'same-origin' })
+  } catch {
+    // 断网时锁会按 10 分钟 TTL 自动过期
+  }
+}
+
 export async function commitImportBundle({
   snapshot = null,
   ledgerShards = [],

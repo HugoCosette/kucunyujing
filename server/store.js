@@ -168,6 +168,11 @@ export function resetWorkspace({ userId = null, userName = '', workspaceId = env
     db.prepare('DELETE FROM ledger_shards WHERE workspace_id = ?').run(workspaceId)
     db.prepare('DELETE FROM import_locks WHERE workspace_id = ?').run(workspaceId)
     db.prepare('DELETE FROM idempotency_keys WHERE workspace_id = ?').run(workspaceId)
+    // 记下「这次是人为清空」：内置种子只在首次空库时装一次，清空后重启不再装回来
+    db.prepare(
+      `INSERT OR REPLACE INTO documents (workspace_id, key, value_json, revision, updated_at, updated_by)
+       VALUES (?, 'seedState', ?, 1, ?, ?)`,
+    ).run(workspaceId, JSON.stringify({ clearedAt: at, by: userName || '' }), at, userId ?? null)
     db.prepare(
       'UPDATE workspaces SET active_snapshot_id = NULL, fact_version = fact_version + 1, updated_at = ? WHERE id = ?',
     ).run(at, workspaceId)

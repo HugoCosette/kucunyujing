@@ -68,7 +68,7 @@ function toSegments(days) {
 /** 已知节假日：这些天没有出库很正常。没数据时自动按「已忽略（蓝）」处理，
  *  只压提醒、不进引擎、不改任何数字（与手动忽略同一语义）。
  *  目前写在代码里；步骤 6 会挪到「配置板块 → 销售日历」里可维护。 */
-export const HOLIDAY_RANGES = [{ from: '2026-02-15', to: '2026-02-21', label: '春节' }]
+export const HOLIDAY_RANGES = [{ from: '2026-02-11', to: '2026-02-24', label: '春节停产' }]
 
 function holidayDaysIn(start, end) {
   const days = []
