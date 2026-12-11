@@ -2,15 +2,17 @@ import { buildServer } from './app.js'
 import { migrate } from './db.js'
 import { env } from './env.js'
 import { cleanupOrphanFiles } from './imports.js'
+import { installSeed } from './seed.js'
 import { ensureDirs, ensureWorkspace } from './store.js'
 
-// 启动顺序：建目录 → 跑迁移 → 保证工作区存在 → 清理孤儿文件 → 起 HTTP。
+// 启动顺序：建目录 → 跑迁移 → 保证工作区存在 → 清理孤儿文件 → 空库装种子 → 起 HTTP。
 // 只监听 127.0.0.1；公网入口是 Nginx（见 docs/需求文档/需求文档2.0服务器版本改造.md §8）。
 
 ensureDirs()
 const migrated = migrate()
 const workspace = ensureWorkspace()
 const orphans = cleanupOrphanFiles()
+const seeded = installSeed()
 
 const app = buildServer()
 
@@ -25,6 +27,7 @@ try {
       workspace: workspace.id,
       migrations: migrated,
       orphanFilesRemoved: orphans,
+      seeded,
     },
     'kucun server ready',
   )

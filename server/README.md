@@ -45,6 +45,7 @@ Vite 会把 `/api` 反代到 `127.0.0.1:3000`。首次访问需要登录（`POST
 - **写接口（步骤 3）**：`PATCH /plans`（按 SKU 合并 + 撤销栈）、`PUT/DELETE /drafts/:skuId`、`POST /order-batches`（服务端发号 `PO-YYYYMMDD-NN` + 幂等键）、`PATCH /orders/:id`、`POST /orders/:id/cancel`、`POST /orders/:id/receipts`、`PATCH /orders/:id/receipts/:receiptId`（void / restore / remove）、`DELETE /orders/:id`、`DELETE /order-batches/:batchId`、`PUT /documents/:key`（白名单）；每次写都记 `audit_log` 并广播 SSE
 - **实时同步（步骤 3）**：`GET /api/v1/events`，断线重连带 `Last-Event-ID`，落后超过 100 条发 `sync`
 - **导入提交（步骤 4，服务端已完成）**：`POST /api/v1/imports` 一次提交快照（base64 gzip）+ 明细湖分片 + 导入状态 + 分表快照 + 自动作废；`GET /imports/lock` 查「谁在导入」；文件先 `tmp → fsync → rename` 再进 SQLite 事务，失败整体回滚；同 hash 复用快照、同幂等键不重复建；`keepFrom` 裁剪 16 个月以外的分片；成功后 `fact_version + 1` 并广播 `fact`。
+- **内置种子（步骤 5A）**：`server/seed/`（快照 2.8 MB + 16 个月湖 6.5 MB）在**空库启动**和**清空之后**自动装入，于是「清空 = 回到数据日 2026-12-02 的真实状态」，两端重载后看到同一份；已有数据时绝不覆盖。重建方式见 [`seed/README.md`](./seed/README.md)。
 - `GET /api/v1/health`
 
 **客户端接线（步骤 4 剩余部分）**：Worker 目前仍在本机写分片，`importCommit` 尚未接上；接完后 `POST /imports` 才会被前端调用，导入才算真正搬到服务端。

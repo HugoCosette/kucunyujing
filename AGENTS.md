@@ -15,6 +15,7 @@
 | 起本地服务端（127.0.0.1:3000） | `npm run dev:server` |
 | 前端以服务端模式起（Vite + `/api` 代理） | `npm run dev:web` |
 | 建 / 重置服务端账号 | `npm run server:admin -- --username admin --name "管理员"` |
+| 导出服务端内置种子（导入基准数据后） | `cd server; node --disable-warning=ExperimentalWarning scripts/export-seed.mjs` |
 | 预览构建产物 | `npm run preview` |
 | 备货口径自检（校验当前方案 + 跑样例断言，不符即非零退出） | `node tools/checks/check-stocking.mjs` |
 | 销售明细湖自检（清单 / 忽略 / 并入幂等 / 数据日上限 / 存 16 算 13 / 种子灌入 / 补入更早历史 / 缺出码率 / 导出 / 快照往返） | `node tools/checks/check-ledger.mjs` |

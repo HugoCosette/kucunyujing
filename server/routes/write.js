@@ -12,6 +12,7 @@ import {
 import { requireAuth } from '../auth.js'
 import { publish } from '../events.js'
 import { applyPlans, undoPlan } from '../plans.js'
+import { installSeed } from '../seed.js'
 import { audit, resetWorkspace, writeDocument } from '../store.js'
 
 // 写接口（步骤 3）：全部「按 SKU / 按单据 / 按 key」落库，后写覆盖，不整份覆盖。
@@ -257,8 +258,15 @@ export default async function writeRoutes(app) {
   app.post('/workspace/reset', async (request) => {
     const { userId, userName } = actor(request)
     const result = resetWorkspace({ userId, userName })
-    publish('fact', { by: userName, cleared: true, factVersion: result.factVersion })
-    return result
+    // 清空后立刻装回内置种子：清空 = 回到「真实数据那一天」，而不是空白演示库
+    const seed = installSeed()
+    publish('fact', {
+      by: userName,
+      cleared: true,
+      seeded: seed.installed,
+      factVersion: seed.installed ? seed.factVersion : result.factVersion,
+    })
+    return { ...result, seed }
   })
 }
 
