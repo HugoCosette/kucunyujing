@@ -38,7 +38,7 @@ import { persistFactLayer, schedulePlanPersist } from '@/data/persistence'
 import { isServerMode } from '@/data/repo'
 import { currentUser } from '@/data/session'
 import { getImportLock } from '@/data/importCommit'
-import { saveManualSnapshot } from '@/data/manualSku'
+import { saveManualSku } from '@/data/repo'
 import { markCommitted } from '@/data/importCommit'
 import { orderSummaryOf } from '@/purchase'
 import { groupRowsByProduct } from '@/utils/productGroups'
@@ -337,9 +337,8 @@ function handleSkuAdded(item) {
   // 之前用 persistFactLayer 的防抖链路，失败是静默的（只 console.error），
   // 表现为「提示添加成功、刷新后消失」，所以改成显式失败 + 回滚内存行。
   if (isServerMode) {
-    saveManualSnapshot(inventoryStore)
-      .then((result) => markCommitted(result))
-      .catch((error) => {
+    // 手工层：一条一行写库，不再上传整份快照；成功后由 SSE 广播让所有端重载
+    saveManualSku(item).catch((error) => {
         inventoryStore.inventoryItems = inventoryStore.inventoryItems.filter(
           (row) => row.skuId !== item.skuId,
         )

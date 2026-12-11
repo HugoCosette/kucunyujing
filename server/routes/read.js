@@ -2,6 +2,7 @@ import fs from 'node:fs'
 
 import { requireAuth } from '../auth.js'
 import { composeOrdersDocument } from '../orders.js'
+import { listManualSkus } from '../manualSkus.js'
 import {
   ensureDirs,
   getWorkspace,
@@ -70,6 +71,7 @@ export default async function readRoutes(app) {
       plansMeta: meta,
       drafts: ordersDocument.drafts,
       ledger: { shards: ledger },
+      manualSkus: listManualSkus(),
     }
   })
 

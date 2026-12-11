@@ -136,6 +136,11 @@ export function connectServerEvents(stores) {
       return
     }
     // fact / plans / orders / config / sync 一律整份重拉，先保证一致
+    // ????? factVersion??????????????????????????
+    if (payload?.type === 'manualSkus') {
+      window.location.reload()
+      return
+    }
     if (payload?.type) scheduleSync()
   })
   source.onerror = () => {

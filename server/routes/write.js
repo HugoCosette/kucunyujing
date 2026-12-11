@@ -10,6 +10,7 @@ import {
   submitBatch,
 } from '../orders.js'
 import { requireAuth } from '../auth.js'
+import { removeManualSku, upsertManualSku } from '../manualSkus.js'
 import { publish } from '../events.js'
 import { applyPlans, undoPlan } from '../plans.js'
 import { installSeed } from '../seed.js'
@@ -255,7 +256,24 @@ export default async function writeRoutes(app) {
 
   app.get('/orders', async () => ({ orders: listOrders(), serverTime: new Date().toISOString() }))
 
-  // 覆盖当前快照内容（添加 SKU / 手动改库存）
+  // 手工层：手动添加的 SKU 按 skuId 单独存，导入与切快照都不受影响
+  app.post('/manual-skus', async (request) => {
+    const { userId, userName } = actor(request)
+    const result = upsertManualSku(request.body, { userId, userName })
+    publish('manualSkus', { by: userName, skuId: result.skuId })
+    audit({ userId, userName, action: 'manualSku.upsert', targetType: 'manualSku', targetId: result.skuId })
+    return result
+  })
+
+  app.delete('/manual-skus/:skuId', async (request) => {
+    const { userId, userName } = actor(request)
+    const result = removeManualSku(request.params.skuId)
+    publish('manualSkus', { by: userName, skuId: result.skuId })
+    audit({ userId, userName, action: 'manualSku.delete', targetType: 'manualSku', targetId: result.skuId })
+    return result
+  })
+
+  // 覆盖当前快照内容（手动改库存等小改动用；添加 SKU 走 /manual-skus）
   app.post('/snapshots/active', async (request) => {
     const { userId, userName } = actor(request)
     const result = replaceActiveSnapshot(request.body)

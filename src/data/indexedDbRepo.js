@@ -96,6 +96,18 @@ export async function writeSnapshot(record) {
   return record
 }
 
+export async function listManualSkus() {
+  return []
+}
+
+export async function saveManualSku() {
+  return false
+}
+
+export async function removeManualSku() {
+  return false
+}
+
 export async function setActiveSnapshot() {
   // ????? flushWorkspace ? activeSnapshotId??????????
   return true

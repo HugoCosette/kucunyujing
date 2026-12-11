@@ -214,6 +214,29 @@ export async function writeSnapshot(record) {
   return record
 }
 
+export async function listManualSkus() {
+  const data = await ensure()
+  return Array.isArray(data.manualSkus) ? data.manualSkus : []
+}
+
+/** ????????????????? */
+export async function saveManualSku(item) {
+  await requestJson('/manual-skus', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(item),
+  })
+  invalidateServerRepo()
+  return true
+}
+
+/** ???? SKU?????????????? */
+export async function removeManualSku(skuId) {
+  await requestJson(`/manual-skus/${encodeURIComponent(skuId)}`, { method: 'DELETE' })
+  invalidateServerRepo()
+  return true
+}
+
 export async function setActiveSnapshot(id) {
   await requestJson('/workspace/active-snapshot', {
     method: 'POST',

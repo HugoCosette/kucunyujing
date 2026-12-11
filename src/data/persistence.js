@@ -8,6 +8,7 @@ import {
   isIndexedDbAvailable,
   isPersistentStorage,
   isServerMode,
+  listManualSkus,
   listSnapshots,
   readDocument,
   readMeta,
@@ -373,6 +374,24 @@ export async function hydrateFromStorage() {
     lastError = error
     console.error('快照解压失败，仍用种子数据启动', error)
     return { supported: true, restored: false, error, prime: primeOf() }
+  }
+
+  // 手工层（手动添加的 SKU）：不在快照里，按 skuId 合并进来。
+  // 导入只替换快照行、切快照只换快照文件，都不会动这一层。
+  try {
+    const manual = await listManualSkus()
+    if (manual.length && Array.isArray(payload?.inventoryItems)) {
+      const seen = new Set(payload.inventoryItems.map((item) => String(item.skuId ?? '').trim()))
+      for (const row of manual) {
+        const skuId = String(row.skuId ?? '').trim()
+        if (skuId && !seen.has(skuId)) {
+          payload.inventoryItems.push(row)
+          seen.add(skuId)
+        }
+      }
+    }
+  } catch (error) {
+    console.warn('合并手工层失败，本次只用快照行', error)
   }
 
   // 需安排交给 store 按 skuId 挂回行上（行 id 会随快照变化，不能存 id）。
