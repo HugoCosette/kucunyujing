@@ -16,18 +16,33 @@ export function isLoggedIn() {
   return Boolean(state.user)
 }
 
-/** 首屏问一次「我是谁」；401 就当没登录，交给路由守卫跳登录页 */
+/** 首屏问一次「我是谁」；401 就当没登录，交给路由守卫跳登录页。
+ *  网络失败（比如服务端正在重启）重试几次再放弃——否则一重启就把人踢回登录页。 */
 export async function loadSession() {
   if (!isServerMode) return null
   if (state.checked) return state.user
-  try {
-    const response = await fetch('/api/v1/auth/me', { credentials: 'same-origin' })
-    state.user = response.ok ? (await response.json()).user ?? null : null
-  } catch {
-    state.user = null
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      const response = await fetch('/api/v1/auth/me', { credentials: 'same-origin' })
+      if (response.ok) {
+        state.user = (await response.json()).user ?? null
+        state.checked = true
+        return state.user
+      }
+      // 服务端明确回 401：确实没登录，不再重试
+      if (response.status === 401) {
+        state.user = null
+        state.checked = true
+        return null
+      }
+    } catch {
+      // 网络层失败：等一下再试
+    }
+    await new Promise((resolve) => setTimeout(resolve, 400 * (attempt + 1)))
   }
+  state.user = null
   state.checked = true
-  return state.user
+  return null
 }
 
 export async function login(username, password) {
