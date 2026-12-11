@@ -215,8 +215,13 @@ export async function writeSnapshot(record) {
 }
 
 export async function listManualSkus() {
-  const data = await ensure()
-  return Array.isArray(data.manualSkus) ? data.manualSkus : []
+  // 直接拉专用接口：bootstrap 的缓存形状可能落后（例如服务器热更新过），不能依赖它
+  try {
+    const body = await requestJson('/manual-skus')
+    return Array.isArray(body?.manualSkus) ? body.manualSkus : []
+  } catch {
+    return []
+  }
 }
 
 /** ????????????????? */

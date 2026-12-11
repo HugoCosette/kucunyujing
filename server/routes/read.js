@@ -102,6 +102,9 @@ export default async function readRoutes(app) {
 
   app.get('/snapshots', async () => ({ snapshots: listSnapshots() }))
 
+  // 手工层单独一个读接口：不依赖 bootstrap 缓存形状，客户端启动时直接拉一次
+  app.get('/manual-skus', async () => ({ manualSkus: listManualSkus() }))
+
   app.get('/snapshots/:id', async (request, reply) => {
     const id = String(request.params.id ?? '')
     if (!SNAPSHOT_ID.test(id)) return reply.code(400).send(errorBody('BAD_REQUEST', '非法快照 ID'))

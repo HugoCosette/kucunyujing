@@ -378,14 +378,15 @@ export async function hydrateFromStorage() {
 
   // 手工层（手动添加的 SKU）：不在快照里，按 skuId 合并进来。
   // 导入只替换快照行、切快照只换快照文件，都不会动这一层。
+  // 注意：快照解析出来的行数组字段名是 items（不是 inventoryItems）。
   try {
     const manual = await listManualSkus()
-    if (manual.length && Array.isArray(payload?.inventoryItems)) {
-      const seen = new Set(payload.inventoryItems.map((item) => String(item.skuId ?? '').trim()))
+    if (manual.length && Array.isArray(payload?.items)) {
+      const seen = new Set(payload.items.map((item) => String(item.skuId ?? '').trim()))
       for (const row of manual) {
         const skuId = String(row.skuId ?? '').trim()
         if (skuId && !seen.has(skuId)) {
-          payload.inventoryItems.push(row)
+          payload.items.push(row)
           seen.add(skuId)
         }
       }
