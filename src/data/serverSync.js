@@ -20,11 +20,29 @@ export function applyServerSnapshot(data, stores) {
   const { inventory, purchase } = stores ?? {}
   if (!inventory || !purchase) return
 
+  const plans = data.plans ?? {}
+  // 主面板的「已采纳 / 锁定 / 撤销」看的是 plannedUndoHistory（撤销快照），不是 planned 本身。
+  // 远端传来的计划没有「上一次的值」，统一记 0：渲染成已采纳，撤销即清零。
+  const undoHistory = {}
+  for (const [skuId, qty] of Object.entries(plans)) {
+    if (Number(qty) > 0) undoHistory[skuId] = { previousPlanned: 0 }
+  }
+
   const rows = inventory.inventoryItems
-  const { plannedUndoHistory } = applyPlanLayer(rows, { plans: data.plans ?? {} })
-  // shallowRef 需要换一个引用才会触发视图更新
+  const { plannedUndoHistory } = applyPlanLayer(rows, { plans, undoHistory })
+  // 视图在 setup 时就把 plannedUndoHistory 缓存成了对象引用（`const x = store.plannedUndoHistory`），
+  // 换新对象它看不到；必须原地清空再填充。
+  const target =
+    inventory.plannedUndoHistory && typeof inventory.plannedUndoHistory === 'object'
+      ? inventory.plannedUndoHistory
+      : {}
+  for (const key of Object.keys(target)) delete target[key]
+  Object.assign(target, plannedUndoHistory)
+
+  // shallowRef 需要换一个引用才会触发视图更新；
+  // 主面板的行是在 factRevision 变化时才重建的，所以这里必须一并 bump。
   inventory.inventoryItems = [...rows]
-  inventory.plannedUndoHistory = plannedUndoHistory
+  inventory.bumpFactRevision()
 
   const document = data.documents?.purchaseOrders
   if (document) purchase.orders = normalizeOrders(document, { keepBlankEntries: true })

@@ -5,6 +5,7 @@ import { useRouter } from 'vue-router'
 import { businessDate } from '@/utils/businessClock'
 import { useSalesLedgerBackfill } from '@/composables/useSalesLedgerBackfill'
 import { MAIN_PANEL } from '@/data/panels'
+import { isServerMode } from '@/data/repo'
 import { refreshSalesCoverage, salesCoverage } from '@/data/salesCoverage'
 import { addSalesLedgerIgnore, removeSalesLedgerIgnore } from '@/data/salesLedger'
 import { loadSeedMeta } from '@/data/salesLedgerSeed'
@@ -282,8 +283,30 @@ onBeforeUnmount(() => {
     <!-- 底部：一个主操作 + 两个低频入口 -->
     <footer class="ledger-actions">
       <template v-if="coverage.empty">
-        <button type="button" class="btn btn--primary" @click="goImport">去需求表导入</button>
-        <span class="ledger-actions__hint">先正常导入一次，明细湖才开始累积</span>
+        <button
+          v-if="!isServerMode"
+          type="button"
+          class="btn btn--primary"
+          @click="goImport"
+        >
+          去需求表导入
+        </button>
+        <button
+          v-else
+          type="button"
+          class="btn btn--primary"
+          disabled
+          title="明细湖改由服务端保管，导入接入后这里会显示服务端已有的日期"
+        >
+          去需求表导入
+        </button>
+        <span class="ledger-actions__hint">
+          {{
+            isServerMode
+              ? '服务端还没有销售明细数据（导入接入后会显示在这里）；本机单机版的数据仍在浏览器里，没有被清掉'
+              : '先正常导入一次，明细湖才开始累积'
+          }}
+        </span>
       </template>
       <template v-else>
         <button

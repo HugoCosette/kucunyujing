@@ -2,7 +2,7 @@ import { computed, shallowRef } from 'vue'
 import { defineStore } from 'pinia'
 import { ElMessage } from 'element-plus'
 import { businessMonthKey, businessNowIso } from '@/utils/businessClock'
-import { batchIdOf, newBatchSeed, newReceiptId, orderIdOf } from '@/purchase/ids.js'
+import { batchIdOf, newBatchSeed, newIdempotencyKey, newReceiptId, orderIdOf } from '@/purchase/ids.js'
 import { isServerMode } from '@/data/repo'
 import * as ordersApi from '@/purchase/ordersApi'
 import {

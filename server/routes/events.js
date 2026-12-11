@@ -37,14 +37,11 @@ export default async function eventRoutes(app) {
       }
     }, 25000)
 
-    request.raw.on('close', () => {
+    // 必须监听「响应」的 close：GET 请求体一读完 request 就会触发 close，
+    // 挂 request.raw 会让连接刚建立就被关掉（浏览器表现为 ERR_CONNECTION_RESET、每 3 秒重连）。
+    reply.raw.on('close', () => {
       clearInterval(keepAlive)
       unsubscribe()
-      try {
-        reply.raw.end()
-      } catch {
-        // 已经关了
-      }
     })
   })
 }
