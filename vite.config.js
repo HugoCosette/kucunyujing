@@ -18,4 +18,22 @@ export default defineConfig(({ command }) => ({
       '@': fileURLToPath(new URL('./src', import.meta.url)),
     },
   },
+  // 服务端模式：前端仍由 Vite 提供 HMR，/api 反代到本地 Node（同源，不需要 CORS）。
+  // 联调远程机器时用 VITE_API_TARGET 指到 SSH 隧道，不要把 3000 暴露到公网。
+  server: {
+    proxy: {
+      '/api': {
+        target: process.env.VITE_API_TARGET || 'http://127.0.0.1:3000',
+        changeOrigin: true,
+      },
+    },
+  },
+  preview: {
+    proxy: {
+      '/api': {
+        target: process.env.VITE_API_TARGET || 'http://127.0.0.1:3000',
+        changeOrigin: true,
+      },
+    },
+  },
 }))

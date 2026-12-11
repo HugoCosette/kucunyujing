@@ -7,6 +7,10 @@
   "type": "module",
   "scripts": {
     "dev": "vite --open",
+    "dev:server": "npm --prefix server run dev",
+    "server": "npm --prefix server start",
+    "server:admin": "npm --prefix server run create-admin",
+    "test:server": "npm --prefix server run check",
     "build": "vite build",
     "build:server": "vite build --base=/",
     "preview": "vite preview",

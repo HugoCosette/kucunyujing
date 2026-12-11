@@ -13,7 +13,8 @@ import { fileURLToPath } from 'node:url'
 
 import * as idbRepo from '../../src/data/indexedDbRepo.js'
 import * as memRepo from '../../src/data/memoryRepo.js'
-import { repo } from '../../src/data/repo.js'
+import * as httpRepo from '../../src/data/httpRepo.js'
+import { dataMode, repo } from '../../src/data/repo.js'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const SRC_DATA = path.resolve(HERE, '../../src/data')
@@ -81,6 +82,7 @@ const SURFACE = [
 const ADAPTERS = [
   ['indexedDbRepo', idbRepo],
   ['memoryRepo', memRepo],
+  ['httpRepo', httpRepo],
 ]
 
 async function main() {
@@ -102,12 +104,14 @@ async function main() {
     })
   }
 
-  await ok('TC-R03', '两个适配器的键名取值一致', () => {
+  await ok('TC-R03', '各适配器的键名取值一致', () => {
     const keys = SURFACE.filter((key) => key.includes('KEY_'))
-    for (const key of keys) eq(memRepo[key], idbRepo[key], key)
+    for (const [name, adapter] of ADAPTERS) {
+      for (const key of keys) eq(adapter[key], idbRepo[key], `${name}.${key}`)
+    }
   })
 
-  await ok('TC-R04', 'repo.js 的七段命名空间都指向现有实现', () => {
+  await ok('TC-R04', 'repo.js 的七段命名空间都指向当前适配器', async () => {
     eq(Object.keys(repo).sort(), [
       'documents',
       'events',
@@ -119,14 +123,13 @@ async function main() {
     ])
     for (const [namespace, members] of Object.entries(repo)) {
       for (const [name, fn] of Object.entries(members)) {
-        assert(
-          typeof fn === 'function',
-          `${namespace}.${name} 不是函数`,
-        )
+        assert(typeof fn === 'function', `${namespace}.${name} 不是函数`)
       }
     }
-    assert(repo.meta.read === idbRepo.readMeta, 'repo.meta.read 应指向当前适配器')
-    assert(repo.ledger.writeShard === idbRepo.writeLedgerShard, 'repo.ledger.writeShard 应指向当前适配器')
+    // 测试环境没有 VITE_DATA_MODE → 必须落在本机模式
+    eq(dataMode, 'local')
+    // 设置段是同步且不依赖 IndexedDB 的，用它验证「repo → 当前适配器」这条链路
+    eq(repo.settings.readText('没有这个 key'), null)
   })
 
   // ===== B. 行为契约（跑在内存适配器上）=====

@@ -1,0 +1,239 @@
+import { gunzipSync } from 'fflate'
+
+export {
+  DOC_KEY_CLEANING_DICTIONARY,
+  DOC_KEY_IMPORT_DIFF,
+  DOC_KEY_IMPORT_STATE,
+  DOC_KEY_ORDERS,
+  DOC_KEY_SALES_LEDGER_IGNORE,
+  DOC_KEY_SALES_LEDGER_INDEX,
+  DOC_KEY_SPLIT_SOURCE_SNAPSHOT,
+  META_KEY_SNAPSHOT_INDEX,
+  META_KEY_WORKSPACE,
+} from './repoKeys.js'
+
+// 服务端（HTTP）适配器：与 indexedDbRepo.js 实现同一套契约，由 repo.js 按 VITE_DATA_MODE 选择。
+//
+// 步骤 2 只做「读取」：bootstrap / 文档 / 计划 / 快照 / 明细湖分片。
+// 写接口（计划、草稿、订单、设置、导入）在步骤 3–4 落地，这里先明确抛错，
+// 绝不允许「看起来保存成功、其实没写进服务器」。
+
+const BASE = '/api/v1'
+
+// 设置类在服务端是两份文档，前端仍按 localStorage 的 key 调，适配器负责翻译。
+const SETTING_DOC_KEYS = {
+  'stocking-config:v4': 'stockingProfiles',
+  'stocking-manual:v1': 'manualSkus',
+  'stocking-hidden:v1': 'hiddenSkus',
+  'purchase-settings:v1': 'purchaseSettings',
+}
+
+let state = null
+let loading = null
+
+function notImplemented(what) {
+  return new Error(`服务端模式下的${what}将在步骤 3 接入，当前请用本机模式（dataMode=local）`)
+}
+
+async function request(path, options = {}) {
+  const response = await fetch(`${BASE}${path}`, {
+    credentials: 'same-origin',
+    ...options,
+  })
+  if (response.status === 401) {
+    const error = new Error('未登录或登录已过期')
+    error.code = 'UNAUTHORIZED'
+    throw error
+  }
+  if (!response.ok) {
+    let message = `请求失败（${response.status}）`
+    try {
+      const body = await response.json()
+      message = body?.error?.message ?? message
+    } catch {
+      // 非 JSON 错误体，保留默认文案
+    }
+    const error = new Error(message)
+    error.code = response.status
+    throw error
+  }
+  return response
+}
+
+async function requestJson(path, options) {
+  const response = await request(path, options)
+  return response.json()
+}
+
+/** 首屏数据只拉一次；后续读接口都从这份缓存里取 */
+export async function loadServerRepo() {
+  if (state) return state
+  if (loading) return loading
+  loading = (async () => {
+    const data = await requestJson('/bootstrap')
+    state = {
+      workspace: data.workspace ?? {},
+      activeSnapshot: data.activeSnapshot ?? null,
+      snapshots: Array.isArray(data.snapshots) ? data.snapshots : [],
+      documents: data.documents ?? {},
+      plans: data.plans ?? {},
+      plansMeta: data.plansMeta ?? {},
+      drafts: data.drafts ?? {},
+      ledger: data.ledger ?? { shards: [] },
+    }
+    loading = null
+    return state
+  })().catch((error) => {
+    loading = null
+    throw error
+  })
+  return loading
+}
+
+async function ensure() {
+  return state ?? loadServerRepo()
+}
+
+/** 收到服务端变更通知后让缓存失效，下次读取重新拉 */
+export function invalidateServerRepo() {
+  state = null
+}
+
+export function isIndexedDbAvailable() {
+  return true
+}
+
+// ---- meta ----
+
+export async function readMeta(key) {
+  const data = await ensure()
+  if (key === 'workspace') {
+    return {
+      activeSnapshotId: data.workspace.activeSnapshotId ?? null,
+      plans: data.plans ?? {},
+      undoHistory: {},
+      updatedAt: data.workspace.updatedAt ?? null,
+    }
+  }
+  if (key === 'snapshots') return data.snapshots
+  return null
+}
+
+export async function writeMeta() {
+  throw notImplemented('需安排写入')
+}
+
+// ---- documents ----
+
+export async function readDocument(key) {
+  const data = await ensure()
+  return data.documents?.[key] ?? null
+}
+
+export async function writeDocument() {
+  throw notImplemented('文档写入')
+}
+
+export async function deleteDocument() {
+  throw notImplemented('文档删除')
+}
+
+// ---- snapshots ----
+
+export async function listSnapshots() {
+  const data = await ensure()
+  return data.snapshots
+}
+
+export async function readSnapshot(id) {
+  if (!id) return null
+  const data = await ensure()
+  const meta =
+    data.snapshots.find((entry) => entry.id === id) ??
+    (data.activeSnapshot?.id === id ? data.activeSnapshot : null)
+  if (!meta) return null
+  const response = await request(`/snapshots/${encodeURIComponent(id)}`)
+  const bytes = new Uint8Array(await response.arrayBuffer())
+  return { ...meta, bytes }
+}
+
+export async function writeSnapshot() {
+  throw notImplemented('快照写入')
+}
+
+export async function deleteSnapshot() {
+  throw notImplemented('快照删除')
+}
+
+export async function clearAll() {
+  throw notImplemented('清空数据')
+}
+
+// ---- ledger ----
+
+export async function listLedgerShards() {
+  const data = await ensure()
+  return data.ledger?.shards ?? []
+}
+
+export async function readLedgerShard(month) {
+  if (!month) return null
+  const data = await ensure()
+  const entry = (data.ledger?.shards ?? []).find((shard) => shard.month === month)
+  if (!entry) return null
+  const response = await request(`/ledger/${encodeURIComponent(month)}`)
+  const bytes = new Uint8Array(await response.arrayBuffer())
+  let rows = []
+  try {
+    rows = JSON.parse(new TextDecoder().decode(gunzipSync(bytes)))
+  } catch {
+    rows = []
+  }
+  return { ...entry, rows: Array.isArray(rows) ? rows : [] }
+}
+
+export async function writeLedgerShard() {
+  throw notImplemented('明细湖写入')
+}
+
+export async function deleteLedgerShard() {
+  throw notImplemented('明细湖删除')
+}
+
+export async function clearLedgerShards() {
+  throw notImplemented('明细湖清空')
+}
+
+// ---- settings ----
+// 读取保持同步：设置类调用方（loadSettings / loadProfiles / loadManualSkus ...）是同步的。
+// bootstrap 已经把这几份文档拉进缓存，这里只做 JSON 反序列化。
+
+export function readSettingText(key) {
+  const docKey = SETTING_DOC_KEYS[key]
+  if (!docKey || !state) return null
+  const value = state.documents?.[docKey]
+  if (value === undefined || value === null) return null
+  return JSON.stringify(value)
+}
+
+export function writeSettingText() {
+  throw notImplemented('设置保存')
+}
+
+export function removeSettingText() {
+  throw notImplemented('设置删除')
+}
+
+// ---- storage ----
+
+export async function estimateStorage() {
+  return null
+}
+
+export async function isPersistentStorage() {
+  return false
+}
+
+export async function requestPersistentStorage() {
+  return false
+}
