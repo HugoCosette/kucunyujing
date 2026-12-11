@@ -3,6 +3,8 @@ import { defineStore } from 'pinia'
 import { ElMessage } from 'element-plus'
 import { businessMonthKey, businessNowIso } from '@/utils/businessClock'
 import { batchIdOf, newBatchSeed, newReceiptId, orderIdOf } from '@/purchase/ids.js'
+import { isServerMode } from '@/data/repo'
+import * as ordersApi from '@/purchase/ordersApi'
 import {
   buildOrderIndex,
   loadOrders,
@@ -51,11 +53,19 @@ export const usePurchaseStore = defineStore('purchase', () => {
   let ordersSaveTimer = 0
   // 只提示一次：保存失败说明浏览器禁用了 IndexedDB，反复弹窗没有意义。
   let orderSaveFailureNotified = false
+  // server 模式：草稿按 SKU 防抖上传
+  let draftTimer = 0
+  const pendingDrafts = new Map()
 
   function reportOrderSaveFailure() {
     if (orderSaveFailureNotified) return
     orderSaveFailureNotified = true
     ElMessage.error('分订单没能存到本机（浏览器可能禁用了 IndexedDB），关闭页面会丢失')
+  }
+
+  function reportServerFailure(what, error) {
+    console.warn(`${what}失败`, error)
+    ElMessage.error(`${what}失败：${error?.message || '请检查网络后重试'}`)
   }
 
   // 分订单编辑的是「草稿」：主面板完全感知不到，确认下单后才进 orders 流水。
@@ -85,7 +95,13 @@ export const usePurchaseStore = defineStore('purchase', () => {
   // 运行态保留还没填写的空白行（否则刚点「添加分订单」的行会被归一化丢掉），
   // 落盘时 saveOrders 按默认口径丢弃空白行。
   function commitOrders(next) {
+    const previousDrafts = orders.value.drafts
     orders.value = normalizeOrders({ ...next, updatedAt: nowIso() }, { keepBlankEntries: true })
+    if (isServerMode) {
+      // server 模式：订单与到货都是逐次调接口落库，这里只同步草稿
+      scheduleDraftSync(previousDrafts, orders.value.drafts)
+      return
+    }
     if (ordersSaveTimer) clearTimeout(ordersSaveTimer)
     ordersSaveTimer = window.setTimeout(() => {
       ordersSaveTimer = 0
@@ -95,7 +111,50 @@ export const usePurchaseStore = defineStore('purchase', () => {
     }, 400)
   }
 
+  // 服务端返回的订单直接替换本地同 id 的行（新单是追加）
+  function applyServerOrders(list) {
+    if (!Array.isArray(list) || !list.length) return
+    const byId = new Map(orders.value.orders.map((order) => [order.id, order]))
+    for (const order of list) byId.set(order.id, order)
+    orders.value = normalizeOrders(
+      { ...orders.value, orders: [...byId.values()] },
+      { keepBlankEntries: true },
+    )
+  }
+
+  function scheduleDraftSync(previous, next) {
+    const skuIds = new Set([...Object.keys(previous ?? {}), ...Object.keys(next ?? {})])
+    for (const skuId of skuIds) {
+      if (JSON.stringify(previous?.[skuId] ?? []) === JSON.stringify(next?.[skuId] ?? [])) continue
+      pendingDrafts.set(skuId, next?.[skuId] ?? [])
+    }
+    if (!pendingDrafts.size) return
+    if (draftTimer) clearTimeout(draftTimer)
+    draftTimer = window.setTimeout(() => {
+      draftTimer = 0
+      void flushDraftSync()
+    }, 400)
+  }
+
+  async function flushDraftSync() {
+    const entries = [...pendingDrafts.entries()]
+    pendingDrafts.clear()
+    for (const [skuId, list] of entries) {
+      try {
+        await ordersApi.saveDraft(skuId, list)
+      } catch (error) {
+        reportServerFailure('保存草稿', error)
+      }
+    }
+  }
+
   async function flushOrders() {
+    if (isServerMode) {
+      if (draftTimer) clearTimeout(draftTimer)
+      draftTimer = 0
+      await flushDraftSync()
+      return { persisted: true }
+    }
     if (!ordersSaveTimer) return
     clearTimeout(ordersSaveTimer)
     ordersSaveTimer = 0
@@ -122,6 +181,7 @@ export const usePurchaseStore = defineStore('purchase', () => {
   // 确认下单：草稿 → 订单（只追加，不物理删除），同一批共用 batchId。
   // targets: [{ skuId, product, color, entries? }]；返回实际生成的订单与跳过原因。
   function submitOrders(targets) {
+    if (isServerMode) return submitOrdersOnServer(targets)
     const at = nowIso()
     const seed = newBatchSeed()
     const batchId = batchIdOf(seed)
@@ -184,8 +244,56 @@ export const usePurchaseStore = defineStore('purchase', () => {
     return { batchId, at, items: created, skipped }
   }
 
+  // server 模式：整批交给服务端发号（PO-YYYYMMDD-NN），拿回组装好的订单再回填
+  async function submitOrdersOnServer(targets) {
+    const entries = []
+    const usedSkuIds = new Set()
+    for (const target of targets ?? []) {
+      const skuId = String(target?.skuId ?? '').trim()
+      if (!skuId) continue
+      const source = Array.isArray(target?.entries)
+        ? target.entries
+        : orders.value.drafts[skuId] ?? []
+      for (const entry of source) {
+        entries.push({
+          skuId,
+          product: target?.product,
+          color: target?.color,
+          factoryId: entry?.factoryId,
+          factoryName: entry?.factoryName,
+          assignee: entry?.assignee,
+          quantity: entry?.quantity,
+          quantityMode: quantityModeOf(entry),
+          vatCount: entry?.vatCount,
+          kgPerVat: entry?.kgPerVat,
+          note: entry?.note,
+        })
+        usedSkuIds.add(skuId)
+      }
+    }
+    if (!entries.length) return { batchId: '', at: nowIso(), items: [], skipped: [] }
+
+    try {
+      const result = await ordersApi.submitBatch(entries, newIdempotencyKey())
+      const items = result.items ?? []
+      if (items.length) {
+        const drafts = { ...orders.value.drafts }
+        for (const skuId of usedSkuIds) delete drafts[skuId]
+        orders.value = normalizeOrders(
+          { ...orders.value, drafts, orders: [...orders.value.orders, ...items] },
+          { keepBlankEntries: true },
+        )
+      }
+      return { ...result, items, skipped: result.skipped ?? [] }
+    } catch (error) {
+      reportServerFailure('确认下单', error)
+      return { batchId: '', at: nowIso(), items: [], skipped: [], error }
+    }
+  }
+
   // 批量撤销：保留流水（status=cancelled），一次提交；导入后自动作废也复用这里。
   function cancelOrders(orderIds) {
+    if (isServerMode) return cancelOrdersOnServer(orderIds)
     const ids = new Set(
       (orderIds ?? []).map((id) => String(id ?? '').trim()).filter(Boolean),
     )
@@ -203,17 +311,38 @@ export const usePurchaseStore = defineStore('purchase', () => {
     return cancelled
   }
 
+  async function cancelOrdersOnServer(orderIds) {
+    const ids = [...new Set((orderIds ?? []).map((id) => String(id ?? '').trim()).filter(Boolean))]
+    if (!ids.length) return []
+    try {
+      const cancelled = await ordersApi.cancelOrders(ids)
+      applyServerOrders(cancelled)
+      return cancelled
+    } catch (error) {
+      reportServerFailure('撤销订单', error)
+      return []
+    }
+  }
+
   // 撤销整张分订单：保留流水（status=cancelled），返回被撤公斤数，调用处据此回补需安排。
-  function cancelOrder(orderId) {
-    const cancelled = cancelOrders([orderId])
+  async function cancelOrder(orderId) {
+    const cancelled = await cancelOrders([orderId])
     if (!cancelled.length) return null
     return { order: cancelled[0], quantity: cancelled[0].quantity }
   }
 
   // 下单历史的物理删除：整张订单连同 receipts / revisions 一起移除。
-  function removeOrder(orderId) {
+  async function removeOrder(orderId) {
     const target = orders.value.orders.find((order) => order.id === orderId)
     if (!target) return null
+    if (isServerMode) {
+      try {
+        await ordersApi.deleteOrder(orderId)
+      } catch (error) {
+        reportServerFailure('删除订单', error)
+        return null
+      }
+    }
     commitOrders({
       ...orders.value,
       orders: orders.value.orders.filter((order) => order.id !== orderId),
@@ -222,13 +351,21 @@ export const usePurchaseStore = defineStore('purchase', () => {
   }
 
   // 批次删除按 batchId 删除全部分订单，不受历史页当前筛选结果影响。
-  function removeBatchOrders(batchId) {
+  async function removeBatchOrders(batchId) {
     const key = String(batchId ?? '').trim()
     if (!key) return []
     const removed = orders.value.orders.filter(
       (order) => (String(order.batchId ?? '').trim() || String(order.id ?? '').trim()) === key,
     )
     if (!removed.length) return []
+    if (isServerMode) {
+      try {
+        await ordersApi.deleteBatch(key)
+      } catch (error) {
+        reportServerFailure('删除批次', error)
+        return []
+      }
+    }
     const removedIds = new Set(removed.map((order) => order.id))
     commitOrders({
       ...orders.value,
@@ -241,6 +378,7 @@ export const usePurchaseStore = defineStore('purchase', () => {
   function receiveOrder(orderId, qty, by = '') {
     const amount = Number(qty)
     if (!Number.isFinite(amount) || amount <= 0) return null
+    if (isServerMode) return receiveOrderOnServer(orderId, amount, by)
 
     const at = nowIso()
     let updated = null
@@ -264,6 +402,7 @@ export const usePurchaseStore = defineStore('purchase', () => {
   // 撤回一条到货：数量退回待收（receivedQty 由 receipts 派生），记录留在列表里灰显，
   // 谁在什么时候撤的都能追溯；要彻底清掉请用 removeReceipt。
   function voidReceipt(orderId, receiptId) {
+    if (isServerMode) return patchReceiptOnServer(orderId, receiptId, 'void')
     const at = nowIso()
     let updated = null
     const nextOrders = orders.value.orders.map((order) => {
@@ -286,6 +425,7 @@ export const usePurchaseStore = defineStore('purchase', () => {
   // 恢复一条被撤回的到货：撤回操作本身可撤销，清掉 voidedAt 后数量重新计入已到货（待收相应减少）。
   // 下单量事后被改小、恢复会超过下单量时拒绝，避免出现「已到货 > 下单量」。
   function restoreReceipt(orderId, receiptId) {
+    if (isServerMode) return patchReceiptOnServer(orderId, receiptId, 'restore')
     const at = nowIso()
     let updated = null
     const nextOrders = orders.value.orders.map((order) => {
@@ -313,6 +453,7 @@ export const usePurchaseStore = defineStore('purchase', () => {
 
   // 删除一条到货：连记录一起抹掉不留痕（录错数据时用），数量同样退回待收。
   function removeReceipt(orderId, receiptId) {
+    if (isServerMode) return patchReceiptOnServer(orderId, receiptId, 'remove')
     const at = nowIso()
     let updated = null
     const nextOrders = orders.value.orders.map((order) => {
@@ -332,6 +473,7 @@ export const usePurchaseStore = defineStore('purchase', () => {
 
   // 修改已提交订单：允许原地改，但每次落一条 revisions 留痕。
   function updateOrder(orderId, patch, operator = '') {
+    if (isServerMode) return updateOrderOnServer(orderId, patch, operator)
     const at = nowIso()
     let updated = null
     const nextOrders = orders.value.orders.map((order) => {
@@ -362,6 +504,43 @@ export const usePurchaseStore = defineStore('purchase', () => {
     window.addEventListener('pagehide', () => {
       void flushOrders()
     })
+  }
+
+  async function updateOrderOnServer(orderId, patch, operator) {
+    try {
+      const order = await ordersApi.patchOrder(orderId, {
+        quantity: patch?.quantity,
+        note: patch?.note,
+        reason: operator,
+      })
+      applyServerOrders([order])
+      return order
+    } catch (error) {
+      reportServerFailure('修改订单', error)
+      return null
+    }
+  }
+
+  async function receiveOrderOnServer(orderId, amount, by) {
+    try {
+      const order = await ordersApi.addReceipt(orderId, amount, by)
+      applyServerOrders([order])
+      return { order, qty: amount }
+    } catch (error) {
+      reportServerFailure('登记到货', error)
+      return null
+    }
+  }
+
+  async function patchReceiptOnServer(orderId, receiptId, action) {
+    try {
+      const order = await ordersApi.patchReceipt(orderId, receiptId, action)
+      applyServerOrders([order])
+      return order
+    } catch (error) {
+      reportServerFailure('更新到货记录', error)
+      return null
+    }
   }
 
   return {

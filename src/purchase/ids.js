@@ -34,6 +34,13 @@ export function newDraftEntryId(index = 1) {
   return `so-${seed()}-${index}`
 }
 
+/** 幂等键：确认下单防双击 / 重试重复建单 */
+export function newIdempotencyKey() {
+  const api = globalThis.crypto
+  if (api?.randomUUID) return api.randomUUID()
+  return `idem-${seed()}-${Math.random().toString(36).slice(2, 8)}`
+}
+
 /** 事实层快照 */
 export function newSnapshotId() {
   return `snap-${seed()}-${Math.random().toString(36).slice(2, 6)}`

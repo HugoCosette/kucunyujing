@@ -13,6 +13,7 @@
 | 核心逻辑 + repo 契约单测（零依赖，CI 必跑） | `npm test` |
 | 服务端接口自检（node:test，必跑） | `npm run test:server` |
 | 起本地服务端（127.0.0.1:3000） | `npm run dev:server` |
+| 前端以服务端模式起（Vite + `/api` 代理） | `npm run dev:web` |
 | 建 / 重置服务端账号 | `npm run server:admin -- --username admin --name "管理员"` |
 | 预览构建产物 | `npm run preview` |
 | 备货口径自检（校验当前方案 + 跑样例断言，不符即非零退出） | `node tools/checks/check-stocking.mjs` |
@@ -66,7 +67,7 @@
 | `src/components/` | 弹窗与设置块：导入（`ImportSplitTablesDialog`）、`SkuDetailDialog` + `SkuDetailTrigger`、补货与订单（`SkuOrderEditor` / `PurchaseOrderRecordsDialog`）、`OrderHistoryPanel`（下单历史子面板）、设置页各块（`PurchaseSettingsPanel` / `ScoringSettings` / `SpuGradeSettings` / `VatRuleSettings` / `HiddenSkusPanel` / `DataStoragePanel`） |
 | `src/stores/` | `inventory`（四页共用的库存与销售表状态）、`inventoryView`（主面板视图状态，只留内存）、`stocking`（方案配置）、`purchase`（设置、草稿与分订单） |
 | `src/data/` | 持久化唯一层：`repo.js` 契约（七段 + `VITE_DATA_MODE` 选适配器）、`indexedDbRepo.js` 本机实现、`httpRepo.js` 服务端实现、`memoryRepo.js` 契约测试用、`repoKeys.js` 键名、`db.js` 封装、`serialize.js` 序列化、`persistence.js` 快照与计划层、`salesLedger.js` 销售明细湖、`salesLedgerSeed.js` 内置明细种子、`salesCoverage.js` 销售日历（覆盖日历）、`splitSourceSnapshot.js` 分表快照、`importDiff.js` 导入变动报表、`productionDiff.js` 排期按行比对、`bootstrap.js` 启动编排、`transfer.js` 全量导出导入、`panels.js` 导航、`inventoryItems.js` 种子 |
-| `server/` | 服务端唯一实现（独立 npm 包，不参与前端构建）：`index.js` / `app.js` 入口与装配、`db.js` + `migrations/*.sql`（Node 内置 `node:sqlite`）、`auth.js` 登录会话、`store.js` 工作区与文档读写、`routes/` 接口、`scripts/create-admin.mjs`、`test/` 接口自检。只监听 `127.0.0.1`，写接口在步骤 3–4 接入 |
+| `server/` | 服务端唯一实现（独立 npm 包，不参与前端构建）：`index.js` / `app.js` 入口与装配、`db.js` + `migrations/*.sql`（Node 内置 `node:sqlite`）、`auth.js` 登录会话、`clock.js` 业务日时间戳、`store.js` 工作区与文档读写、`orders.js` / `plans.js` 领域逻辑、`events.js` SSE 广播、`routes/` 接口、`scripts/create-admin.mjs`、`test/` 接口自检。只监听 `127.0.0.1`；导入接口在步骤 4 接入 |
 | `src/stocking/` | 备货自包含模块，`config.json` 是唯一配置来源（v4 多方案） |
 | `src/purchase/` | 下单自包含模块：`settings.json` / `orders.json` / `validate.js` / `resolve.js` / `vat.js` / `history.js` |
 | `src/cleaning/engine.js` | 一行转发到 `tools/cleaning/engine.mjs`（网页与命令行共用同一份清洗口径） |

@@ -63,7 +63,7 @@ function readCache() {
 }
 
 function writeCache(hidden) {
-  writeSettingText(HIDDEN_STORAGE_KEY, JSON.stringify(hidden))
+  return writeSettingText(HIDDEN_STORAGE_KEY, JSON.stringify(hidden))
 }
 
 function stampOf(hidden) {
@@ -91,7 +91,7 @@ export async function saveHiddenSkus(hidden) {
     updatedAt: new Date().toISOString(),
   })
   currentHidden = next
-  writeCache(next)
+  await writeCache(next)
   return { hidden: next, written: false }
 }
 

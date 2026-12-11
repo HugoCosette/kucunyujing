@@ -7,12 +7,13 @@
   "type": "module",
   "scripts": {
     "dev": "vite --open",
+    "dev:web": "vite --mode server",
     "dev:server": "npm --prefix server run dev",
     "server": "npm --prefix server start",
     "server:admin": "npm --prefix server run create-admin",
     "test:server": "npm --prefix server run check",
     "build": "vite build",
-    "build:server": "vite build --base=/",
+    "build:server": "vite build --base=/ --mode server",
     "preview": "vite preview",
     "test": "node tests/unit/core-logic.test.mjs && node tests/unit/repo-contract.test.mjs"
   },

@@ -133,7 +133,7 @@ async function handleEditQuantity(order) {
   const amount = Number(input)
   if (!Number.isFinite(amount) || amount <= 0 || amount === order.quantity) return
   const quantityPatch = quantityPatchOf(order, amount)
-  purchaseStore.updateOrder(order.id, quantityPatch)
+  await purchaseStore.updateOrder(order.id, quantityPatch)
   const modeNotice =
     order.quantityMode === 'vat' && quantityPatch.quantityMode === 'kg'
       ? '，该数量不是整缸，已改按公斤记录'
@@ -174,7 +174,7 @@ async function handleManualReceive(order) {
 
   const amount = Number(input)
   if (!(amount > 0)) return
-  if (!purchaseStore.receiveOrder(order.id, amount)) return
+  if (!(await purchaseStore.receiveOrder(order.id, amount))) return
   ElMessage.success(`已补登记到货 ${formatNumber(amount)} 公斤`)
 }
 
@@ -192,7 +192,7 @@ async function handleCancel(order) {
     }
   }
 
-  const result = purchaseStore.cancelOrder(order.id)
+  const result = await purchaseStore.cancelOrder(order.id)
   if (!result) return
   emit('cancelled', { skuId: skuId.value, quantity: result.quantity, order: result.order })
   ElMessage.success(`已撤销 ${formatNumber(result.quantity)} 公斤，需安排已退回`)

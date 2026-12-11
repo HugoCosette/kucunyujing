@@ -170,7 +170,7 @@ async function handleDeleteOrder(row) {
   } catch {
     return
   }
-  const removed = purchaseStore.removeOrder(row.id)
+  const removed = await purchaseStore.removeOrder(row.id)
   if (!removed) {
     ElMessage.warning('该分订单已不存在')
     return
@@ -191,7 +191,7 @@ async function handleDeleteBatch(batch) {
   } catch {
     return
   }
-  const removed = purchaseStore.removeBatchOrders(batch.batchId)
+  const removed = await purchaseStore.removeBatchOrders(batch.batchId)
   if (!removed.length) {
     ElMessage.warning('该批次已不存在')
     return

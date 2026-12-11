@@ -1,4 +1,4 @@
-import { DOC_KEY_ORDERS, isIndexedDbAvailable, readDocument, writeDocument } from './repo.js'
+import { DOC_KEY_ORDERS, isIndexedDbAvailable, isServerMode, readDocument, writeDocument } from './repo.js'
 import { hydrateFromStorage, requestPersistence } from './persistence.js'
 import { ensureSalesLedgerSeed } from './salesLedgerSeed.js'
 import { getOrders, setOrdersRuntime } from '@/purchase/persistence.js'
@@ -38,8 +38,8 @@ export async function bootstrapPersistence() {
     const orders = await resolveOrdersDocument()
     if (orders) setOrdersRuntime(orders)
     const hydrated = await hydrateFromStorage()
-    // 内置明细湖种子：湖空时异步灌一次，不阻塞首屏（完成后自己刷新日期清单）。
-    void ensureSalesLedgerSeed()
+    // 内置明细湖种子：只在 local 模式灌（server 模式的湖由服务端导入事务维护，步骤 4）
+    if (!isServerMode) void ensureSalesLedgerSeed()
     // hydrated.prime 交给 main.js 在挂载前放进 store：数据层不 import store，避免反向依赖。
     return { supported: true, ...hydrated }
   } catch (error) {

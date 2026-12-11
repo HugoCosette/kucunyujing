@@ -23,7 +23,7 @@ function readCache() {
 }
 
 function writeCache(profiles) {
-  writeSettingText(CONFIG_STORAGE_KEY, JSON.stringify(profiles))
+  return writeSettingText(CONFIG_STORAGE_KEY, JSON.stringify(profiles))
 }
 
 function stampOf(profiles) {
@@ -78,7 +78,7 @@ export function setConfigRuntime(config) {
 export async function saveProfiles(profiles) {
   const next = normalizeProfileFile({ ...profiles, updatedAt: new Date().toISOString() })
   currentProfiles = next
-  writeCache(next)
+  await writeCache(next)
   return { profiles: next, config: getActiveProfile(next).config, written: false }
 }
 

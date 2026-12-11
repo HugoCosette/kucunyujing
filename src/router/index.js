@@ -6,12 +6,21 @@ import SalesDictDiffView from '../views/SalesDictDiffView.vue'
 import ConfigView from '../views/ConfigView.vue'
 import PurchaseOrderView from '../views/PurchaseOrderView.vue'
 import HiddenSkusView from '../views/HiddenSkusView.vue'
+import LoginView from '../views/LoginView.vue'
+import { isServerMode } from '@/data/repo'
+import { isLoggedIn } from '@/data/session'
 import { MAIN_PANEL } from '@/data/panels'
 
 const router = createRouter({
   // history 模式：深链刷新靠 dist/404.html 回退到入口页。
   history: createWebHistory(import.meta.env.BASE_URL),
   routes: [
+    {
+      // 服务端版的登录页；本机模式不会用到（守卫永远放行）
+      path: '/login',
+      name: 'login',
+      component: LoginView,
+    },
     {
       path: MAIN_PANEL.path,
       name: MAIN_PANEL.routeName,
@@ -66,6 +75,16 @@ const router = createRouter({
       component: HiddenSkusView,
     },
   ],
+})
+
+// 服务端模式必须登录；本机模式（单机版 / 开发降级）永远放行，行为与改造前一致。
+router.beforeEach((to) => {
+  if (!isServerMode) return true
+  if (to.name === 'login') return isLoggedIn() ? { path: MAIN_PANEL.path } : true
+  if (!isLoggedIn()) {
+    return { name: 'login', query: to.fullPath === MAIN_PANEL.path ? {} : { redirect: to.fullPath } }
+  }
+  return true
 })
 
 export default router

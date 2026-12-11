@@ -19,6 +19,7 @@ import * as serverAdapter from './httpRepo.js'
 
 const mode = String(import.meta.env?.VITE_DATA_MODE ?? '').trim().toLowerCase()
 export const dataMode = mode === 'server' ? 'server' : 'local'
+export const isServerMode = dataMode === 'server'
 
 const adapter = dataMode === 'server' ? serverAdapter : localAdapter
 

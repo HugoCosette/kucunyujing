@@ -28,6 +28,9 @@ const SETTING_DOC_KEYS = {
   'purchase-settings:v1': 'purchaseSettings',
 }
 
+// 允许客户端直接写的文档（与服务端 PUT /documents/:key 的白名单一致）
+const WRITABLE_DOCS = new Set(Object.values(SETTING_DOC_KEYS).concat(['cleaningDictionary']))
+
 let state = null
 let loading = null
 
@@ -119,8 +122,30 @@ export async function readMeta(key) {
   return null
 }
 
-export async function writeMeta() {
-  throw notImplemented('需安排写入')
+export async function writeMeta(key, value) {
+  if (key !== 'workspace') throw notImplemented('元信息写入')
+  const data = await ensure()
+  // 计划层按 SKU 合并：只提交这次真正变化的 SKU，绝不整份覆盖
+  const next = value?.plans ?? {}
+  const changed = {}
+  const skuIds = new Set([...Object.keys(data.plans ?? {}), ...Object.keys(next)])
+  for (const skuId of skuIds) {
+    const before = Number(data.plans?.[skuId] ?? 0)
+    const after = Number(next[skuId] ?? 0)
+    if (before !== after) changed[skuId] = after
+  }
+  if (Object.keys(changed).length) {
+    await requestJson('/plans', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ plans: changed }),
+    })
+    for (const [skuId, qty] of Object.entries(changed)) {
+      if (qty > 0) data.plans[skuId] = qty
+      else delete data.plans[skuId]
+    }
+  }
+  return value
 }
 
 // ---- documents ----
@@ -130,12 +155,27 @@ export async function readDocument(key) {
   return data.documents?.[key] ?? null
 }
 
-export async function writeDocument() {
-  throw notImplemented('文档写入')
+async function putDocument(key, value) {
+  await requestJson(`/documents/${encodeURIComponent(key)}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ value }),
+  })
+  if (state) state.documents = { ...state.documents, [key]: value }
 }
 
-export async function deleteDocument() {
-  throw notImplemented('文档删除')
+export async function writeDocument(key, value) {
+  // 订单与草稿是按 SKU / 按单据落库的（store 每次改动单独调接口），整份文档不再上传
+  if (key === 'purchaseOrders') return value
+  if (!WRITABLE_DOCS.has(key)) throw notImplemented(`文档 ${key} 的写入`)
+  await putDocument(key, value)
+  return value
+}
+
+export async function deleteDocument(key) {
+  const docKey = SETTING_DOC_KEYS[key] ?? key
+  if (!WRITABLE_DOCS.has(docKey)) throw notImplemented('文档删除')
+  await putDocument(docKey, null)
 }
 
 // ---- snapshots ----
@@ -216,12 +256,15 @@ export function readSettingText(key) {
   return JSON.stringify(value)
 }
 
-export function writeSettingText() {
-  throw notImplemented('设置保存')
+export function writeSettingText(key, text) {
+  const docKey = SETTING_DOC_KEYS[key]
+  if (!docKey) return Promise.reject(notImplemented(`设置 ${key} 的写入`))
+  const value = text === null || text === undefined ? null : JSON.parse(text)
+  return putDocument(docKey, value).then(() => true)
 }
 
-export function removeSettingText() {
-  throw notImplemented('设置删除')
+export function removeSettingText(key) {
+  return writeSettingText(key, 'null')
 }
 
 // ---- storage ----

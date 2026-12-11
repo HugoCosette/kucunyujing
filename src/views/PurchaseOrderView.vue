@@ -279,7 +279,7 @@ function revokeRowNow(row) {
 }
 
 // 提交订单：草稿变成订单，主面板需安排清零并解锁；已下单由订单流水接管预计库存。
-function submitRows(targets) {
+async function submitRows(targets) {
   const prepared = targets
     .map((row) => ({
       skuId: row.skuId,
@@ -290,7 +290,7 @@ function submitRows(targets) {
     .filter((target) => target.entries.length > 0)
   if (prepared.length === 0) return null
 
-  const result = purchaseStore.submitOrders(prepared)
+  const result = await purchaseStore.submitOrders(prepared)
   if (!result.items.length) return result
 
   const submitted = new Set(result.items.map((item) => item.skuId))
@@ -334,7 +334,7 @@ function isEntrySubmittable(entry) {
 
 // 下单已填：把所有已填分订单一次性提交，并立刻导出这一批的 Excel。
 // 先在页面上整体校验，缺染厂 / 按缸缺缸数或缸型就整批停下，避免"填了却没进 Excel"。
-function submitFilledOrders() {
+async function submitFilledOrders() {
   const targets = rows.value
     .map((row) => ({ row, entries: row.entries.filter((entry) => !isEntryBlank(entry)) }))
     .filter(({ entries }) => entries.length > 0)
@@ -352,7 +352,7 @@ function submitFilledOrders() {
     return
   }
 
-  const result = submitRows(targets.map(({ row }) => row))
+  const result = await submitRows(targets.map(({ row }) => row))
   if (!result?.items.length) {
     ElMessage.warning('没有可提交的分订单，请检查染厂、下单量与缸数缸型')
     return

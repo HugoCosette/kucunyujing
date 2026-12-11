@@ -74,7 +74,7 @@ function readCache() {
 }
 
 function writeCache(manual) {
-  writeSettingText(MANUAL_STORAGE_KEY, JSON.stringify(manual))
+  return writeSettingText(MANUAL_STORAGE_KEY, JSON.stringify(manual))
 }
 
 function stampOf(manual) {
@@ -101,7 +101,7 @@ export async function saveManualSkus(manual, config) {
     config,
   )
   currentManual = next
-  writeCache(next)
+  await writeCache(next)
   return { manual: next, written: false }
 }
 

@@ -72,7 +72,7 @@ function writeCache(storageKey, value, { limit = 0 } = {}) {
       removeSettingText(storageKey)
       return
     }
-    writeSettingText(storageKey, text)
+    return writeSettingText(storageKey, text)
   } catch (error) {
     console.warn(`Failed to cache ${storageKey}`, error)
   }
@@ -136,7 +136,7 @@ export function setOrdersRuntime(orders) {
 export async function saveSettings(settings) {
   const next = normalizeSettings({ ...settings, updatedAt: new Date().toISOString() })
   currentSettings = next
-  writeCache(SETTINGS_STORAGE_KEY, next)
+  await writeCache(SETTINGS_STORAGE_KEY, next)
   return { settings: next, written: false }
 }
 

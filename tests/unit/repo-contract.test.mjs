@@ -44,6 +44,24 @@ function assert(condition, message) {
   if (!condition) throw new Error(message)
 }
 
+// 假的 fetch：让 httpRepo 的行为断言能在 Node 里跑（不连真服务器）
+let originalFetch = null
+
+function installFakeFetch(handler) {
+  if (!originalFetch) originalFetch = globalThis.fetch
+  globalThis.fetch = async (url, options = {}) => handler(String(url), options)
+}
+
+function jsonResponse(body, status = 200) {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    json: async () => body,
+    text: async () => JSON.stringify(body),
+    arrayBuffer: async () => new ArrayBuffer(0),
+  }
+}
+
 // 契约要求两个适配器都实现的名字（键名常量也算，避免两套 key 漂移）
 const SURFACE = [
   'readMeta',
@@ -210,7 +228,93 @@ async function main() {
     off()
   })
 
-  // ===== C. 架构红线 =====
+  // ===== C. 服务端适配器的行为（用假 fetch，不依赖真实服务器）=====
+  await ok('TC-R30', 'httpRepo：bootstrap 只拉一次，读接口都走缓存', async () => {
+    const calls = []
+    installFakeFetch((url, options) => {
+      calls.push(`${options?.method ?? 'GET'} ${url}`)
+      if (url.endsWith('/bootstrap')) {
+        return jsonResponse({
+          workspace: { id: 'default', factVersion: 0, activeSnapshotId: null, updatedAt: 'T0' },
+          activeSnapshot: null,
+          snapshots: [],
+          documents: {
+            importState: { dataDate: '2026-11-30', businessDate: '2026-12-01' },
+            purchaseOrders: { version: 2, drafts: {}, orders: [] },
+          },
+          plans: { 'SKU-1': 10 },
+          plansMeta: {},
+          drafts: {},
+          ledger: { shards: [] },
+        })
+      }
+      throw new Error(`未预期的请求 ${url}`)
+    })
+    httpRepo.invalidateServerRepo()
+    await httpRepo.readMeta('workspace')
+    await httpRepo.readDocument('importState')
+    await httpRepo.listSnapshots()
+    eq(calls, ['GET /api/v1/bootstrap'], '三次读只应触发一次 bootstrap')
+    eq(httpRepo.readSettingText('stocking-config:v4'), null, '没写过设置时返回 null')
+  })
+
+  await ok('TC-R31', 'httpRepo：写计划只提交变化的 SKU', async () => {
+    const patches = []
+    installFakeFetch((url, options) => {
+      if (url.endsWith('/bootstrap')) {
+        return jsonResponse({
+          workspace: { id: 'default', factVersion: 0, activeSnapshotId: null, updatedAt: 'T0' },
+          documents: { purchaseOrders: { version: 2, drafts: {}, orders: [] } },
+          plans: { 'SKU-1': 10, 'SKU-2': 5 },
+          plansMeta: {},
+          snapshots: [],
+          ledger: { shards: [] },
+        })
+      }
+      if (url.endsWith('/plans')) {
+        patches.push(JSON.parse(options.body))
+        return jsonResponse({ plans: {} })
+      }
+      throw new Error(`未预期的请求 ${url}`)
+    })
+    httpRepo.invalidateServerRepo()
+    await httpRepo.readMeta('workspace')
+    await httpRepo.writeMeta('workspace', {
+      activeSnapshotId: null,
+      plans: { 'SKU-1': 10, 'SKU-2': 12, 'SKU-3': 3 },
+    })
+    eq(patches, [{ plans: { 'SKU-2': 12, 'SKU-3': 3 } }], '未变化的 SKU-1 不该重复提交')
+  })
+
+  await ok('TC-R32', 'httpRepo：设置走 documents，整份订单文档不再上传', async () => {
+    const puts = []
+    installFakeFetch((url, options) => {
+      if (url.endsWith('/bootstrap')) {
+        return jsonResponse({
+          workspace: { id: 'default', factVersion: 0, activeSnapshotId: null, updatedAt: 'T0' },
+          documents: { purchaseOrders: { version: 2, drafts: {}, orders: [] } },
+          plans: {},
+          plansMeta: {},
+          snapshots: [],
+          ledger: { shards: [] },
+        })
+      }
+      if (url.includes('/documents/')) {
+        puts.push({ url, body: JSON.parse(options.body) })
+        return jsonResponse({ ok: true })
+      }
+      throw new Error(`未预期的请求 ${url}`)
+    })
+    httpRepo.invalidateServerRepo()
+    await httpRepo.loadServerRepo()
+    await httpRepo.writeSettingText('stocking-config:v4', JSON.stringify({ profiles: [] }))
+    await httpRepo.writeDocument('purchaseOrders', { version: 2, drafts: {}, orders: [] })
+    eq(puts.length, 1, '只有设置写应发请求')
+    assert(puts[0].url.endsWith('/documents/stockingProfiles'), '设置 key 应翻译成服务端文档 key')
+    eq(httpRepo.readSettingText('stocking-config:v4'), JSON.stringify({ profiles: [] }), '写完缓存应同步')
+  })
+
+  // ===== D. 架构红线 =====
   await ok('TC-R20', '只有 indexedDbRepo.js 可以 import ./db.js', () => {
     const offenders = fs
       .readdirSync(SRC_DATA)
@@ -234,6 +338,8 @@ async function main() {
       })
     eq(offenders, [], '这些数据模块把 UI 依赖带进了数据层')
   })
+
+  if (originalFetch) globalThis.fetch = originalFetch
 
   console.log(`\nrepo 契约：${passed} 通过，${failed} 失败`)
   if (failed) {
