@@ -220,6 +220,33 @@ test('物理删除订单与整批删除', async () => {
   assert.equal(batch.body.removed, 0, '那张单已被单张删除')
 })
 
+test('清空工作区：业务数据清空，账号保留，factVersion 抬一位', async () => {
+  // 先造点业务数据（订单/计划/文档都在前面的用例里已经有了）
+  assert.ok(db.prepare('select count(*) c from orders').get().c >= 0)
+  const before = db.prepare('select fact_version from workspaces where id = ?').get('default').fact_version
+
+  const res = await app.inject({
+    method: 'POST',
+    url: '/api/v1/workspace/reset',
+    headers: { cookie, origin: 'http://localhost:5173' },
+  })
+  assert.equal(res.statusCode, 200, res.body)
+
+  assert.equal(db.prepare('select count(*) c from orders').get().c, 0)
+  assert.equal(db.prepare('select count(*) c from order_drafts').get().c, 0)
+  assert.equal(db.prepare('select count(*) c from plans').get().c, 0)
+  assert.equal(db.prepare('select count(*) c from documents').get().c, 0)
+  assert.equal(db.prepare('select count(*) c from snapshots').get().c, 0)
+  assert.equal(db.prepare('select count(*) c from ledger_shards').get().c, 0)
+  assert.equal(db.prepare('select count(*) c from users').get().c, 1, '账号必须保留')
+  const after = db.prepare('select fact_version, active_snapshot_id from workspaces where id = ?').get('default')
+  assert.equal(after.fact_version, before + 1)
+  assert.equal(after.active_snapshot_id, null)
+
+  const audit = db.prepare("select count(*) c FROM audit_log WHERE action = 'workspace.reset'").get()
+  assert.equal(audit.c, 1)
+})
+
 test.after(async () => {
   await app.close()
   try {

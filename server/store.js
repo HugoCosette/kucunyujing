@@ -153,6 +153,45 @@ export function audit({ workspaceId = env.workspaceId, userId = null, userName =
   }
 }
 
+/** 清空工作区：导入数据 / 需安排 / 订单 / 文档 / 快照 / 明细湖全清，账号与会话保留。
+ *  文件删掉、数据库一次事务提交；fact_version 抬一位让所有客户端重新拉一次空事实层。 */
+export function resetWorkspace({ userId = null, userName = '', workspaceId = env.workspaceId } = {}) {
+  const at = nowIso()
+  transaction(() => {
+    // order_receipts / order_revisions 由外键级联删除
+    db.prepare('DELETE FROM orders WHERE workspace_id = ?').run(workspaceId)
+    db.prepare('DELETE FROM order_drafts WHERE workspace_id = ?').run(workspaceId)
+    db.prepare('DELETE FROM plans WHERE workspace_id = ?').run(workspaceId)
+    db.prepare('DELETE FROM plan_undo WHERE workspace_id = ?').run(workspaceId)
+    db.prepare('DELETE FROM documents WHERE workspace_id = ?').run(workspaceId)
+    db.prepare('DELETE FROM snapshots WHERE workspace_id = ?').run(workspaceId)
+    db.prepare('DELETE FROM ledger_shards WHERE workspace_id = ?').run(workspaceId)
+    db.prepare('DELETE FROM import_locks WHERE workspace_id = ?').run(workspaceId)
+    db.prepare('DELETE FROM idempotency_keys WHERE workspace_id = ?').run(workspaceId)
+    db.prepare(
+      'UPDATE workspaces SET active_snapshot_id = NULL, fact_version = fact_version + 1, updated_at = ? WHERE id = ?',
+    ).run(at, workspaceId)
+  })
+
+  let files = 0
+  for (const dir of [paths.snapshots, paths.ledger]) {
+    if (!fs.existsSync(dir)) continue
+    for (const name of fs.readdirSync(dir)) {
+      if (name === '.gitkeep') continue
+      try {
+        fs.unlinkSync(path.join(dir, name))
+        files += 1
+      } catch {
+        // 删不掉的文件留给启动时的孤儿清理
+      }
+    }
+  }
+
+  audit({ userId, userName, action: 'workspace.reset', targetType: 'workspace', targetId: workspaceId })
+  const workspace = getWorkspace()
+  return { ok: true, files, factVersion: workspace?.fact_version ?? 0, at }
+}
+
 /** 快照 / 分片文件的落点，并保证不逃出 dataDir */
 export function resolveDataFile(relative) {
   const target = path.resolve(env.dataDir, relative)

@@ -213,7 +213,8 @@ export async function deleteSnapshot() {
 }
 
 export async function clearAll() {
-  throw notImplemented('清空数据')
+  await requestJson('/workspace/reset', { method: 'POST' })
+  invalidateServerRepo()
 }
 
 // ---- ledger ----

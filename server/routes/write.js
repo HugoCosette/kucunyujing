@@ -12,7 +12,7 @@ import {
 import { requireAuth } from '../auth.js'
 import { publish } from '../events.js'
 import { applyPlans, undoPlan } from '../plans.js'
-import { audit, writeDocument } from '../store.js'
+import { audit, resetWorkspace, writeDocument } from '../store.js'
 
 // 写接口（步骤 3）：全部「按 SKU / 按单据 / 按 key」落库，后写覆盖，不整份覆盖。
 // 每个写操作成功后广播一次 SSE，其他人据此增量刷新。
@@ -252,6 +252,14 @@ export default async function writeRoutes(app) {
   })
 
   app.get('/orders', async () => ({ orders: listOrders(), serverTime: new Date().toISOString() }))
+
+  // 清空工作区（共享数据）：账号与会话保留，所有客户端会被 fact 事件带着重新拉一次
+  app.post('/workspace/reset', async (request) => {
+    const { userId, userName } = actor(request)
+    const result = resetWorkspace({ userId, userName })
+    publish('fact', { by: userName, cleared: true, factVersion: result.factVersion })
+    return result
+  })
 }
 
 function sum(plans) {

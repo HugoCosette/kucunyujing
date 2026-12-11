@@ -11,6 +11,7 @@ import {
   switchSnapshot,
 } from '@/data/persistence'
 import { clearLocalData, exportAllData, importAllData } from '@/data/transfer'
+import { isServerMode } from '@/data/repo'
 import { readSalesLedgerSummary } from '@/data/salesLedger'
 
 // 「登录即可看」= 打开页面就是上次的库存 + 需安排 + 订单，不再需要导入。
@@ -189,17 +190,25 @@ async function handleDelete(entry) {
 }
 
 async function handleClear() {
+  const message = isServerMode
+    ? '清空服务端共享数据：导入数据、需安排、订单、明细湖全部删除，账号与配置方案保留。所有人都会立刻看到空库，且无法恢复。确定继续？'
+    : '清空本机保存的导入数据、需安排、订单与清洗字典覆盖，配置方案保持不变。清空后无法恢复，确定继续？'
   try {
-    await ElMessageBox.confirm(
-      '清空本机保存的导入数据、需安排、订单与清洗字典覆盖，配置方案保持不变。清空后无法恢复，确定继续？',
-      '清空本机数据',
-      { type: 'warning', confirmButtonText: '清空', cancelButtonText: '取消' },
-    )
+    await ElMessageBox.confirm(message, isServerMode ? '清空服务端数据' : '清空本机数据', {
+      type: 'warning',
+      confirmButtonText: '清空',
+      cancelButtonText: '取消',
+    })
   } catch {
     return
   }
 
-  await clearLocalData()
+  try {
+    await clearLocalData()
+  } catch (error) {
+    ElMessage.error(`清空失败：${error?.message || error}`)
+    return
+  }
   ElMessage.success('已清空，正在重新加载')
   window.setTimeout(() => window.location.reload(), 400)
 }
