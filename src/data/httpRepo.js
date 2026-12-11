@@ -214,6 +214,16 @@ export async function writeSnapshot(record) {
   return record
 }
 
+export async function setActiveSnapshot(id) {
+  await requestJson('/workspace/active-snapshot', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ snapshotId: id }),
+  })
+  invalidateServerRepo()
+  return true
+}
+
 export async function deleteSnapshot(id) {
   const result = await requestJson(`/snapshots/${encodeURIComponent(id)}`, { method: 'DELETE' })
   invalidateServerRepo()

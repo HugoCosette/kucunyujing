@@ -96,6 +96,11 @@ export async function writeSnapshot(record) {
   return record
 }
 
+export async function setActiveSnapshot() {
+  // ????? flushWorkspace ? activeSnapshotId??????????
+  return true
+}
+
 export async function deleteSnapshot(id) {
   await dbDelete(STORE_SNAPSHOTS, id)
   const index = (await listSnapshots()).filter((entry) => entry.id !== id)

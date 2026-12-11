@@ -83,6 +83,7 @@ export const listSnapshots = (...args) => adapter.listSnapshots(...args)
 export const readSnapshot = (...args) => adapter.readSnapshot(...args)
 export const writeSnapshot = (...args) => adapter.writeSnapshot(...args)
 export const deleteSnapshot = (...args) => adapter.deleteSnapshot(...args)
+export const setActiveSnapshot = (...args) => adapter.setActiveSnapshot(...args)
 export const clearAll = (...args) => adapter.clearAll(...args)
 
 export const listLedgerShards = (...args) => adapter.listLedgerShards(...args)

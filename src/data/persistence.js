@@ -7,11 +7,13 @@ import {
   estimateStorage as readStorageEstimate,
   isIndexedDbAvailable,
   isPersistentStorage,
+  isServerMode,
   listSnapshots,
   readDocument,
   readMeta,
   readSnapshot,
   requestPersistentStorage,
+  setActiveSnapshot,
   writeDocument,
   writeMeta,
   writeSnapshot,
@@ -107,12 +109,15 @@ export async function flushWorkspace() {
   }
   if (!isIndexedDbAvailable()) return false
   try {
-    await writeMeta(META_KEY_WORKSPACE, {
-      activeSnapshotId: workspace.activeSnapshotId,
+    const payload = {
       plans: workspace.plans,
       undoHistory: workspace.undoHistory,
       updatedAt: new Date().toISOString(),
-    })
+    }
+    // server 模式：内存里的 activeSnapshotId 可能是旧的（别人导入过），
+    // 回写会把刚导入的快照顶回种子 → 快照切换只走 switchSnapshot 的独立接口
+    if (!isServerMode) payload.activeSnapshotId = workspace.activeSnapshotId
+    await writeMeta(META_KEY_WORKSPACE, payload)
     return true
   } catch (error) {
     lastError = error
@@ -388,6 +393,8 @@ export async function switchSnapshot(snapshotId) {
   const record = await readSnapshot(snapshotId)
   if (!record) throw new Error('快照不存在或已被清理')
   workspace.activeSnapshotId = snapshotId
+  // server 模式：快照切换是独立接口（writeMeta 不再回写 activeSnapshotId）
+  if (isServerMode) await setActiveSnapshot(snapshotId)
   await flushWorkspace()
   return record
 }
