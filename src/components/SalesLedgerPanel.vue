@@ -32,10 +32,18 @@ const { progress, backfill } = useSalesLedgerBackfill()
 const fileInput = ref(null)
 const storageVisible = ref(false)
 
-// 清空明细湖之后：湖已经被清（种子层不动），这里按「种子 + 上次的分表快照」重算一次，
-// 备货列表也跟着回到内置明细状态 —— 只清湖不重算，列表会停在旧快照上。
+// 清空明细湖之后：湖已经回到内置历史（种子层不动），这里再补两件事 ——
+// 分表快照换成内置基线、日期三件套回退到基线那天，然后按「内置历史 + 内置基线」重算。
+// 只清湖不改日期，下一次导入会拿旧数据日当基准，把更早的表判成回退。
 function onLedgerCleared() {
-  void backfill.recomputeAll()
+  void (async () => {
+    try {
+      await backfill.resetToBaseline()
+    } catch (error) {
+      console.warn('回到内置基线失败，仍按现有快照重算', error)
+    }
+    await backfill.recomputeAll({ awaitSnapshot: true })
+  })()
 }
 
 // 日历 hover 读数：格子里没有日号了，靠这一行把「哪一天 · 什么情况」读出来

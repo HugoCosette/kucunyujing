@@ -3,20 +3,24 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { useInventoryStore } from '@/stores/inventory'
 import { usePurchaseStore } from '@/stores/purchase'
 import { useSourceImport } from '@/composables/useSourceImport'
-import { getStorageSummary, switchSnapshot } from '@/data/persistence'
+import { getStorageSummary, switchSnapshot, writeImportState } from '@/data/persistence'
 import { createSalesLedgerSession, readSalesLedgerSummary } from '@/data/salesLedger'
 import { readLedgerGaps } from '@/data/ledgerGaps'
 import { refreshSalesCoverage } from '@/data/salesCoverage'
 import { readSplitSourceSnapshot } from '@/data/splitSourceSnapshot'
+import { installBaselineSnapshot, readBaselineMeta } from '@/data/baselineSnapshot'
+import { baselineImportState } from '@/data/baselineDates'
+import { rebuildLedgerFromSources } from '@/data/seedLedger'
 import { applySourceImport } from '@/utils/applySourceImport'
 import { mergeLedgerFile } from '@/utils/cleanMerge'
+import { flushNow } from '@/cloud/sync'
 
 // 补导（兜底）：手上只有历史出入库明细、没有当天的库存结存 / 排期 / 欠货 时，
 // 用上次正常导入留下的分表快照顶上，重跑一次完整清洗并当场重算。
 //
 // 与正常导入的区别：不结算、不新建快照（原地更新）、不生成「SKU 数据变动」、业务日不动。
 // 没有分表快照时退化为「只并湖」：清单立刻变绿，但页面数字要等下次正常导入才更新。
-export function useSalesLedgerBackfill({ onApplied } = {}) {
+export function useSalesLedgerBackfill({ onApplied, awaitSnapshot = false } = {}) {
   const inventoryStore = useInventoryStore()
   const purchaseStore = usePurchaseStore()
   // 只借它的「写入前确认」（不足一年 / 数据日在未来 / 覆盖行数异常），不重复实现一遍弹窗。
@@ -24,6 +28,10 @@ export function useSalesLedgerBackfill({ onApplied } = {}) {
   const progress = reactive({ running: false, percent: 0, message: '' })
   const lastResult = ref(null)
   let worker = null
+  // 重算跑完（含快照落盘）后 resolve，调用方 await recomputeAll() 才真正等到结果。
+  let settleRun = null
+  // 本次 run 是否要等快照传完云端（清空 / 回到基线时必须；普通补导不必等）。
+  let awaitThisRun = false
 
   function finish() {
     worker?.terminate()
@@ -31,6 +39,13 @@ export function useSalesLedgerBackfill({ onApplied } = {}) {
     progress.running = false
     progress.percent = 0
     progress.message = ''
+  }
+
+  function settle() {
+    const done = settleRun
+    settleRun = null
+    awaitThisRun = false
+    done?.()
   }
 
   onBeforeUnmount(finish)
@@ -99,12 +114,21 @@ export function useSalesLedgerBackfill({ onApplied } = {}) {
     })
     lastResult.value = summary
     void refreshSalesCoverage()
-    onApplied?.(summary)
-    void persisted.then((snapshotId) => {
-      if (!snapshotId) {
-        ElMessage.error('重算结果没能存到本机，刷新后会回到重算前的数字，请先导出留底')
-      }
-    })
+    if (awaitThisRun || awaitSnapshot) {
+      // 清空 / 回到基线：快照必须先完整落盘并推到云端，再去清云端数据，
+      // 否则别的端刷新时可能拿到「指针指向的快照还没传完」→ 退回内置演示列表。
+      const snapshotId = await persisted
+      if (!snapshotId) ElMessage.error('重算结果没能存到本机，刷新后会回到重算前的数字，请先导出留底')
+      else await flushNow()
+      onApplied?.(summary)
+    } else {
+      onApplied?.(summary)
+      void persisted.then((snapshotId) => {
+        if (!snapshotId) {
+          ElMessage.error('重算结果没能存到本机，刷新后会回到重算前的数字，请先导出留底')
+        }
+      })
+    }
     const ledger = summary.ledger ?? {}
     const added = ledger.addedDays ?? 0
     const replaced = ledger.replacedDays ?? 0
@@ -148,13 +172,48 @@ export function useSalesLedgerBackfill({ onApplied } = {}) {
   }
 
   /**
+   * 回到「内置基线」：分表快照 = 内置的库存结存/生产排期，湖 = 内置历史，
+   * 日期三件套（数据日 / 业务日 / 已结算日）一起回退到基线的那一天。
+   *
+   * 清空销售湖必须走这里：只清湖不改日期，导入校验会拿旧数据日当基准拒绝补导；
+   * 只改数据日不改已结算日，下一次导入又不会结算。三件事拆开做都会留下半残状态。
+   */
+  async function resetToBaseline() {
+    const installed = await installBaselineSnapshot({ force: true, push: true })
+    await rebuildLedgerFromSources([])
+    const meta = await readBaselineMeta().catch(() => null)
+    let day = String(meta?.dataDate ?? '')
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) {
+      // 基线元信息读不到（例如资源被缓存成旧版）时退回湖内最新天，宁可晚一天也别写错。
+      const summary = await readSalesLedgerSummary()
+      day = /^\d{4}-\d{2}-\d{2}$/.test(String(summary.to ?? '')) ? String(summary.to) : ''
+    }
+    const dates = baselineImportState(day)
+    inventoryStore.setImportState(dates)
+    await writeImportState(dates)
+    await flushNow()
+    await refreshSalesCoverage()
+    return { installed, dates }
+  }
+
+  /**
    * 跑一次「重算」：Worker 里完整清洗 + 当场重算，不结算、不新建快照、不生成变动报表。
    * @param {File|null} file 补导时给一份历史出入库明细；字典更新后的重算不给文件（全靠回放湖）
    */
   async function runRecompute(file) {
-    const snapshot = await readSplitSourceSnapshot()
+    let snapshot = await readSplitSourceSnapshot()
+    if (!snapshot) {
+      // 没有分表快照时先用内置基线兜底（本地写、不推云端，避免旧标签页覆盖团队那份）。
+      try {
+        const installed = await installBaselineSnapshot({ force: false, push: false })
+        if (installed?.installed) snapshot = await readSplitSourceSnapshot()
+      } catch (error) {
+        console.warn('安装内置基线失败，退回原有兜底', error)
+      }
+    }
     if (!snapshot) {
       if (!file) {
+        awaitThisRun = false
         ElMessage.warning('还没有可复用的分表快照，请先在需求表做一次正常导入')
         return
       }
@@ -175,6 +234,7 @@ export function useSalesLedgerBackfill({ onApplied } = {}) {
       // 没有新文件时全靠回放湖：湖里一条明细都没有就把销售表清空了，必须先拦住。
       const summary = await readSalesLedgerSummary()
       if (!summary.rowCount) {
+        awaitThisRun = false
         ElMessage.warning('明细湖里还没有出入库明细，无法重算；请先在需求表导入一次分表')
         return
       }
@@ -183,6 +243,7 @@ export function useSalesLedgerBackfill({ onApplied } = {}) {
     progress.running = true
     progress.percent = 0
     progress.message = '准备清洗…'
+    const run = new Promise((resolve) => { settleRun = resolve })
     worker = new Worker(new URL('../workers/cleanMergeWorker.js', import.meta.url), {
       type: 'module',
     })
@@ -195,6 +256,7 @@ export function useSalesLedgerBackfill({ onApplied } = {}) {
       }
       if (data.type === 'error') {
         finish()
+        settle()
         ElMessage.error(`重算失败：${data.message}`)
         return
       }
@@ -204,15 +266,17 @@ export function useSalesLedgerBackfill({ onApplied } = {}) {
       }
       if (data.type === 'aborted') {
         finish()
+        settle()
         return
       }
       if (data.type === 'done') {
         finish()
-        void applyDone(data.summary)
+        void applyDone(data.summary).finally(settle)
       }
     }
     worker.onerror = (event) => {
       finish()
+      settle()
       ElMessage.error(`重算失败：${event.message || '未知错误'}`)
     }
     // 出入库明细没给文件时，Worker 只回放湖里已有的明细；其余当日快照分表一律用快照行顶上
@@ -221,24 +285,27 @@ export function useSalesLedgerBackfill({ onApplied } = {}) {
       files: file ? { 出入库明细: file } : {},
       snapshot: snapshot.sources,
     })
+    return run
   }
 
   /**
    * 补导入口：传一份出入库明细文件。
    * 有分表快照 → 完整清洗 + 当场重算；没有 → 只并湖。
    */
-  async function backfill(file) {
+  async function backfill(file, { awaitSnapshot: wait = false } = {}) {
     if (!file || progress.running) return
     if (!(await ensureLatestSnapshot())) return
+    awaitThisRun = awaitSnapshot || wait
     await runRecompute(file)
   }
 
   /** 字典更新后的重算：没有新文件，全靠明细湖回放 + 上次导入的分表快照。 */
-  async function recomputeAll() {
+  async function recomputeAll({ awaitSnapshot: wait = false } = {}) {
     if (progress.running) return
     if (!(await ensureLatestSnapshot())) return
+    awaitThisRun = awaitSnapshot || wait
     await runRecompute(null)
   }
 
-  return { progress, lastResult, backfill, recomputeAll }
+  return { progress, lastResult, backfill, recomputeAll, resetToBaseline }
 }

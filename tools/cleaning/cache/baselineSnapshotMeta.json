@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "generatedAt": "2026-12-11T01:27:36.980Z",
+  "dataDate": "2026-12-02",
+  "businessDate": "2026-12-03",
+  "files": {
+    "库存结存表": "库存结存表20261203.xlsx",
+    "生产排单": "1796283957127productionScheduling.xlsx"
+  },
+  "counts": {
+    "库存结存表": 20412,
+    "生产排单": 723
+  },
+  "jsonBytes": 4771912,
+  "bytes": 501823
+}

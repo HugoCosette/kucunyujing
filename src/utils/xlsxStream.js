@@ -1,5 +1,5 @@
 import { unzipSync } from 'fflate'
-import { columnNameToIndex, decodeXml, readWorkbookMeta } from './xlsxShared'
+import { columnNameToIndex, decodeXml, readWorkbookMeta } from './xlsxShared.js'
 
 // 分段解码的块大小：出入库明细解压后近 150MB，一次性转字符串会占用数倍内存。
 const CHUNK_SIZE = 4 * 1024 * 1024

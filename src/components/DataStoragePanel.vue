@@ -12,7 +12,6 @@ import {
 } from '@/data/persistence'
 import { exportAllData, importAllData } from '@/data/transfer'
 import { pushLedgerToCloud, readSalesLedgerSummary } from '@/data/salesLedger'
-import { rebuildLedgerFromSources } from '@/data/seedLedger'
 import { useSalesLedgerBackfill } from '@/composables/useSalesLedgerBackfill'
 import { clearTeamLedger } from '@/cloud/sync'
 import { cloudEnabled } from '@/cloud/client'
@@ -26,6 +25,8 @@ const purchaseStore = usePurchaseStore()
 // 顺序不能反：先清云端的话，重算跑到一半就被别的端的版本变更触发的刷新打断。
 const clearingTeam = ref(false)
 const backfill = useSalesLedgerBackfill({
+  // 清空必须等快照完整落盘并推到云端，再去清云端分片：否则别的端可能拿到「指针已换、快照没传完」。
+  awaitSnapshot: true,
   onApplied: async () => {
     if (!clearingTeam.value) return
     clearingTeam.value = false
@@ -248,16 +249,18 @@ async function handlePushLedger() {
 }
 
 /**
- * 团队级清空：所有人回到内置明细。
- *   1. 本机湖重建成纯内置历史（不动种子层，它只读）；
- *   2. 用「内置历史湖 + 上次的分表快照（库存 / 生产 / 欠货）」重算一遍，列表也回到内置状态；
- *   3. 重算完成后才清云端导入分片 —— 各端刷新时看到的就是「内置历史湖 + 新快照」。
+ * 团队级清空：所有人回到「内置基线」。
+ *   1. 分表快照换成内置的库存结存 / 生产排期，湖重建成纯内置历史（种子层只读，不动）；
+ *   2. 日期三件套回退到基线（数据日 = 快照数据日，业务日 = +1，已结算日 = 数据日）；
+ *   3. 用「内置历史湖 + 内置基线快照」重算，列表 = 基线那天的结存；
+ *   4. 重算完成后才清云端导入分片 —— 各端刷新时看到的就是同一份基线。
+ * 日期必须跟着回退：只清湖不改日期，下一次导入会拿旧数据日当基准，把更早的表判成「回退」。
  */
 async function handleClearTeam() {
   if (clearingTeam.value || backfill.progress.running) return
   try {
     await ElMessageBox.confirm(
-      '会清空云端销售明细湖里由导入写入的数据，所有同事刷新后都会回到内置历史明细（2025-09 ~ 2026-12-02），并按它重算备货列表。内置历史是团队共用的只读数据，不会被删除；之后导入三张分表即可覆盖同期数据。确定继续？',
+      '会清空云端销售明细湖里由导入写入的数据，所有同事刷新后都会回到内置基线（销售明细到 2026-12-02、库存结存与生产排期取 2026-12-03 那份），并按它重算备货列表。内置数据是团队共用的只读资产，不会被删除；之后导入三张分表即可覆盖同期数据。确定继续？',
       '清空销售湖（影响所有人）',
       { type: 'warning', confirmButtonText: '清空并回到内置', cancelButtonText: '取消' },
     )
@@ -266,7 +269,7 @@ async function handleClearTeam() {
   }
   clearingTeam.value = true
   try {
-    await rebuildLedgerFromSources([])
+    await backfill.resetToBaseline()
     await backfill.recomputeAll()
     // 没有分表快照时 recomputeAll 会提示「先在需求表导入一次」，此时不会触发 onApplied，
     // 兜底把云端清掉并把标志复位，避免按钮永久卡住。

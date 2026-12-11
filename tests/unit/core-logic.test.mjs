@@ -17,6 +17,7 @@ import { buildOrderHistory, filterHistory } from '../../src/purchase/history.js'
 import { computeGrowthRate, isGrowthZeroHit, evaluateScoring } from '../../src/stocking/scoring.js'
 import { createEvaluator, summarizeEvaluation } from '../../src/stocking/engine.js'
 import { createDefaultConfig } from '../../src/stocking/defaults.js'
+import { baselineImportState } from '../../src/data/baselineDates.js'
 import {
   isLedgerIndexStale,
   ledgerDaysOf,
@@ -391,6 +392,24 @@ ok('TC-H08', '拉取合并：云端没有的月，种子留着、真实删掉', 
   eq(monthsToDrop(local, ['2026-10', '2026-12']), ['2026-11'], '真实数据跟随云端删除')
   // 云端全空（清空后）：种子全留，真实全删
   eq(monthsToDrop(local, []), ['2026-11', '2026-12'])
+})
+
+ok('TC-H09', '清空回到基线：业务日 = 数据日 + 1，已结算 = 数据日', () => {
+  eq(baselineImportState('2026-12-02'), {
+    dataDate: '2026-12-02',
+    businessDate: '2026-12-03',
+    settledDataDate: '2026-12-02',
+  }, '三件套一起回退，下一次导入 12-03 才会结算')
+  eq(baselineImportState('2026-12-31'), {
+    dataDate: '2026-12-31',
+    businessDate: '2027-01-01',
+    settledDataDate: '2026-12-31',
+  }, '跨年')
+  eq(baselineImportState(''), {
+    dataDate: '',
+    businessDate: '',
+    settledDataDate: '',
+  }, '没有基线日时全清空，别写死一个日期')
 })
 
 console.log('\n================ TEST SUMMARY ================')

@@ -1,8 +1,9 @@
 import { isIndexedDbAvailable } from './db.js'
-import { DOC_KEY_ORDERS, readDocument, writeDocument } from './repo.js'
-import { hydrateFromStorage, requestPersistence } from './persistence.js'
+import { DOC_KEY_ORDERS, listSnapshots, readDocument, writeDocument } from './repo.js'
+import { hydrateFromStorage, readImportState, requestPersistence } from './persistence.js'
 import { ensureSalesLedgerSeed } from './salesLedgerSeed.js'
 import { flushLedgerQueue } from './salesLedger.js'
+import { installBaselineSnapshot } from './baselineSnapshot.js'
 import { getOrders, setOrdersRuntime } from '@/purchase/persistence.js'
 
 // 启动顺序：先把本机数据读回内存，再挂载应用 —— 这样首屏就是「上次的库存 + 需安排 + 订单」，
@@ -54,6 +55,19 @@ export async function bootstrapPersistence() {
     // 内置明细湖种子：种子层空 → 云端拉 / 代码包灌；湖由「种子 ⊕ 真实」合成。
     // 不阻塞首屏，完成后自己刷新日期清单。
     void ensureSalesLedgerSeed()
+    // 全新设备（没有导入态、也没有任何快照）：先装上「内置基线」的分表快照，
+    // 之后无论点清空还是补算，都能配上完整基线（库存结存 + 生产排期），
+    // 不会出现「销售有、库存没有」的半套状态。只写本机，不推云端。
+    void (async () => {
+      try {
+        const state = await readImportState()
+        const snapshots = await listSnapshots()
+        if (state || (snapshots ?? []).length) return
+        await installBaselineSnapshot({ push: false })
+      } catch (error) {
+        console.warn('安装内置基线失败，首次导入时会重新补上', error)
+      }
+    })()
     return { supported: true, ...hydrated }
   } catch (error) {
     console.warn('读取本机持久化数据失败，先用默认数据启动', error)
