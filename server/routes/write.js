@@ -1,0 +1,257 @@
+import {
+  addReceipt,
+  cancelOrders,
+  deleteBatch,
+  deleteOrder,
+  listOrders,
+  patchOrder,
+  patchReceipt,
+  setDraft,
+  submitBatch,
+} from '../orders.js'
+import { requireAuth } from '../auth.js'
+import { publish } from '../events.js'
+import { applyPlans, undoPlan } from '../plans.js'
+import { audit, writeDocument } from '../store.js'
+
+// 写接口（步骤 3）：全部「按 SKU / 按单据 / 按 key」落库，后写覆盖，不整份覆盖。
+// 每个写操作成功后广播一次 SSE，其他人据此增量刷新。
+
+const DOC_WHITELIST = new Set([
+  'stockingProfiles',
+  'manualSkus',
+  'hiddenSkus',
+  'purchaseSettings',
+  'cleaningDictionary',
+  'salesLedgerIgnore',
+])
+
+function badRequest(message) {
+  return Object.assign(new Error(message), { statusCode: 400 })
+}
+
+function actor(request) {
+  return {
+    userId: request.user?.id ?? null,
+    userName: request.user?.displayName ?? '',
+    ip: request.ip,
+  }
+}
+
+export default async function writeRoutes(app) {
+  app.addHook('preHandler', requireAuth)
+
+  // ---- 需安排（按 SKU 合并）----
+  app.patch('/plans', async (request) => {
+    const body = request.body ?? {}
+    if (!body.plans || typeof body.plans !== 'object') throw badRequest('缺少 plans')
+    const { userId, userName, ip } = actor(request)
+    const result = applyPlans({ plans: body.plans, userId, userName })
+    const skuIds = Object.keys(result.changed)
+    publish('plans', { by: userName, count: skuIds.length, skuIds: skuIds.slice(0, 20) })
+    audit({
+      userId,
+      userName,
+      action: 'plans.update',
+      targetType: 'plans',
+      detail: { count: skuIds.length, skuIds: skuIds.slice(0, 5), totalKg: sum(result.changed) },
+      ip,
+    })
+    return { plans: result.changed, at: result.at }
+  })
+
+  app.post('/plans/:skuId/undo', async (request) => {
+    const { userId, userName, ip } = actor(request)
+    const result = undoPlan(request.params.skuId, userId, userName)
+    publish('plans', { by: userName, count: 1, skuIds: [result.skuId] })
+    audit({
+      userId,
+      userName,
+      action: 'plans.undo',
+      targetType: 'sku',
+      targetId: result.skuId,
+      detail: { quantity: result.quantity },
+      ip,
+    })
+    return result
+  })
+
+  // ---- 草稿（按 SKU 一行）----
+  app.put('/drafts/:skuId', async (request) => {
+    const { userId, userName, ip } = actor(request)
+    const entries = Array.isArray(request.body?.entries) ? request.body.entries : []
+    const result = setDraft(request.params.skuId, entries, userId)
+    publish('orders', { by: userName, drafts: [result.skuId] })
+    audit({
+      userId,
+      userName,
+      action: 'draft.save',
+      targetType: 'sku',
+      targetId: result.skuId,
+      detail: { entries: entries.length },
+      ip,
+    })
+    return result
+  })
+
+  app.delete('/drafts/:skuId', async (request) => {
+    const { userId, userName } = actor(request)
+    const result = setDraft(request.params.skuId, [], userId)
+    publish('orders', { by: userName, drafts: [result.skuId] })
+    return result
+  })
+
+  // ---- 确认下单（服务端发号 + 幂等）----
+  app.post('/order-batches', async (request) => {
+    const { userId, userName, ip } = actor(request)
+    const body = request.body ?? {}
+    const result = submitBatch({
+      idempotencyKey: body.idempotencyKey,
+      entries: body.entries,
+      userId,
+      userName,
+    })
+    if (result.items.length) {
+      publish('orders', { by: userName, batchId: result.batchId, count: result.items.length })
+      audit({
+        userId,
+        userName,
+        action: 'order.submit',
+        targetType: 'batch',
+        targetId: result.batchId,
+        detail: {
+          batchCode: result.batchCode,
+          count: result.items.length,
+          skus: result.items.slice(0, 5).map((item) => item.skuId),
+        },
+        ip,
+      })
+    }
+    return result
+  })
+
+  app.patch('/orders/:id', async (request) => {
+    const { userId, userName, ip } = actor(request)
+    const body = request.body ?? {}
+    const order = patchOrder(request.params.id, body, userId, userName)
+    publish('orders', { by: userName, orderIds: [order.id] })
+    audit({
+      userId,
+      userName,
+      action: body.status === 'cancelled' ? 'order.cancel' : 'order.update',
+      targetType: 'order',
+      targetId: order.id,
+      detail: { quantity: order.quantity, note: order.note },
+      ip,
+    })
+    return { order }
+  })
+
+  app.post('/orders/:id/cancel', async (request) => {
+    const { userId, userName, ip } = actor(request)
+    const cancelled = cancelOrders([request.params.id], userId, userName)
+    if (cancelled.length) {
+      publish('orders', { by: userName, orderIds: cancelled.map((order) => order.id) })
+      audit({
+        userId,
+        userName,
+        action: 'order.cancel',
+        targetType: 'order',
+        targetId: request.params.id,
+        detail: { quantity: cancelled[0].quantity },
+        ip,
+      })
+    }
+    return { orders: cancelled }
+  })
+
+  // ---- 到货 ----
+  app.post('/orders/:id/receipts', async (request) => {
+    const { userId, userName, ip } = actor(request)
+    const body = request.body ?? {}
+    const order = addReceipt(request.params.id, { qty: body.qty, by: body.by }, userId, userName)
+    publish('orders', { by: userName, orderIds: [order.id] })
+    audit({
+      userId,
+      userName,
+      action: 'order.receipt',
+      targetType: 'order',
+      targetId: order.id,
+      detail: { qty: Number(body.qty) || 0 },
+      ip,
+    })
+    return { order }
+  })
+
+  app.patch('/orders/:id/receipts/:receiptId', async (request) => {
+    const { userId, userName, ip } = actor(request)
+    const action = String(request.body?.action ?? '')
+    const order = patchReceipt(request.params.id, request.params.receiptId, action)
+    publish('orders', { by: userName, orderIds: [order.id] })
+    audit({
+      userId,
+      userName,
+      action: `order.receipt.${action}`,
+      targetType: 'order',
+      targetId: order.id,
+      detail: { receiptId: request.params.receiptId },
+      ip,
+    })
+    return { order }
+  })
+
+  // ---- 物理删除（危险操作，界面要二次确认）----
+  app.delete('/orders/:id', async (request) => {
+    const { userId, userName, ip } = actor(request)
+    const result = deleteOrder(request.params.id)
+    publish('orders', { by: userName, orderIds: [result.id] })
+    audit({
+      userId,
+      userName,
+      action: 'order.delete',
+      targetType: 'order',
+      targetId: result.id,
+      ip,
+    })
+    return result
+  })
+
+  app.delete('/order-batches/:batchId', async (request) => {
+    const { userId, userName, ip } = actor(request)
+    const result = deleteBatch(request.params.batchId)
+    publish('orders', { by: userName, batchId: result.batchId })
+    audit({
+      userId,
+      userName,
+      action: 'order.batch.delete',
+      targetType: 'batch',
+      targetId: result.batchId,
+      detail: { removed: result.removed },
+      ip,
+    })
+    return result
+  })
+
+  // ---- 设置文档（白名单按 key）----
+  app.put('/documents/:key', async (request, reply) => {
+    const key = String(request.params.key ?? '')
+    if (!DOC_WHITELIST.has(key)) {
+      return reply
+        .code(403)
+        .send({ error: { code: 'FORBIDDEN', message: `${key} 不允许客户端直接写` } })
+    }
+    const { userId, userName, ip } = actor(request)
+    const value = writeDocument(key, request.body?.value ?? null, userId)
+    publish('config', { by: userName, key })
+    audit({ userId, userName, action: 'config.update', targetType: 'document', targetId: key, ip })
+    return { key, value }
+  })
+
+  app.get('/orders', async () => ({ orders: listOrders(), serverTime: new Date().toISOString() }))
+}
+
+function sum(plans) {
+  return Math.round(
+    Object.values(plans ?? {}).reduce((total, value) => total + (Number(value) || 0), 0) * 100,
+  ) / 100
+}

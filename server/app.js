@@ -4,7 +4,9 @@ import { originAllowed } from './auth.js'
 import { db } from './db.js'
 import { env } from './env.js'
 import authRoutes from './routes/auth.js'
+import eventRoutes from './routes/events.js'
 import readRoutes from './routes/read.js'
+import writeRoutes from './routes/write.js'
 
 // 组装 Fastify 应用（不监听端口），index.js 负责启动、测试直接 import 这里。
 
@@ -53,5 +55,7 @@ export function buildServer({ logger } = {}) {
 
   app.register(authRoutes, { prefix: '/api/v1' })
   app.register(readRoutes, { prefix: '/api/v1' })
+  app.register(writeRoutes, { prefix: '/api/v1' })
+  app.register(eventRoutes, { prefix: '/api/v1' })
   return app
 }

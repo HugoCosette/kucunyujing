@@ -36,12 +36,22 @@ Vite 会把 `/api` 反代到 `127.0.0.1:3000`。首次访问需要登录（`POST
 | `SECURE_COOKIES` | 生产为 true | HTTPS 下才有意义 |
 | `WORKSPACE_ID` / `WORKSPACE_NAME` | `default` / 默认工作区 | 本期只有一个工作区 |
 
-## 已实现（步骤 2）
+## 已实现（步骤 2 + 3）
 
 - `POST /api/v1/auth/login`、`POST /auth/logout`、`GET /auth/me`：scrypt 加盐哈希、会话表只存 token 哈希、1 分钟 5 次限流 + 连续失败 10 次锁 15 分钟、Origin 校验、登录审计
-- `GET /api/v1/bootstrap`：工作区 / 当前快照 / 文档 / 计划 / 草稿 / 明细湖索引 / 快照列表
-- `GET /api/v1/documents/:key`、`GET /api/v1/plans?since=`、`GET /api/v1/drafts`
+- `GET /api/v1/bootstrap`：工作区 / 当前快照 / 文档（含组装好的 `purchaseOrders`）/ 计划 / 草稿 / 明细湖索引 / 快照列表
+- `GET /api/v1/documents/:key`、`GET /api/v1/plans?since=`、`GET /api/v1/drafts`、`GET /api/v1/orders`
 - `GET /api/v1/snapshots`、`GET /api/v1/snapshots/:id`（gzip 流）、`GET /api/v1/ledger`、`GET /api/v1/ledger/:month`
+- **写接口（步骤 3）**：`PATCH /plans`（按 SKU 合并 + 撤销栈）、`PUT/DELETE /drafts/:skuId`、`POST /order-batches`（服务端发号 `PO-YYYYMMDD-NN` + 幂等键）、`PATCH /orders/:id`、`POST /orders/:id/cancel`、`POST /orders/:id/receipts`、`PATCH /orders/:id/receipts/:receiptId`（void / restore / remove）、`DELETE /orders/:id`、`DELETE /order-batches/:batchId`、`PUT /documents/:key`（白名单）；每次写都记 `audit_log` 并广播 SSE
+- **实时同步（步骤 3）**：`GET /api/v1/events`，断线重连带 `Last-Event-ID`，落后超过 100 条发 `sync`
 - `GET /api/v1/health`
 
-写接口（计划 / 草稿 / 订单 / 设置 / 导入）在步骤 3–4 接入，前端 `src/data/httpRepo.js` 现在对这些调用直接抛错，不会假装成功。
+导入（`POST /imports`）与快照落库在步骤 4 接入；`httpRepo` 对这部分仍会抛错，不会假装成功。
+
+## 前端怎么连
+
+| 场景 | 命令 |
+| --- | --- |
+| 本机模式（单机版 / 只改 UI） | `npm run dev` |
+| 服务端模式（登录 + 联调） | `npm run dev:server` + `npm run dev:web`（读 `.env.server`，`/api` 走 Vite 代理） |
+| 服务器版构建 | `npm run build:server`（base `/`，`VITE_DATA_MODE=server`） |

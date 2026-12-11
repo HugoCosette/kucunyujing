@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 
 import { requireAuth } from '../auth.js'
-import { env } from '../env.js'
+import { composeOrdersDocument } from '../orders.js'
 import {
   ensureDirs,
   getWorkspace,
@@ -47,7 +47,10 @@ export default async function readRoutes(app) {
     const workspace = getWorkspace()
     const snapshots = listSnapshots()
     const { plans, meta } = listPlans()
-    const documents = listDocuments()
+    // 订单走「按单据 + 到货 + 修订」的表，但前端仍然只认 documents.purchaseOrders 这一份文档；
+    // 这里在服务端组装好下发，前端 normalizeOrders 不用改。
+    const ordersDocument = composeOrdersDocument()
+    const documents = { ...listDocuments(), purchaseOrders: ordersDocument }
     const ledger = listLedgerEntries()
     return {
       serverTime: new Date().toISOString(),
@@ -65,8 +68,7 @@ export default async function readRoutes(app) {
       documents,
       plans,
       plansMeta: meta,
-      // 分订单草稿：步骤 3 起按 SKU 落 order_drafts 表；现在还没有，先给空对象。
-      drafts: {},
+      drafts: ordersDocument.drafts,
       ledger: { shards: ledger },
     }
   })
@@ -135,7 +137,7 @@ export default async function readRoutes(app) {
     return reply.send(fs.createReadStream(file))
   })
 
-  app.get('/health/ready', async () => ({ ready: true, dataDir: env.dataDir }))
+  app.get('/health/ready', async () => ({ ready: true }))
 }
 
 function maxRevision(meta) {

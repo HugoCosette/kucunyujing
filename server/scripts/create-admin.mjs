@@ -102,4 +102,4 @@ if (existing) {
   console.log(`✓ 已创建账号 ${username}（id=${id}，角色 admin）`)
 }
 
-console.log('  首次登录后请到「配置板块 → 账号」修改密码（步骤 3 提供界面）。')
+console.log('  忘记密码可再次运行本脚本重置（--password 或交互输入）。')
