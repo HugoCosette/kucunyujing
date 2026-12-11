@@ -1,5 +1,6 @@
 import { clearSession } from './session.js'
 import { invalidateServerRepo, loadServerRepo } from './httpRepo.js'
+import { lastCommittedFactVersion } from './importCommit.js'
 import { isServerMode } from './repo.js'
 import { applyPlanLayer } from './serialize.js'
 import { normalizeOrders } from '@/purchase/validate.js'
@@ -19,10 +20,24 @@ let source = null
 let syncTimer = 0
 let syncing = false
 let targets = null
+let appliedFactVersion = null
 
-export function applyServerSnapshot(data, stores) {
+export async function applyServerSnapshot(data, stores) {
   const { inventory, purchase } = stores ?? {}
   if (!inventory || !purchase) return
+
+  // 别人导入了新事实层：本端内存里还是旧快照，整页重开最稳（避免半套状态）。
+  // 自己刚提交的那次不刷新，免得把「导入成功」的提示打断。
+  const factVersion = Number(data.workspace?.factVersion ?? 0)
+  if (appliedFactVersion === null) {
+    appliedFactVersion = factVersion
+  } else if (factVersion !== appliedFactVersion) {
+    appliedFactVersion = factVersion
+    if (factVersion !== lastCommittedFactVersion) {
+      window.location.reload()
+      return
+    }
+  }
 
   const plans = data.plans ?? {}
   // 主面板的「已采纳 / 锁定 / 撤销」看的是 plannedUndoHistory（撤销快照），不是 planned 本身。

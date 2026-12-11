@@ -139,7 +139,11 @@ export function useSourceImport({ onApplied }) {
     if (!skipConfirm && !(await confirmSummary(summary))) return
 
     const previousDataDate = await resolveDataDateBaseline()
-    const { persisted, diff } = applySourceImport(inventoryStore, summary, { purchaseStore })
+    const { persisted, diff } = applySourceImport(inventoryStore, summary, {
+      purchaseStore,
+      ledgerShards: summary.ledgerShards ?? null,
+      ledgerKeepFrom: summary.ledgerKeepFrom ?? '',
+    })
 
     // 启用窗口里还缺的天：这些天按 0 计，会让加权月销量偏低，导入结果里要说出来
     summary.ledgerGaps = await readLedgerGaps(summary.dataDate)

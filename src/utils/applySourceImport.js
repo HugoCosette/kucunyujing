@@ -1,6 +1,8 @@
 import { applyImportedInventory } from '@/utils/inventoryApply'
 import { resolveBaseMonthIndex } from '@/stocking'
-import { persistFactLayer, writeImportState } from '@/data/persistence'
+import { buildFactSnapshot, persistFactLayer, writeImportState } from '@/data/persistence'
+import { commitImportBundle, markCommitted } from '@/data/importCommit'
+import { isServerMode } from '@/data/repo'
 import { buildImportDiff, captureImportBaseline, saveImportDiff } from '@/data/importDiff'
 import { pendingOrderTotalsOf } from '@/purchase/resolve'
 import { applyAutoVoid } from '@/purchase/autoVoid'
@@ -24,7 +26,7 @@ export function applySourceImport(
     productionRows = [],
     salesRange = null,
   },
-  { purchaseStore, recompute = false } = {},
+  { purchaseStore, recompute = false, ledgerShards = null, ledgerKeepFrom = '', splitSource = undefined } = {},
 ) {
   // 数据日来自清洗结果（排期「下单日期」最大 = 快照覆盖到的那天，缺列时退回明细「做账日期」最大）。
   // 业务日 = 数据日 + 1；订单、待排期、结算全部按业务日，不再看系统时间。
@@ -109,34 +111,66 @@ export function applySourceImport(
   // 快照落库在后台进行，不阻塞确认按钮；需安排按 skuId 单独存，不随快照回滚。
   // 返回 Promise<snapshotId|null>，null 表示没存住，调用方要提示用户刷新会丢数据。
   // 补导重算不新建快照，只把当前这份原地更新（数据日没变，历史快照也不该多一份）。
-  const persisted = persistFactLayer(inventoryStore, {
-    createSnapshot: !recompute,
-    source: recompute ? 'recompute' : 'import',
-    meta: recompute
-      ? {}
-      : { inventoryFileName: inventory.fileName, salesFileName: sales.fileName },
-  })
-
+  const importState = recompute
+    ? null
+    : {
+        dataDate: dataDate || String(inventoryStore.dataDate ?? ''),
+        businessDate: nextBusinessDate,
+        settledDataDate: dataDate > currentSettled ? dataDate : currentSettled,
+      }
   // 记录数据日 / 业务日 / 已结算到哪一天；同一份数据再导入不会重复结算。
   // 先切业务日，自动作废的取消时间才会落在“今天”这个业务日上。
   // 补导重算不碰这三个日期：数据日没变，业务日就不该跟着动。
-  if (!recompute) {
-    const importState = {
-      dataDate: dataDate || String(inventoryStore.dataDate ?? ''),
-      businessDate: nextBusinessDate,
-      settledDataDate: dataDate > currentSettled ? dataDate : currentSettled,
-    }
-    inventoryStore.setImportState(importState)
-    void writeImportState(importState)
-  }
+  if (importState) inventoryStore.setImportState(importState)
 
   // 昨天登记、今天排期里没出现的分订单：自动整单作废（覆盖不上的零头留在流水里）。
+  // server 模式只收集 id，交给导入事务一起落库；本地模式直接改 store。
+  const autoVoidOrderIds = []
   if (shouldSettle && purchaseStore && diff.rows.length) {
     applyAutoVoid(diff, {
       orders: purchaseStore.orders?.orders ?? [],
       from: settlementRange.from,
       to: settlementRange.to,
-      cancelOrders: purchaseStore.cancelOrders,
+      cancelOrders: isServerMode
+        ? (ids) => autoVoidOrderIds.push(...ids)
+        : purchaseStore.cancelOrders,
+    })
+  }
+
+  // 落库：server 模式把「快照 + 分片 + 导入状态 + 自动作废」合成一次请求；本地模式照旧分次写。
+  let persisted
+  if (isServerMode) {
+    persisted = (async () => {
+      try {
+        const snapshot = recompute
+          ? null
+          : await buildFactSnapshot(inventoryStore, {
+              source: 'import',
+              meta: { inventoryFileName: inventory.fileName, salesFileName: sales.fileName },
+            })
+        const result = await commitImportBundle({
+          snapshot,
+          ledgerShards: ledgerShards ?? [],
+          keepFrom: ledgerKeepFrom,
+          splitSource,
+          importState: importState ?? undefined,
+          autoVoidOrderIds,
+        })
+        markCommitted(result)
+        return result.snapshotId || result.snapshotHash || ''
+      } catch (error) {
+        console.error('导入写入服务端失败', error)
+        return null
+      }
+    })()
+  } else {
+    if (importState) void writeImportState(importState)
+    persisted = persistFactLayer(inventoryStore, {
+      createSnapshot: !recompute,
+      source: recompute ? 'recompute' : 'import',
+      meta: recompute
+        ? {}
+        : { inventoryFileName: inventory.fileName, salesFileName: sales.fileName },
     })
   }
 

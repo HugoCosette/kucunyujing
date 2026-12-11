@@ -122,12 +122,21 @@ function ledgerEntryOf(month, rowCount, days, minDay, maxDay, bytes, updatedAt) 
   return { month, rowCount, days, minDay, maxDay, bytes, updatedAt }
 }
 
+// 湖里的行是数组（列顺序 = SALES_LEDGER_FIELDS：品名/颜色/单位/出库数量/做账日期/客户），
+// 补导等场景也可能传对象。两种形状都要能取出日期。
+const LEDGER_DAY_INDEX = 4
+
+function rowDay(row) {
+  if (Array.isArray(row)) return String(row[LEDGER_DAY_INDEX] ?? '').slice(0, 10)
+  return String(row?.做账日期 ?? row?.dataDay ?? '').slice(0, 10)
+}
+
 function summarizeRows(rows) {
   const days = new Set()
   let minDay = ''
   let maxDay = ''
   for (const row of rows) {
-    const day = String(row?.做账日期 ?? row?.dataDay ?? '').slice(0, 10)
+    const day = rowDay(row)
     if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) continue
     days.add(day)
     if (!minDay || day < minDay) minDay = day
@@ -146,10 +155,13 @@ function summarizeRows(rows) {
  * }
  */
 export function commitImport(body, { userId, userName, workspaceId = env.workspaceId }) {
-  const snapshot = body?.snapshot
-  if (!snapshot || typeof snapshot !== 'object') throw new ImportError('缺少事实层快照')
-  const hash = String(snapshot.hash ?? '').trim()
-  if (!hash) throw new ImportError('快照缺少内容哈希')
+  const snapshot = body?.snapshot ?? null
+  const isLedgerOnly = !snapshot
+  const hash = snapshot ? String(snapshot.hash ?? '').trim() : ''
+  if (!isLedgerOnly && !hash) throw new ImportError('快照缺少内容哈希')
+  if (isLedgerOnly && !Array.isArray(body?.ledger?.shards)) {
+    throw new ImportError('既没有快照也没有明细湖分片')
+  }
 
   const key = String(body?.idempotencyKey ?? '').trim()
   if (key) {
@@ -172,16 +184,18 @@ export function commitImport(body, { userId, userName, workspaceId = env.workspa
   const writtenFiles = []
   const removedFiles = []
   try {
-    // 1) 快照：命中同一内容哈希就复用，不重复占磁盘
-    const existing = db
-      .prepare('SELECT * FROM snapshots WHERE workspace_id = ? AND hash = ? ORDER BY created_at DESC LIMIT 1')
-      .get(workspaceId, hash)
+    // 1) 快照：命中同一内容哈希就复用，不重复占磁盘；只有分片（补导）时整段跳过
+    const existing = isLedgerOnly
+      ? null
+      : db
+          .prepare('SELECT * FROM snapshots WHERE workspace_id = ? AND hash = ? ORDER BY created_at DESC LIMIT 1')
+          .get(workspaceId, hash)
     let snapshotId = existing?.id ?? ''
     let snapshotPath = existing?.file_path ?? ''
     let snapshotSize = existing?.size ?? 0
     const at = nowIso()
 
-    if (!existing) {
+    if (!isLedgerOnly && !existing) {
       snapshotId = `snap-${crypto.randomBytes(9).toString('hex')}`
       snapshotPath = path.join('snapshots', `${snapshotId}.json.gz`)
       const bytes = toBuffer(snapshot.bytesBase64)
@@ -204,7 +218,7 @@ export function commitImport(body, { userId, userName, workspaceId = env.workspa
 
     // 3) 数据库事务
     const result = transaction(() => {
-      if (!existing) {
+      if (!isLedgerOnly && !existing) {
         db.prepare(
           `INSERT INTO snapshots (id, workspace_id, hash, file_path, item_count, sku_count, sale_sku_count, size, source, created_at, created_by)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -304,10 +318,11 @@ export function commitImport(body, { userId, userName, workspaceId = env.workspa
         autoVoided += changed.changes ?? 0
       }
 
-      // 7) 工作区：切到新快照 + 事实版本 +1
+      // 7) 工作区：切到新快照 + 事实版本 +1（只有分片时保留当前快照）
       db.prepare(
-        'UPDATE workspaces SET active_snapshot_id = ?, fact_version = fact_version + 1, updated_at = ? WHERE id = ?',
-      ).run(snapshotId, at, workspaceId)
+        `UPDATE workspaces SET active_snapshot_id = COALESCE(?, active_snapshot_id),
+           fact_version = fact_version + 1, updated_at = ? WHERE id = ?`,
+      ).run(isLedgerOnly ? null : snapshotId, at, workspaceId)
       const workspace = db.prepare('SELECT fact_version FROM workspaces WHERE id = ?').get(workspaceId)
 
       const response = {

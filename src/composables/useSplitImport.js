@@ -189,7 +189,11 @@ export function useSplitImport({ sourceImport }) {
       if (data.type === 'done') {
         finish()
         dialogVisible.value = false
-        sourceImport.applySummary(data.summary, { skipConfirm: true })
+        // server 模式：分片还没落盘，随 summary 一起交给 applySummary 做原子提交
+        sourceImport.applySummary(
+          { ...data.summary, ledgerShards: data.ledgerShards, ledgerKeepFrom: data.ledgerKeepFrom },
+          { skipConfirm: true },
+        )
       }
     }
     worker.onerror = (event) => {

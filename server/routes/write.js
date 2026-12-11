@@ -24,6 +24,10 @@ const DOC_WHITELIST = new Set([
   'purchaseSettings',
   'cleaningDictionary',
   'salesLedgerIgnore',
+  // 分表原始行：补导时凑齐 5 张表用，不参与计算，允许单独写
+  'splitSourceSnapshot',
+  // 导入变动报表：客户端算完直接存，丢了只影响「数据变动」面板
+  'importDiff',
 ])
 
 function badRequest(message) {

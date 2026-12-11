@@ -6,6 +6,7 @@ import {
   clearLedgerShards,
   deleteDocument,
   deleteLedgerShard,
+  isServerMode,
   listLedgerShards,
   readDocument,
   readLedgerShard,
@@ -387,6 +388,8 @@ export function createSalesLedgerSession() {
       const days = [...newDays].sort()
       if (!days.length) return null
       let keepFrom = ''
+      let next = new Map()
+      const staged = []
       try {
         const entries = await index()
         const lakeMax = entries.reduce((max, entry) => (entry.maxDay > max ? entry.maxDay : max), '')
@@ -403,14 +406,20 @@ export function createSalesLedgerSession() {
           touched.get(month).push(...rows)
         }
 
-        const next = new Map(entries.map((entry) => [entry.month, entry]))
+        next = new Map(entries.map((entry) => [entry.month, entry]))
         for (const [month, addedRows] of touched) {
           const shard = await readSalesLedgerShard(month)
           const kept = (shard?.rows ?? []).filter((values) => !newDays.has(values[DAY_INDEX]))
           const rows = [...kept, ...addedRows]
           if (!rows.length) {
-            await deleteLedgerShard(month)
+            if (!isServerMode) await deleteLedgerShard(month)
             next.delete(month)
+            continue
+          }
+          if (isServerMode) {
+            // 服务端模式：不在这里落盘，把最终行数组交给主线程，随导入一起原子提交
+            staged.push({ month, rows })
+            next.set(month, { month, rows })
             continue
           }
           next.set(month, await writeSalesLedgerShard(month, rows))
@@ -418,11 +427,11 @@ export function createSalesLedgerSession() {
 
         for (const month of [...next.keys()]) {
           if (month >= keepFrom) continue
-          await deleteLedgerShard(month)
+          if (!isServerMode) await deleteLedgerShard(month)
           next.delete(month)
         }
 
-        cachedIndex = await writeIndex([...next.values()])
+        if (!isServerMode) cachedIndex = await writeIndex([...next.values()])
       } catch (error) {
         console.warn('写入销售明细湖失败，本次导入照常但湖未更新', error)
         return null
@@ -435,6 +444,10 @@ export function createSalesLedgerSession() {
         if (remaining.length !== ignore.length) await writeSalesLedgerIgnore(remaining)
       } catch (error) {
         console.warn('清理明细湖忽略清单失败', error)
+      }
+      // 服务端模式：把本次要写的分片与裁剪边界交回主线程（导入提交时一起上传）
+      if (isServerMode) {
+        return { staged: true, shards: staged, keepFrom, months: [...next.keys()] }
       }
       return { entries: cachedIndex, keepFrom }
     },

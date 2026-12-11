@@ -193,6 +193,28 @@ let factBusy = false
 let factResolvers = []
 
 // 导入：新建一份快照；手动添加 SKU：更新当前快照。两者都走这里，避免页面各自拼口径。
+// server 模式：只生成快照内容（不落盘），交给 POST /imports 一次提交。
+export async function buildFactSnapshot(
+  inventoryStore,
+  { source = 'import', meta = {} } = {},
+) {
+  const text = buildSnapshotText(inventoryStore, meta)
+  const { bytes, hash } = await compressText(text)
+  const skuIds = new Set()
+  for (const item of inventoryStore.inventoryItems) {
+    const skuId = String(item.skuId ?? '').trim()
+    if (skuId) skuIds.add(skuId)
+  }
+  return {
+    hash,
+    bytes,
+    itemCount: inventoryStore.inventoryItems.length,
+    skuCount: skuIds.size,
+    saleSkuCount: inventoryStore.salesSheet?.bySku?.size ?? 0,
+    source,
+  }
+}
+
 // 返回 Promise<snapshotId | null>：null 表示没存住（浏览器禁用了 IndexedDB / 写入失败），调用方要提示用户。
 export function persistFactLayer(
   inventoryStore,

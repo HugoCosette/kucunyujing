@@ -9,6 +9,7 @@ import { readLedgerGaps } from '@/data/ledgerGaps'
 import { refreshSalesCoverage } from '@/data/salesCoverage'
 import { readSplitSourceSnapshot } from '@/data/splitSourceSnapshot'
 import { applySourceImport } from '@/utils/applySourceImport'
+import { commitImportBundle } from '@/data/importCommit'
 import { mergeLedgerFile } from '@/utils/cleanMerge'
 
 // 补导（兜底）：手上只有历史出入库明细、没有当天的库存结存 / 排期 / 欠货 时，
@@ -69,6 +70,13 @@ export function useSalesLedgerBackfill({ onApplied } = {}) {
       const session = createSalesLedgerSession()
       const { days, cutoff } = await mergeLedgerFile(file, session)
       const committed = await session.commit()
+      // server 模式：分片还没落盘，补一次「只有分片」的导入提交（不动快照与数据日）
+      if (committed?.staged) {
+        await commitImportBundle({
+          ledgerShards: committed.shards,
+          keepFrom: committed.keepFrom,
+        })
+      }
       await refreshSalesCoverage()
       const skipped = cutoff?.droppedRows ? `；跳过 ${cutoff.droppedRows} 行当天未完成数据` : ''
       const gaps = await readLedgerGaps(inventoryStore.dataDate)

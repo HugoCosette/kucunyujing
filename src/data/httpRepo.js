@@ -29,7 +29,14 @@ const SETTING_DOC_KEYS = {
 }
 
 // 允许客户端直接写的文档（与服务端 PUT /documents/:key 的白名单一致）
-const WRITABLE_DOCS = new Set(Object.values(SETTING_DOC_KEYS).concat(['cleaningDictionary']))
+const WRITABLE_DOCS = new Set(
+  Object.values(SETTING_DOC_KEYS).concat([
+    'cleaningDictionary',
+    'salesLedgerIgnore',
+    'splitSourceSnapshot',
+    'importDiff',
+  ]),
+)
 
 let state = null
 let loading = null

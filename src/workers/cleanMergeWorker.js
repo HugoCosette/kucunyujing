@@ -20,6 +20,9 @@ async function commitPending() {
   self.postMessage({
     type: 'done',
     summary: { ...job.summary, ledger: { ...job.ledger, committed: Boolean(result) } },
+    // 服务端模式：分片还没落盘，交回主线程随导入一起原子提交
+    ledgerShards: result?.staged ? result.shards : null,
+    ledgerKeepFrom: result?.staged ? result.keepFrom : '',
   })
 }
 
