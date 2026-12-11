@@ -112,8 +112,10 @@ const importMode = ref('')
 
 watch(
   () => purchaseStore.settings,
-  (next) => {
-    if (!dirty.value) draft.value = normalizeSettings(next)
+  (next, previous) => {
+    // 用「变更前」的值判断有没有未保存修改：变更后再和 next 比一定不等，会把远端更新挡掉
+    if (previous && signature(draft.value) !== signature(previous)) return
+    draft.value = normalizeSettings(next)
   },
 )
 
