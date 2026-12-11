@@ -9,9 +9,19 @@ export function setBusinessDate(value) {
   businessDate.value = String(value ?? '').trim()
 }
 
+// 时间戳统一用「本地墙钟 + Z 后缀」：业务日/结算区间都是按本地日期比较字符串，
+// 直接用 toISOString() 会转成 UTC，凌晨 0–8 点日期会退回前一天。
+function pseudoLocalIso(date) {
+  const pad = (value, width = 2) => String(value).padStart(width, '0')
+  return (
+    `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}` +
+    `T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}.${pad(date.getMilliseconds(), 3)}Z`
+  )
+}
+
 export function businessNowIso() {
   const base = businessDate.value
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(base)) return new Date().toISOString()
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(base)) return pseudoLocalIso(new Date())
   const [year, month, day] = base.split('-').map(Number)
   const now = new Date()
   const local = new Date(
@@ -23,7 +33,7 @@ export function businessNowIso() {
     now.getSeconds(),
     now.getMilliseconds(),
   )
-  return local.toISOString()
+  return pseudoLocalIso(local)
 }
 
 export function businessMonthKey() {

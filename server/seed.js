@@ -97,11 +97,6 @@ export function installSeedLake(workspaceId = env.workspaceId) {
 
 export function installSeed(workspaceId = env.workspaceId) {
   if (!seedAvailable()) return { installed: false, reason: 'no-seed' }
-  // 只装一次：装过 / 被人为清空过都记在 documents.seedState，重启不再装回来
-  const seededBefore = db
-    .prepare('SELECT value_json FROM documents WHERE workspace_id = ? AND key = ?')
-    .get(workspaceId, 'seedState')
-  if (seededBefore) return { installed: false, reason: 'seeded-before' }
   if (!isWorkspaceEmpty(workspaceId)) return { installed: false, reason: 'not-empty' }
 
   const meta = JSON.parse(fs.readFileSync(seedMetaPath(), 'utf8'))

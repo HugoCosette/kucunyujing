@@ -12,7 +12,7 @@ import {
 import { requireAuth } from '../auth.js'
 import { publish } from '../events.js'
 import { applyPlans, undoPlan } from '../plans.js'
-import { installSeedLake } from '../seed.js'
+import { installSeed } from '../seed.js'
 import { audit, resetWorkspace, writeDocument } from '../store.js'
 
 // 写接口（步骤 3）：全部「按 SKU / 按单据 / 按 key」落库，后写覆盖，不整份覆盖。
@@ -259,14 +259,14 @@ export default async function writeRoutes(app) {
     const { userId, userName } = actor(request)
     const result = resetWorkspace({ userId, userName })
     // 清空 = 事实层清空（不留快照记录）+ 湖回到「种子湖」：湖任何时候都不为空
-    const lake = installSeedLake()
+    const lake = installSeed()
     publish('fact', {
       by: userName,
       cleared: true,
-      seededLake: lake.installed,
-      factVersion: result.factVersion,
+      seeded: lake.installed,
+      factVersion: lake.factVersion ?? result.factVersion,
     })
-    return { ...result, lake }
+    return { ...result, seed: lake }
   })
 }
 

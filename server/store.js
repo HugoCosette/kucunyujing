@@ -89,7 +89,8 @@ export function listSnapshots(workspaceId = env.workspaceId) {
   return db
     .prepare(
       `SELECT id, hash, item_count, sku_count, sale_sku_count, size, source, created_at, created_by
-       FROM snapshots WHERE workspace_id = ? ORDER BY created_at DESC`,
+       FROM snapshots WHERE workspace_id = ?
+       ORDER BY CASE WHEN source = 'seed' THEN 0 ELSE 1 END, created_at DESC`,
     )
     .all(workspaceId)
     .map((row) => ({
@@ -100,6 +101,8 @@ export function listSnapshots(workspaceId = env.workspaceId) {
       saleSkuCount: row.sale_sku_count ?? 0,
       size: row.size ?? 0,
       source: row.source ?? 'import',
+      // 内置种子快照永远排第一、不可删、不可被「切回」顶掉
+      builtin: row.source === 'seed',
       createdAt: row.created_at,
       createdBy: row.created_by,
     }))
@@ -168,11 +171,6 @@ export function resetWorkspace({ userId = null, userName = '', workspaceId = env
     db.prepare('DELETE FROM ledger_shards WHERE workspace_id = ?').run(workspaceId)
     db.prepare('DELETE FROM import_locks WHERE workspace_id = ?').run(workspaceId)
     db.prepare('DELETE FROM idempotency_keys WHERE workspace_id = ?').run(workspaceId)
-    // 记下「这次是人为清空」：内置种子只在首次空库时装一次，清空后重启不再装回来
-    db.prepare(
-      `INSERT OR REPLACE INTO documents (workspace_id, key, value_json, revision, updated_at, updated_by)
-       VALUES (?, 'seedState', ?, 1, ?, ?)`,
-    ).run(workspaceId, JSON.stringify({ clearedAt: at, by: userName || '' }), at, userId ?? null)
     db.prepare(
       'UPDATE workspaces SET active_snapshot_id = NULL, fact_version = fact_version + 1, updated_at = ? WHERE id = ?',
     ).run(at, workspaceId)

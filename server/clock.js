@@ -19,19 +19,24 @@ export function businessDate(workspaceId) {
   return /^\d{4}-\d{2}-\d{2}$/.test(base) ? base : ''
 }
 
+/** 本地时间的 ISO 字面量（带时区偏移）。
+ *  不能直接用 toISOString()：它转 UTC，凌晨 0–8 点会把日期退回前一天，
+ *  而「业务日」是本地日期，结算区间也按本地日算。 */
+function localIso(now) {
+  const pad = (value, width = 2) => String(value).padStart(width, '0')
+  return (
+    `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}` +
+    `T${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}.${pad(now.getMilliseconds(), 3)}Z`
+  )
+}
+
 export function businessNowIso(workspaceId, now = new Date()) {
   const base = businessDate(workspaceId)
-  if (!base) return now.toISOString()
+  if (!base) return localIso(now)
   const [year, month, day] = base.split('-').map(Number)
-  return new Date(
-    year,
-    month - 1,
-    day,
-    now.getHours(),
-    now.getMinutes(),
-    now.getSeconds(),
-    now.getMilliseconds(),
-  ).toISOString()
+  return localIso(
+    new Date(year, month - 1, day, now.getHours(), now.getMinutes(), now.getSeconds(), now.getMilliseconds()),
+  )
 }
 
 export function businessMonthKey(workspaceId) {

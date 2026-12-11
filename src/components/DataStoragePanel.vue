@@ -279,7 +279,7 @@ async function handleClear() {
           <span class="storage-block__hint">切回只回滚导入的库存与销售表，需安排和订单不动</span>
         </div>
         <p v-if="!summary.snapshots.length" class="form__note">
-          还没有导入过数据（当前显示的是演示种子数据）。
+          当前只有内置种子快照，还没有导入过自己的数据。
         </p>
         <ul v-else class="snapshot-list">
           <li
@@ -288,17 +288,25 @@ async function handleClear() {
             class="snapshot-row"
             :class="{ 'is-active': entry.id === summary.activeSnapshotId }"
           >
-            <span class="snapshot-row__time">{{ formatTime(entry.createdAt) }}</span>
+            <span class="snapshot-row__time">
+              {{ entry.builtin ? '种子快照（内置）' : formatTime(entry.createdAt) }}
+            </span>
             <span class="snapshot-row__meta">
               {{ entry.itemCount }} 行 · {{ entry.skuCount }} 个 SKU · 销售表 {{ entry.saleSkuCount }} 个
             </span>
             <span class="snapshot-row__size">{{ formatBytes(entry.size) }}</span>
             <span class="snapshot-row__ops">
               <span v-if="entry.id === summary.activeSnapshotId" class="snapshot-row__badge">使用中</span>
-              <button v-else type="button" class="btn btn--text btn--sm" @click="handleSwitch(entry)">
+              <button
+                v-else-if="!entry.builtin"
+                type="button"
+                class="btn btn--text btn--sm"
+                @click="handleSwitch(entry)"
+              >
                 切回
               </button>
               <button
+                v-if="!entry.builtin"
                 type="button"
                 class="btn btn--text btn--sm"
                 :disabled="entry.id === summary.activeSnapshotId"
@@ -306,6 +314,7 @@ async function handleClear() {
               >
                 删除
               </button>
+              <span v-else class="snapshot-row__badge">内置</span>
             </span>
           </li>
         </ul>

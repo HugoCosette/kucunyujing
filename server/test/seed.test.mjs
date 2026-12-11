@@ -60,14 +60,11 @@ test('已有数据时不再装（绝不覆盖）', () => {
   assert.ok(['not-empty', 'seeded-before'].includes(again.reason), again.reason)
 })
 
-test('清空后不会自动装回种子（人为清空就是空库）', () => {
+test('清空后重装种子快照：主面板不会变空表', () => {
   resetWorkspace({ userId: null, userName: 'test' })
   const result = installSeed()
-  assert.equal(result.installed, false)
-  assert.equal(result.reason, 'seeded-before')
-  const workspace = getWorkspace()
-  assert.equal(workspace.active_snapshot_id, null)
-  assert.equal(db.prepare('select count(*) c from snapshots').get().c, 0)
+  assert.equal(result.installed, true)
+  assert.equal(getWorkspace().active_snapshot_id, meta.snapshot.id)
 })
 
 test.after(() => {
