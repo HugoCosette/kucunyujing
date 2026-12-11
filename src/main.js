@@ -27,6 +27,7 @@ import { loadSession } from './data/session'
 import { connectServerEvents } from './data/serverSync'
 import { primeInventoryState, useInventoryStore } from './stores/inventory'
 import { usePurchaseStore } from './stores/purchase'
+import { useStockingConfigStore } from './stores/stocking'
 
 const app = createApp(App)
 
@@ -56,7 +57,11 @@ async function start() {
     mount()
     // 别人改了计划 / 订单 / 配置，服务端会推事件过来（store 由这里注入，数据层不 import store）
     if (isServerMode) {
-      connectServerEvents({ inventory: useInventoryStore(), purchase: usePurchaseStore() })
+      connectServerEvents({
+        inventory: useInventoryStore(),
+        purchase: usePurchaseStore(),
+        stocking: useStockingConfigStore(),
+      })
     }
     if (result?.failed) {
       ElMessage.error(

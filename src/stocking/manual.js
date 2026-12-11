@@ -110,6 +110,12 @@ export function setManualRuntime(manual, config) {
   return currentManual
 }
 
+/** server 模式：别人改了手动清单，丢掉运行时缓存重读 */
+export function refreshManualSkus(config) {
+  currentManual = null
+  return loadManualSkus(config)
+}
+
 export function exportManualFile(manual, config) {
   const target = normalizeManualSkus(manual, config)
   const blob = new Blob([`${JSON.stringify(target, null, 2)}\n`], {

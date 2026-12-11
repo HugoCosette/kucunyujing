@@ -131,3 +131,9 @@ export function setHiddenRuntime(hidden) {
   currentHidden = normalizeHiddenSkus(hidden)
   return currentHidden
 }
+
+/** server 模式：别人改了屏蔽清单，丢掉运行时缓存重读 */
+export function refreshHiddenSkus() {
+  currentHidden = null
+  return loadHiddenSkus()
+}

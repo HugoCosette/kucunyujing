@@ -82,6 +82,12 @@ export async function saveProfiles(profiles) {
   return { profiles: next, config: getActiveProfile(next).config, written: false }
 }
 
+/** server 模式：别人改了配置，丢掉运行时缓存重新从 repo 读一份（不动内存里的对象，返回新值给 store 替换） */
+export function refreshProfiles() {
+  currentProfiles = null
+  return loadProfiles()
+}
+
 // 兼容旧调用：把单份配置写进当前激活方案。
 export async function saveConfig(config) {
   const profiles = loadProfiles()

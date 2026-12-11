@@ -113,6 +113,12 @@ export function setSettingsRuntime(settings) {
   return currentSettings
 }
 
+/** server 模式：别人改了下单设置，丢掉运行时缓存重读 */
+export function refreshSettings() {
+  currentSettings = null
+  return loadSettings()
+}
+
 export function loadOrders() {
   if (currentOrders) return currentOrders
 

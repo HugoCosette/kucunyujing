@@ -3,6 +3,10 @@ import { invalidateServerRepo, loadServerRepo } from './httpRepo.js'
 import { isServerMode } from './repo.js'
 import { applyPlanLayer } from './serialize.js'
 import { normalizeOrders } from '@/purchase/validate.js'
+import { getConfig, refreshProfiles } from '@/stocking/persistence'
+import { refreshManualSkus } from '@/stocking/manual'
+import { refreshHiddenSkus } from '@/stocking/hidden'
+import { refreshSettings } from '@/purchase/persistence'
 
 // 服务端实时同步：别人改了之后，SSE 推一条事件过来，这里重新拉一次 bootstrap，
 // 把计划（行上的 planned）与订单（整份文档）替换成本机状态。
@@ -46,6 +50,26 @@ export function applyServerSnapshot(data, stores) {
 
   const document = data.documents?.purchaseOrders
   if (document) purchase.orders = normalizeOrders(document, { keepBlankEntries: true })
+
+  applyServerSettings(stores)
+}
+
+/** 配置类：备货方案 / 手动清单 / 屏蔽清单 / 下单设置，整份覆盖（后写覆盖） */
+function applyServerSettings(stores) {
+  const { stocking, purchase } = stores ?? {}
+
+  // 四份设置都是「整份文档」，model 层有模块级缓存，必须先失效再读
+  const profiles = refreshProfiles()
+  const manual = refreshManualSkus(getConfig())
+  const hidden = refreshHiddenSkus()
+  const settings = refreshSettings()
+
+  if (stocking) {
+    stocking.profileFile = profiles
+    stocking.manual = manual
+    stocking.hidden = hidden
+  }
+  if (purchase) purchase.settings = settings
 }
 
 export async function syncFromServer(stores = targets) {

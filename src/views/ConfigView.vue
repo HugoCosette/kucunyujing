@@ -345,6 +345,19 @@ function scheduleDistribution() {
 watch(configDraft, scheduleDistribution, { deep: true })
 scheduleDistribution()
 
+// 别人改了配置（SSE 推过来）：自己没有未保存的修改就跟着换；有修改则保留草稿，避免吞掉手上的编辑。
+watch(
+  () => stockingStore.config,
+  (next, previous) => {
+    const wasClean =
+      JSON.stringify(configDraft.value) === JSON.stringify(normalizeConfig(previous))
+    if (!wasClean) return
+    configDraft.value = normalizeConfig(next)
+    draftVersion.value += 1
+    clearHistory()
+  },
+)
+
 onBeforeUnmount(() => {
   if (distributionTimer) clearTimeout(distributionTimer)
   if (historyTimer) clearTimeout(historyTimer)
