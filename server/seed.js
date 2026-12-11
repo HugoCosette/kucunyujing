@@ -39,6 +39,62 @@ function copyFile(from, to) {
 }
 
 /** 把 server/seed/ 装进当前工作区；不是空库就跳过（绝不覆盖使用中的数据） */
+/** 只装湖（种子湖 + 索引 + 忽略基线），不动快照。
+ *  口径：销售明细湖最原始的状态就是「种子湖 + 忽略列表」，任何时候都不要空。 */
+export function installSeedLake(workspaceId = env.workspaceId) {
+  if (!seedAvailable()) return { installed: false, reason: 'no-seed' }
+  const meta = JSON.parse(fs.readFileSync(seedMetaPath(), 'utf8'))
+  const at = meta.capturedAt || nowIso()
+
+  const shards = []
+  for (const shard of meta.shards ?? []) {
+    const rel = path.join('ledger', `${shard.month}.json.gz`)
+    copyFile(path.join(SEED_DIR, 'ledger', `${shard.month}.json.gz`), path.join(env.dataDir, rel))
+    shards.push({ ...shard, filePath: rel })
+  }
+
+  transaction(() => {
+    for (const shard of shards) {
+      db.prepare(
+        `INSERT OR REPLACE INTO ledger_shards (workspace_id, month, file_path, row_count, days_json, min_day, max_day, bytes, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run(
+        workspaceId,
+        shard.month,
+        shard.filePath,
+        shard.rowCount ?? 0,
+        JSON.stringify(shard.days ?? []),
+        shard.minDay ?? '',
+        shard.maxDay ?? '',
+        shard.bytes ?? 0,
+        at,
+      )
+    }
+    db.prepare(
+      `INSERT OR REPLACE INTO documents (workspace_id, key, value_json, revision, updated_at, updated_by)
+       VALUES (?, 'salesLedgerIndex', ?, 1, ?, 'seed')`,
+    ).run(
+      workspaceId,
+      JSON.stringify({
+        version: 1,
+        updatedAt: at,
+        entries: shards.map((shard) => ({
+          month: shard.month,
+          rowCount: shard.rowCount ?? 0,
+          days: shard.days ?? [],
+          minDay: shard.minDay ?? '',
+          maxDay: shard.maxDay ?? '',
+          bytes: shard.bytes ?? 0,
+          updatedAt: at,
+        })),
+      }),
+      at,
+    )
+  })
+
+  return { installed: true, months: shards.length }
+}
+
 export function installSeed(workspaceId = env.workspaceId) {
   if (!seedAvailable()) return { installed: false, reason: 'no-seed' }
   // 只装一次：装过 / 被人为清空过都记在 documents.seedState，重启不再装回来

@@ -1,6 +1,7 @@
 import { computed, ref, shallowRef } from 'vue'
 import { defineStore } from 'pinia'
 import { initialInventoryItems } from '@/data/inventoryItems'
+import { isServerMode } from '@/data/repo'
 import { applyPlanLayer } from '@/data/serialize'
 import { HEAT_FACTOR_FIELDS } from '@/data/quantityFields'
 import { composeProductColorSkuId } from '@/utils/inventory'
@@ -213,7 +214,7 @@ function createInventoryState() {
   primedState = null
 
   const primedItems = primed?.inventoryItems ?? null
-  const baseItems = primedItems ?? initialInventoryItems.map(withDemoSourceFields)
+  const baseItems = primedItems ?? (isServerMode ? [] : initialInventoryItems.map(withDemoSourceFields))
   // 需安排 / 撤销快照按 skuId 挂回行上：行 id 会随导入重排，不能用 id 存。
   const plan = primed?.planLayer
     ? applyPlanLayer(baseItems, primed.planLayer)
@@ -222,7 +223,8 @@ function createInventoryState() {
   const inventoryItems = ref(baseItems)
   // 事实层还是演示种子（还没导入过总表）：导入报表据此把第一次导入记成「建立基线」，
   // 而不是把整表铺成「新增」。
-  const factIsDemo = ref(!primedItems)
+  // server 模式永远不显示演示数据：没有快照就是空表，等人导入 
+  const factIsDemo = ref(!primedItems && !isServerMode)
   // 数据日 / 已结算数据日（YYYY-MM-DD）：由导入的数据决定，同一天重复导入不重复结算。
   const dataDate = shallowRef(primed?.importState?.dataDate ?? '')
   const settledDataDate = shallowRef(primed?.importState?.settledDataDate ?? '')
