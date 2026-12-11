@@ -1,0 +1,31 @@
+[Unit]
+Description=Kucun server (备货决策系统)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=kucun
+Group=kucun
+WorkingDirectory=/opt/kucun/app/server
+EnvironmentFile=/opt/kucun/app/server/.env
+# node:sqlite 需要 Node >= 24；--max-old-space-size 给 2C 机器留余量
+ExecStart=/usr/bin/node --disable-warning=ExperimentalWarning --max-old-space-size=1024 /opt/kucun/app/server/index.js
+Restart=always
+RestartSec=3
+KillSignal=SIGTERM
+TimeoutStopSec=20
+
+# 基本加固：只写 /opt/kucun
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/kucun
+
+# 日志进 journald（journalctl -u kucun -f 查看）
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

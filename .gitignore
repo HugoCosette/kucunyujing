@@ -64,3 +64,6 @@ src/purchase/orders.dev.json
 *.7z
 docs/测试数据/**/*.xlsx
 docs/测试数据/**/*.xls
+
+# 部署包产物
+deploy/out/
