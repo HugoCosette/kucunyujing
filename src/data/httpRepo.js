@@ -5,6 +5,7 @@ export {
   DOC_KEY_IMPORT_DIFF,
   DOC_KEY_IMPORT_STATE,
   DOC_KEY_ORDERS,
+  DOC_KEY_SALES_LEDGER_HOLIDAYS,
   DOC_KEY_SALES_LEDGER_IGNORE,
   DOC_KEY_SALES_LEDGER_INDEX,
   DOC_KEY_SPLIT_SOURCE_SNAPSHOT,
@@ -33,6 +34,8 @@ const WRITABLE_DOCS = new Set(
   Object.values(SETTING_DOC_KEYS).concat([
     'cleaningDictionary',
     'salesLedgerIgnore',
+    'salesLedgerIndex',
+    'salesLedgerHolidays',
     'splitSourceSnapshot',
     'importDiff',
   ]),
@@ -252,8 +255,12 @@ export async function setActiveSnapshot(id) {
   return true
 }
 
-export async function deleteSnapshot(id) {
-  const result = await requestJson(`/snapshots/${encodeURIComponent(id)}`, { method: 'DELETE' })
+export async function deleteSnapshot(id, password = '') {
+  const result = await requestJson(`/snapshots/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ password }),
+  })
   invalidateServerRepo()
   return result
 }
@@ -292,8 +299,12 @@ export async function readSnapshot(id) {
 }
 
 
-export async function clearAll() {
-  await requestJson('/workspace/reset', { method: 'POST' })
+export async function clearAll(password = '') {
+  await requestJson('/workspace/reset', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ password }),
+  })
   invalidateServerRepo()
 }
 

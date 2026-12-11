@@ -239,6 +239,8 @@ console.log('销售日历')
 // —— 2. 并入 / 幂等 / 忽略自愈 ——
 console.log('\n并入与忽略')
 {
+  // 本段只验「手动忽略」：先把节假日清单置空（默认值只在新库 / 没配过时生效）
+  await coverageMod.writeHolidayRanges([])
   await mergeDays(['2026-11-30', '2026-12-01'])
   let summary = await ledger.readSalesLedgerSummary()
   same('首次并入 · 行数', summary.rowCount, 6)
@@ -265,6 +267,18 @@ console.log('\n并入与忽略')
   same('网格起点之前的忽略被清理、窗口外的过去天留住', coverage.ignoreDays, ['2025-12-05', '2026-11-28'])
   same('覆盖窗口外的忽略也能上色', coverage.dayStatus.find((item) => item.day === '2025-12-05').state, 'ignored')
   await ledger.addSalesLedgerIgnore([])
+
+  // 节假日 = 批量忽略的另一条来源：清单里有的段没数据就自动蓝，有数据的段自动失效
+  await coverageMod.writeHolidayRanges([{ from: '2026-11-27', to: '2026-11-28', label: '测试停产' }])
+  coverage = await coverageMod.refreshSalesCoverage({ systemDay: SYSTEM_DAY })
+  same('节假日段自动忽略', coverage.dayStatus.find((item) => item.day === '2026-11-27').state, 'ignored')
+  same('默认春节不再生效（清单已被替换）', coverage.ignoreDays.includes('2026-02-11'), false)
+  await mergeDays(['2026-11-27'])
+  coverage = await coverageMod.refreshSalesCoverage({ systemDay: SYSTEM_DAY })
+  same('节假日那天有数据 → 仍按有数据', coverage.dayStatus.find((item) => item.day === '2026-11-27').state, 'data')
+  await coverageMod.writeHolidayRanges([{ from: '2026-02-11', to: '2026-02-24', label: '春节停产' }])
+  await ledger.clearSalesLedger()
+  await coverageMod.writeHolidayRanges([])
 }
 
 // —— 3. 存储窗口 16 个月 ——

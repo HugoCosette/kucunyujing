@@ -31,7 +31,7 @@ function ensureDir(dir) {
 }
 
 /** 写文件：临时文件 → fsync → rename，失败时清掉临时文件 */
-function writeFileAtomic(target, bytes) {
+export function writeFileAtomic(target, bytes) {
   ensureDir(path.dirname(target))
   const tmp = `${target}.${process.pid}.${Date.now()}.tmp`
   const fd = fs.openSync(tmp, 'w')
@@ -131,7 +131,7 @@ function rowDay(row) {
   return String(row?.做账日期 ?? row?.dataDay ?? '').slice(0, 10)
 }
 
-function summarizeRows(rows) {
+export function summarizeRows(rows) {
   const days = new Set()
   let minDay = ''
   let maxDay = ''

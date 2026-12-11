@@ -166,6 +166,8 @@ export function resetWorkspace({ userId = null, userName = '', workspaceId = env
     db.prepare('DELETE FROM order_drafts WHERE workspace_id = ?').run(workspaceId)
     db.prepare('DELETE FROM plans WHERE workspace_id = ?').run(workspaceId)
     db.prepare('DELETE FROM plan_undo WHERE workspace_id = ?').run(workspaceId)
+    db.prepare('DELETE FROM manual_skus WHERE workspace_id = ?').run(workspaceId)
+    db.prepare('DELETE FROM batch_counters WHERE workspace_id = ?').run(workspaceId)
     db.prepare('DELETE FROM documents WHERE workspace_id = ?').run(workspaceId)
     db.prepare('DELETE FROM snapshots WHERE workspace_id = ?').run(workspaceId)
     db.prepare('DELETE FROM ledger_shards WHERE workspace_id = ?').run(workspaceId)

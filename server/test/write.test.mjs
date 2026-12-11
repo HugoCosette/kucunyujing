@@ -23,9 +23,10 @@ ensureDirs()
 ensureWorkspace()
 
 const now = nowIso()
+const PASSWORD = 'correct-horse-battery'
 db.prepare(
   'INSERT INTO users (id, username, display_name, password_hash, role, enabled, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 1, ?, ?)',
-).run(newId('usr'), 'admin', '管理员', hashPassword('correct-horse-battery'), 'admin', now, now)
+).run(newId('usr'), 'admin', '管理员', hashPassword(PASSWORD), 'admin', now, now)
 // 业务日固定成 2026-12-01，订单时间戳必须落在这一天
 writeDocument('importState', {
   dataDate: '2026-11-30',
@@ -51,7 +52,7 @@ test.before(async () => {
     method: 'POST',
     url: '/api/v1/auth/login',
     headers: { origin: 'http://localhost:5173' },
-    payload: { username: 'admin', password: 'correct-horse-battery' },
+    payload: { username: 'admin', password: PASSWORD },
   })
   cookie = String(login.headers['set-cookie']).split(';')[0]
 })
@@ -210,31 +211,72 @@ test('文档白名单：允许的 key 能写，其它 403', async () => {
   assert.equal(denied.status, 403)
 })
 
-test('物理删除订单与整批删除', async () => {
+test('物理删除订单与整批删除（必须重输密码）', async () => {
   const second = db.prepare('SELECT id, batch_id FROM orders ORDER BY submitted_at DESC LIMIT 1').get()
-  const removed = await call('DELETE', `/api/v1/orders/${second.id}`)
+
+  const noPassword = await call('DELETE', `/api/v1/orders/${second.id}`)
+  assert.equal(noPassword.status, 428)
+  assert.equal(noPassword.body.error.code, 'PASSWORD_REQUIRED')
+
+  const wrong = await call('DELETE', `/api/v1/orders/${second.id}`, { password: 'nope-nope-nope' })
+  assert.equal(wrong.status, 403)
+  assert.equal(wrong.body.error.code, 'PASSWORD_INVALID')
+  assert.ok(
+    db.prepare("select count(*) c from audit_log where action = 'danger.password_failed'").get().c >= 1,
+    '密码错误要留痕',
+  )
+
+  const removed = await call('DELETE', `/api/v1/orders/${second.id}`, { password: PASSWORD })
   assert.equal(removed.status, 200)
 
-  const batch = await call('DELETE', `/api/v1/order-batches/${second.batch_id}`)
+  const batch = await call('DELETE', `/api/v1/order-batches/${second.batch_id}`, { password: PASSWORD })
   assert.equal(batch.status, 200)
   assert.equal(batch.body.removed, 0, '那张单已被单张删除')
 })
 
-test('清空工作区：业务数据清空，账号保留，factVersion 抬一位', async () => {
+test('下单历史按日窗口与状态筛选', async () => {
+  const all = await call('GET', '/api/v1/orders')
+  assert.equal(all.status, 200)
+  assert.ok(Array.isArray(all.body.orders))
+
+  const inside = await call('GET', '/api/v1/orders?from=2026-12-01&to=2026-12-01')
+  assert.equal(inside.status, 200)
+  assert.equal(inside.body.scoped, true)
+  for (const order of inside.body.orders) {
+    assert.equal(order.submittedAt.slice(0, 10), '2026-12-01')
+  }
+
+  const outside = await call('GET', '/api/v1/orders?from=2020-01-01&to=2020-01-31')
+  assert.deepEqual(outside.body.orders, [])
+
+  const cancelled = await call('GET', '/api/v1/orders?status=cancelled')
+  for (const order of cancelled.body.orders) assert.equal(order.status, 'cancelled')
+})
+
+test('清空工作区：必须重输密码；业务数据清空，账号保留，factVersion 抬一位', async () => {
   // 先造点业务数据（订单/计划/文档都在前面的用例里已经有了）
   assert.ok(db.prepare('select count(*) c from orders').get().c >= 0)
   const before = db.prepare('select fact_version from workspaces where id = ?').get('default').fact_version
+
+  const noPassword = await app.inject({
+    method: 'POST',
+    url: '/api/v1/workspace/reset',
+    headers: { cookie, origin: 'http://localhost:5173' },
+  })
+  assert.equal(noPassword.statusCode, 428, noPassword.body)
 
   const res = await app.inject({
     method: 'POST',
     url: '/api/v1/workspace/reset',
     headers: { cookie, origin: 'http://localhost:5173' },
+    payload: { password: PASSWORD },
   })
   assert.equal(res.statusCode, 200, res.body)
 
   assert.equal(db.prepare('select count(*) c from orders').get().c, 0)
   assert.equal(db.prepare('select count(*) c from order_drafts').get().c, 0)
   assert.equal(db.prepare('select count(*) c from plans').get().c, 0)
+  assert.equal(db.prepare('select count(*) c from manual_skus').get().c, 0, '手工层也要清空')
   assert.equal(db.prepare('select count(*) c from users').get().c, 1, '账号必须保留')
     // 清空 = 真清空（种子只在首次空库启动时装一次）
   assert.equal(db.prepare('select count(*) c from snapshots').get().c, 1, '清空后只剩种子快照')

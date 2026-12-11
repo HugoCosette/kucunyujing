@@ -7,6 +7,8 @@ import ConfigView from '../views/ConfigView.vue'
 import PurchaseOrderView from '../views/PurchaseOrderView.vue'
 import HiddenSkusView from '../views/HiddenSkusView.vue'
 import LoginView from '../views/LoginView.vue'
+import AuditLogView from '../views/AuditLogView.vue'
+import UsersView from '../views/UsersView.vue'
 import { isServerMode } from '@/data/repo'
 import { isLoggedIn } from '@/data/session'
 import { MAIN_PANEL } from '@/data/panels'
@@ -74,12 +76,30 @@ const router = createRouter({
       name: MAIN_PANEL.hiddenRouteName,
       component: HiddenSkusView,
     },
+    {
+      // 操作历史（审计）：只读、可导出，不能删
+      path: MAIN_PANEL.auditPath,
+      name: MAIN_PANEL.auditRouteName,
+      component: AuditLogView,
+      meta: { serverOnly: true },
+    },
+    {
+      // 账号管理：建号 / 改名 / 重置密码 / 停用启用
+      path: MAIN_PANEL.usersPath,
+      name: MAIN_PANEL.usersRouteName,
+      component: UsersView,
+      meta: { serverOnly: true },
+    },
   ],
 })
 
 // 服务端模式必须登录；本机模式（单机版 / 开发降级）永远放行，行为与改造前一致。
 router.beforeEach((to) => {
-  if (!isServerMode) return true
+  if (!isServerMode) {
+    // 本机模式没有账号与审计：这两个页面直接回主面板，深链也不会白屏
+    if (to.meta?.serverOnly) return { path: MAIN_PANEL.path }
+    return true
+  }
   if (to.name === 'login') return isLoggedIn() ? { path: MAIN_PANEL.path } : true
   if (!isLoggedIn()) {
     return { name: 'login', query: to.fullPath === MAIN_PANEL.path ? {} : { redirect: to.fullPath } }

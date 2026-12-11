@@ -28,6 +28,10 @@ export const DOC_KEY_SALES_LEDGER_INDEX = 'salesLedgerIndex'
 // 不进清洗引擎、不从统计窗口里剔除，有数据的天自动失效。
 export const DOC_KEY_SALES_LEDGER_IGNORE = 'salesLedgerIgnore'
 
+// 节假日清单：连续停产（春节等）没出库是正常的，按「自动忽略」处理（只压提醒）。
+// 可在「销售明细湖 → 节假日」维护；没配过时用代码里的默认值。
+export const DOC_KEY_SALES_LEDGER_HOLIDAYS = 'salesLedgerHolidays'
+
 // 分表快照：正常导入成功后把「库存结存 / 欠货 / 生产排单」的原始行留一份，
 // 补导（只有历史明细、没有当天分表）时用它凑齐 5 张表的输入重跑引擎。
 export const DOC_KEY_SPLIT_SOURCE_SNAPSHOT = 'splitSourceSnapshot'

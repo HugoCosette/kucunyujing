@@ -12,6 +12,7 @@ import { loadSeedMeta } from '@/data/salesLedgerSeed'
 import { debugMode } from '@/data/debugMode'
 import SalesLedgerHeat from '@/components/SalesLedgerHeat.vue'
 import SalesLedgerStorageDialog from '@/components/SalesLedgerStorageDialog.vue'
+import SalesHolidayDialog from '@/components/SalesHolidayDialog.vue'
 
 // 销售明细湖子面板：一块只读状态条 + 一张「销售日历」+ 一个补导入口。
 // 日历本身就是操作面：点白格＝忽略这天，点蓝格＝恢复提醒，按住拖动＝整段切换；
@@ -32,6 +33,7 @@ const isSeedOnly = computed(() => {
 const { progress, backfill } = useSalesLedgerBackfill()
 const fileInput = ref(null)
 const storageVisible = ref(false)
+const holidayVisible = ref(false)
 
 // 日历 hover 读数：格子里没有日号了，靠这一行把「哪一天 · 什么情况」读出来
 const hovered = ref(null)
@@ -330,6 +332,9 @@ onBeforeUnmount(() => {
         >
           导出明细
         </button>
+        <button type="button" class="btn btn--text btn--sm" @click="holidayVisible = true">
+          节假日
+        </button>
         <button type="button" class="btn btn--text btn--sm" @click="storageVisible = true">
           清理存储
         </button>
@@ -349,6 +354,7 @@ onBeforeUnmount(() => {
     </div>
 
     <SalesLedgerStorageDialog v-model="storageVisible" />
+    <SalesHolidayDialog v-model="holidayVisible" />
 
     <!-- 导出：先选月份范围，再在 Worker 里生成 xlsx -->
     <ElDialog

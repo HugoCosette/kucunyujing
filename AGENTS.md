@@ -50,6 +50,8 @@
    | 销售明细湖（累积 / 回放 / 只收数据日及以前 / 存 16 算 13 / 销售日历与忽略 / 数据日回退防护） | `src/data/salesLedger.js`、`src/data/salesCoverage.js`、`src/data/debugMode.js`（引擎侧是 `engine.mjs` 的 `ledger` 适配器 + `resolveLedgerCutoff` / `resolveActiveWindow`） | [销售明细湖.md](./docs/specs/销售明细湖.md) |
    | 内置明细湖种子 + 缺出码率面板（四档分类 / 面板只列缺系数 / 导出可回导 / 增量补字典 / 出码率写入后重算） | `src/data/salesLedgerSeed.js`、`src/utils/dictDiff.js`、`src/utils/dictionaryPatch.js`、`src/composables/useDictionaryRateWrite.js` | [销售明细湖.md](./docs/specs/销售明细湖.md) 口径 17–18 |
    | 导入后「SKU 数据变动」（生产中 → 进仓 / 昨日已下单 → 生产中 / →作废） | `src/data/importDiff.js`、`src/data/productionDiff.js` | [前端视图与交互.md](./docs/specs/前端视图与交互.md) 口径 11 |
+   | 操作历史（审计读写） | `server/audit.js` + `src/views/AuditLogView.vue` | [需求文档2.0](./docs/需求文档/需求文档2.0服务器版本改造.md) §3.13 |
+   | 危险操作二次确认 | `server/danger.js` + `src/utils/dangerConfirm.js` | 同上 §3.7 |
 
 3. **主面板只有「需安排」可编辑**（另有采购下单页的分订单数量、紧急补货弹窗的数量）。品名 / 颜色 / 库存 / 销量这类导入值一律纯文本只读，不要改回 `ElInput` / `ElInputNumber`；要改数据就重新导入或改源表。
 4. **缸只在采购下单生效**：主面板「需安排」与批量 / 紧急补货的默认量始终是 `getSuggestedPlanned()` 的精准公斤数，不做缸取整；一张分订单只用一种缸型，不拼缸。分订单一律按缸规则**先带值再让人改**：进 SKU 面板（`/purchase` 选中行，含主面板采纳 / 确认补货跳转后自动选中的那条）若还没有分订单，自动带出一张按缸规则换算的建议单（同一 SKU 只自动带一次，删掉不再补；只有人点选的行才自动带，筛选导致的自动回落不预填，否则一开「未下单」筛选会把整张清单连锁填满），点「添加分订单」也带默认值。破坏性动作不在弹窗里问：左列表每行的「撤销」与分订单末列的「删除」都是**就地两段确认**（首点变「确认撤销」/「确认删除」，再点才执行，点别处自动取消），`⋯` 菜单里的入口才用 `ElMessageBox`。
@@ -59,6 +61,7 @@
 8. **业务数据只经 `src/data/` 一层**：页面与 store 不直连 IndexedDB；`repo.js` 是七段契约（meta / documents / snapshots / ledger / settings / storage / events），只有 `indexedDbRepo.js` 可以 import `db.js`。设置类（下单设置 / 备货方案 / 手动清单 / 屏蔽清单）仍存 localStorage，但一律走 `repo.settings`，**不要再加开发态写回 `src/*.json`**，也不要挪进 IndexedDB。
 9. **不重复造第二份**：列表页不新增第二套表头（下单历史是单表头 + 批次分组带）；待下单列表直接由需安排（`planned > 0`）派生、采购状态组「已下单 / 已到仓」由在途判据得出；SKU 弹窗主面板与销售表共用；新页面导出用 `src/utils/xlsxWrite.js` 的 `saveWorkbook()`。
 10. **改口径必须同步文档**：改清洗字段 / 单位 → 数据清洗规则.md；改模式 / 系数 / 评分 → 模式与系数设置.md；改下单 / 缸 / 到货 → 采购下单流程.md；改导入 / 持久化 / 种子 → 数据持久化方案.md；改面板交互 → 前端视图与交互.md。改清洗或模式口径时**提醒用户核对模式区间、系数与预警**。
+11. **服务端模式是正式形态**：线上 `8.166.117.48` 跑 `server` 分支（Fastify + SQLite + 文件，见 [需求文档2.0](./docs/需求文档/需求文档2.0服务器版本改造.md)）。只有 `local`（单机 / 降级）与 `server` 两种模式，**不要给同一件事写两套口径**：业务计算永远在浏览器（`tools/cleaning` + `src/stocking`），服务端只做存储 / 鉴权 / 发号 / 原子提交 / 广播。危险操作（清空、删快照、删单、删批次、恢复备份）必须 `requireDangerPassword` + 前端 `confirmDanger`，写操作一律过 `audit()`；「操作历史」页只读可导出，**不许加删除入口**。
 
 ## 2. 目录地图
 

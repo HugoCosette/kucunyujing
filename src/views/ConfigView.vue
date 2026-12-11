@@ -45,6 +45,7 @@ import {
   validateConfig,
 } from '@/stocking'
 import { MAIN_PANEL } from '@/data/panels'
+import { isServerMode } from '@/data/repo'
 import { useInventoryStore } from '@/stores/inventory'
 import { useStockingConfigStore } from '@/stores/stocking'
 
@@ -1223,7 +1224,7 @@ function handleProfileMenu(command) {
     <div v-else class="config-bar">
       <h1 class="config-bar__title">{{ configLabel }}</h1>
       <span class="config-bar__domain">数据存储</span>
-      <span class="state">本机 IndexedDB</span>
+      <span class="state">{{ isServerMode ? '服务端共享存储' : '本机 IndexedDB' }}</span>
       <div class="config-bar__end"></div>
     </div>
 
@@ -1336,7 +1337,7 @@ function handleProfileMenu(command) {
             :class="{ 'is-active': isStoragePanel }"
             @click="activePanel = 'data'"
           >
-            <span class="rail__title">本机数据存储</span>
+            <span class="rail__title">数据存储与备份</span>
             <span class="rail__meta">{{ inventoryItems.length }} 行</span>
           </button>
         </div>

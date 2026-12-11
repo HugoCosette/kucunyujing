@@ -73,10 +73,15 @@ async function rebuildIndex() {
   const records = await listLedgerShards()
   const entries = sortEntries((records ?? []).map(toEntry))
   if (entries.length) {
-    await writeDocument(DOC_KEY_SALES_LEDGER_INDEX, {
-      entries,
-      updatedAt: new Date().toISOString(),
-    })
+    try {
+      await writeDocument(DOC_KEY_SALES_LEDGER_INDEX, {
+        entries,
+        updatedAt: new Date().toISOString(),
+      })
+    } catch (error) {
+      // 回写失败不影响本次读取：索引是派生数据，下次再补写
+      console.warn('销售明细湖索引回写失败，本次先用内存里的清单', error)
+    }
   }
   return entries
 }

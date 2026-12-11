@@ -1,6 +1,8 @@
 import { shallowRef } from 'vue'
 import { addDaysToDateKey, localDateKey } from '@/utils/dayRange'
 import { businessDate } from '@/utils/businessClock'
+import { readDocument, writeDocument } from './repo.js'
+import { DOC_KEY_SALES_LEDGER_HOLIDAYS } from './repoKeys.js'
 import {
   LEDGER_ACTIVE_MONTHS,
   monthOfDay,
@@ -67,19 +69,58 @@ function toSegments(days) {
 
 /** 已知节假日：这些天没有出库很正常。没数据时自动按「已忽略（蓝）」处理，
  *  只压提醒、不进引擎、不改任何数字（与手动忽略同一语义）。
- *  目前写在代码里；步骤 6 会挪到「配置板块 → 销售日历」里可维护。 */
-export const HOLIDAY_RANGES = [{ from: '2026-02-11', to: '2026-02-24', label: '春节停产' }]
+ *  清单落库在 documents.salesLedgerHolidays，可在「销售明细湖 → 节假日」里维护；
+ *  这里是新库 / 还没改过时的默认值。 */
+export const DEFAULT_HOLIDAY_RANGES = [{ from: '2026-02-11', to: '2026-02-24', label: '春节停产' }]
 
-function holidayDaysIn(start, end) {
+/** 兼容旧引用（引擎 / 自检里按名字找过） */
+export const HOLIDAY_RANGES = DEFAULT_HOLIDAY_RANGES
+
+function holidayDaysIn(start, end, ranges) {
   const days = []
-  for (const range of HOLIDAY_RANGES) {
-    let day = range.from
-    while (day <= range.to) {
+  for (const range of Array.isArray(ranges) ? ranges : []) {
+    let day = range?.from
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(day ?? ''))) continue
+    const last = /^\d{4}-\d{2}-\d{2}$/.test(String(range?.to ?? '')) ? range.to : day
+    while (day <= last) {
       if (day >= start && day <= end) days.push(day)
       day = addDaysToDateKey(day, 1)
     }
   }
   return days
+}
+
+function normalizeHolidayRanges(ranges) {
+  const out = []
+  for (const range of Array.isArray(ranges) ? ranges : []) {
+    const from = String(range?.from ?? '').slice(0, 10)
+    const to = String(range?.to ?? from).slice(0, 10)
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to)) continue
+    out.push({
+      from: from <= to ? from : to,
+      to: from <= to ? to : from,
+      label: String(range?.label ?? '').trim() || '节假日',
+    })
+  }
+  return out.sort((left, right) => left.from.localeCompare(right.from))
+}
+
+/** 读节假日清单：没配过就用默认（春节） */
+export async function readHolidayRanges() {
+  try {
+    const document = await readDocument(DOC_KEY_SALES_LEDGER_HOLIDAYS)
+    if (Array.isArray(document?.ranges)) return normalizeHolidayRanges(document.ranges)
+  } catch (error) {
+    console.warn('读取节假日清单失败，先用默认值', error)
+  }
+  return DEFAULT_HOLIDAY_RANGES
+}
+
+/** 写节假日清单（整份替换）；写完记得 refreshSalesCoverage() */
+export async function writeHolidayRanges(ranges) {
+  const next = normalizeHolidayRanges(ranges)
+  await writeDocument(DOC_KEY_SALES_LEDGER_HOLIDAYS, { ranges: next })
+  return next
 }
 
 /**
@@ -96,6 +137,7 @@ export function buildSalesCoverage({
   ignoreDays = [],
   systemDay = localDateKey(),
   dataDate = '',
+  holidays = DEFAULT_HOLIDAY_RANGES,
 } = {}) {
   const { start, end } = coverageWindow(systemDay)
   const allDays = windowDays(start, end)
@@ -110,7 +152,10 @@ export function buildSalesCoverage({
   // 不再只留覆盖窗口内的：窗口外的过去天同样是「没数据」，点一下忽略也要能留住。
   // 节假日（春节）没数据时自动算忽略，免得每年都手动点一遍。
   const ignoredRaw = [
-    ...new Set([...(Array.isArray(ignoreDays) ? ignoreDays : []), ...holidayDaysIn(start, end)]),
+    ...new Set([
+      ...(Array.isArray(ignoreDays) ? ignoreDays : []),
+      ...holidayDaysIn(start, end, holidays),
+    ]),
   ]
     .filter((day) => day && day < systemDay && !dataDays.has(day))
     .sort()
@@ -213,12 +258,15 @@ export async function refreshSalesCoverage({ systemDay = localDateKey(), dataDat
   try {
     const summary = await readSalesLedgerSummary()
     const stored = await readSalesLedgerIgnore()
+    const holidays = await readHolidayRanges()
     const next = buildSalesCoverage({
       entries: summary.entries,
       ignoreDays: stored,
       systemDay,
       dataDate: resolvedDataDate,
+      holidays,
     })
+    next.holidays = holidays
     // 忽略清单自愈：滑出窗口的天、以及湖里已经有数据的天，都从落盘清单里去掉。
     if (next.ignoreDays.length !== stored.length) {
       await writeSalesLedgerIgnore(next.ignoreDays)

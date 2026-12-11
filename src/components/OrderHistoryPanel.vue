@@ -1,6 +1,6 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
-import { ElMessage, ElMessageBox, ElOption, ElSelect } from 'element-plus'
+import { ElMessage, ElOption, ElSelect } from 'element-plus'
 import { usePurchaseStore } from '@/stores/purchase'
 import {
   buildOrderHistory,
@@ -12,6 +12,9 @@ import {
 } from '@/purchase/history'
 import { exportOrderWorkbook } from '@/purchase/historyExport'
 import { businessMonthKey, businessTodayKey } from '@/utils/businessClock'
+import { confirmDanger } from '@/utils/dangerConfirm'
+import { fetchOrdersWindow } from '@/data/adminApi'
+import { isServerMode } from '@/data/repo'
 
 // 下单历史：标准订单列表的形制——单一表头 + 批次分组带 + 分订单行。
 // 分组带是一整条横带（不重复表头），点它整组收放；子行只有一套列，不再套第二张表。
@@ -30,7 +33,12 @@ const rangeEnd = ref('')
 const statusFilter = ref('active')
 const expandedKeys = ref(new Set())
 
-const history = computed(() => buildOrderHistory(purchaseStore.orders?.orders ?? []))
+// 服务端模式按日期窗口向服务端要数据：不把几年的流水都塞进浏览器。
+// 请求窗口两头各放宽一天，交给下面的 filterHistory 做严格裁剪（避免时区边界掉行）。
+const remoteOrders = ref(null)
+const remoteLoading = ref(false)
+const sourceOrders = computed(() => remoteOrders.value ?? purchaseStore.orders?.orders ?? [])
+const history = computed(() => buildOrderHistory(sourceOrders.value))
 
 function todayKey() {
   return businessTodayKey()
@@ -66,6 +74,44 @@ const dateLabel = computed(() => {
   if (from && to && from === to) return from
   return `${from || '最早'}~${to || '最新'}`
 })
+
+function shiftDay(day, amount) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(day ?? ''))) return ''
+  const [year, month, dateIndex] = String(day).split('-').map(Number)
+  const shifted = new Date(year, month - 1, dateIndex + amount)
+  const pad = (value) => String(value).padStart(2, '0')
+  return `${shifted.getFullYear()}-${pad(shifted.getMonth() + 1)}-${pad(shifted.getDate())}`
+}
+
+async function loadWindow() {
+  if (!isServerMode) return
+  const { from, to } = dateWindow.value
+  if (!from && !to) {
+    remoteOrders.value = null
+    return
+  }
+  remoteLoading.value = true
+  try {
+    const result = await fetchOrdersWindow({
+      from: from ? shiftDay(from, -1) : '',
+      to: to ? shiftDay(to, 1) : '',
+      status: 'all',
+    })
+    remoteOrders.value = Array.isArray(result.orders) ? result.orders : []
+  } catch (error) {
+    remoteOrders.value = null
+    ElMessage.error(`读取下单历史失败：${error?.message || error}`)
+  } finally {
+    remoteLoading.value = false
+  }
+}
+
+watch(dateWindow, () => void loadWindow(), { immediate: true, deep: true })
+// 别人下单 / 删除后 store 会整份换掉，窗口数据要跟着重取
+watch(
+  () => purchaseStore.orders,
+  () => void loadWindow(),
+)
 
 watch(dateScope, (scope) => {
   if (scope === 'month' && monthFilter.value === 'all') {
@@ -128,7 +174,7 @@ function stateTone(entry) {
 
 function ordersForBatch(batchId) {
   const key = String(batchId ?? '').trim()
-  return (purchaseStore.orders?.orders ?? []).filter(
+  return sourceOrders.value.filter(
     (order) => (String(order.batchId ?? '').trim() || String(order.id ?? '').trim()) === key,
   )
 }
@@ -159,44 +205,48 @@ function deletionImpact(orders) {
 }
 
 async function handleDeleteOrder(row) {
-  const order = (purchaseStore.orders?.orders ?? []).find((entry) => entry.id === row.id)
+  const order = sourceOrders.value.find((entry) => entry.id === row.id)
   if (!order) return
+  let password = ''
   try {
-    await ElMessageBox.confirm(
-      `确定永久删除「${row.product || row.skuId} ${row.color} · ${row.factoryName}」？\n${deletionImpact([order])}`,
-      '删除分订单',
-      { type: 'warning', confirmButtonText: '永久删除', cancelButtonText: '取消' },
-    )
+    password = await confirmDanger({
+      title: '删除分订单',
+      confirmButtonText: '永久删除',
+      message: `确定永久删除「${row.product || row.skuId} ${row.color} · ${row.factoryName}」？\n${deletionImpact([order])}`,
+    })
   } catch {
     return
   }
-  const removed = await purchaseStore.removeOrder(row.id)
+  const removed = await purchaseStore.removeOrder(row.id, password)
   if (!removed) {
     ElMessage.warning('该分订单已不存在')
     return
   }
   void purchaseStore.flushOrders()
+  void loadWindow()
   ElMessage.success('分订单及关联数据已删除')
 }
 
 async function handleDeleteBatch(batch) {
   const orders = ordersForBatch(batch.batchId)
   if (!orders.length) return
+  let password = ''
   try {
-    await ElMessageBox.confirm(
-      `确定永久删除批次「${batch.code}」及其全部 ${orders.length} 张分订单？\n${deletionImpact(orders)}\n同日剩余批次号会按现有流水重新顺排。`,
-      '删除总订单',
-      { type: 'warning', confirmButtonText: '永久删除整批', cancelButtonText: '取消' },
-    )
+    password = await confirmDanger({
+      title: '删除总订单',
+      confirmButtonText: '永久删除整批',
+      message: `确定永久删除批次「${batch.code}」及其全部 ${orders.length} 张分订单？\n${deletionImpact(orders)}\n同日剩余批次号会按现有流水重新顺排。`,
+    })
   } catch {
     return
   }
-  const removed = await purchaseStore.removeBatchOrders(batch.batchId)
+  const removed = await purchaseStore.removeBatchOrders(batch.batchId, password)
   if (!removed.length) {
     ElMessage.warning('该批次已不存在')
     return
   }
   void purchaseStore.flushOrders()
+  void loadWindow()
   ElMessage.success(`已删除批次及 ${removed.length} 张分订单`)
 }
 
@@ -253,6 +303,7 @@ function handleExport() {
         <ElOption label="已作废" value="cancelled" />
         <ElOption label="全部状态" value="all" />
       </ElSelect>
+      <span v-if="remoteLoading" class="history-loading">正在读取所选日期…</span>
       <span class="toolbar__end history-actions">
         <button type="button" class="btn btn--text btn--sm" :disabled="!batches.length" @click="toggleAll">
           {{ allExpanded ? '收起全部' : '展开全部' }}
@@ -468,6 +519,11 @@ function handleExport() {
   align-items: center;
   gap: 8px;
   white-space: nowrap;
+}
+
+.history-loading {
+  color: var(--industrial-muted);
+  font-size: 12.5px;
 }
 
 .history-action-cell {

@@ -4,8 +4,13 @@
 // 高亮按路径前缀判定：子面板（如 /purchase/history）也要让「采购下单」保持选中。
 import { useRoute } from 'vue-router'
 import { mainNavEntries, utilityNavEntries } from '@/data/panels'
+import { isServerMode } from '@/data/repo'
+import UserMenu from '@/components/UserMenu.vue'
 
 const route = useRoute()
+
+// 操作历史 / 账号管理只在服务端模式有意义（本机模式没有账号与审计）
+const utilityEntries = utilityNavEntries.filter((entry) => !entry.serverOnly || isServerMode)
 
 function isActive(entry) {
   const path = route.path
@@ -30,7 +35,7 @@ function isActive(entry) {
 
     <div class="page-navigation-group page-navigation-group--utility">
       <RouterLink
-        v-for="entry in utilityNavEntries"
+        v-for="entry in utilityEntries"
         :key="entry.key"
         :to="entry.path"
         class="page-navigation-link page-navigation-link--utility"
@@ -38,6 +43,7 @@ function isActive(entry) {
       >
         {{ entry.label }}
       </RouterLink>
+      <UserMenu v-if="isServerMode" />
     </div>
   </nav>
 </template>

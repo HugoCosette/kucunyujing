@@ -331,13 +331,13 @@ export const usePurchaseStore = defineStore('purchase', () => {
     return { order: cancelled[0], quantity: cancelled[0].quantity }
   }
 
-  // 下单历史的物理删除：整张订单连同 receipts / revisions 一起移除。
-  async function removeOrder(orderId) {
+  // 下单历史的物理删除：整张订单连同 receipts / revisions 一起移除。服务端要重输密码。
+  async function removeOrder(orderId, password = '') {
     const target = orders.value.orders.find((order) => order.id === orderId)
     if (!target) return null
     if (isServerMode) {
       try {
-        await ordersApi.deleteOrder(orderId)
+        await ordersApi.deleteOrder(orderId, password)
       } catch (error) {
         reportServerFailure('删除订单', error)
         return null
@@ -351,7 +351,7 @@ export const usePurchaseStore = defineStore('purchase', () => {
   }
 
   // 批次删除按 batchId 删除全部分订单，不受历史页当前筛选结果影响。
-  async function removeBatchOrders(batchId) {
+  async function removeBatchOrders(batchId, password = '') {
     const key = String(batchId ?? '').trim()
     if (!key) return []
     const removed = orders.value.orders.filter(
@@ -360,7 +360,7 @@ export const usePurchaseStore = defineStore('purchase', () => {
     if (!removed.length) return []
     if (isServerMode) {
       try {
-        await ordersApi.deleteBatch(key)
+        await ordersApi.deleteBatch(key, password)
       } catch (error) {
         reportServerFailure('删除批次', error)
         return []

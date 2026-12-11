@@ -105,6 +105,29 @@ export function listOrders(workspaceId = env.workspaceId) {
     .map(composeOrder)
 }
 
+/**
+ * 按「本地日窗口 + 状态」取订单：下单历史不再把全部流水拉进浏览器。
+ * 日窗口按 submitted_at 的日期前缀比较（服务端写的是业务日墙钟，前缀就是业务日）。
+ */
+export function queryOrders({ from = '', to = '', status = 'all', workspaceId = env.workspaceId } = {}) {
+  const where = ['workspace_id = ?']
+  const params = [workspaceId]
+  if (/^\d{4}-\d{2}-\d{2}$/.test(from)) {
+    where.push('substr(submitted_at, 1, 10) >= ?')
+    params.push(from)
+  }
+  if (/^\d{4}-\d{2}-\d{2}$/.test(to)) {
+    where.push('substr(submitted_at, 1, 10) <= ?')
+    params.push(to)
+  }
+  if (status === 'active') where.push("status != 'cancelled'")
+  if (status === 'cancelled') where.push("status = 'cancelled'")
+  const rows = db
+    .prepare(`SELECT * FROM orders WHERE ${where.join(' AND ')} ORDER BY submitted_at, id`)
+    .all(...params)
+  return rows.map(composeOrder)
+}
+
 export function readDrafts(workspaceId = env.workspaceId) {
   const drafts = {}
   for (const row of db

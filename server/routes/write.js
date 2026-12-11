@@ -6,10 +6,12 @@ import {
   listOrders,
   patchOrder,
   patchReceipt,
+  queryOrders,
   setDraft,
   submitBatch,
 } from '../orders.js'
 import { requireAuth } from '../auth.js'
+import { requireDangerPassword } from '../danger.js'
 import { removeManualSku, upsertManualSku } from '../manualSkus.js'
 import { publish } from '../events.js'
 import { applyPlans, undoPlan } from '../plans.js'
@@ -27,6 +29,10 @@ const DOC_WHITELIST = new Set([
   'purchaseSettings',
   'cleaningDictionary',
   'salesLedgerIgnore',
+  // 湖索引是派生数据（客户端重建后要能落库），允许客户端写
+  'salesLedgerIndex',
+  // 节假日清单（自动忽略的连续停产段）
+  'salesLedgerHolidays',
   // 分表原始行：补导时凑齐 5 张表用，不参与计算，允许单独写
   'splitSourceSnapshot',
   // 导入变动报表：客户端算完直接存，丢了只影响「数据变动」面板
@@ -207,8 +213,9 @@ export default async function writeRoutes(app) {
     return { order }
   })
 
-  // ---- 物理删除（危险操作，界面要二次确认）----
+  // ---- 物理删除（危险操作：必须重输当前账号密码）----
   app.delete('/orders/:id', async (request) => {
+    requireDangerPassword(request, 'order.delete')
     const { userId, userName, ip } = actor(request)
     const result = deleteOrder(request.params.id)
     publish('orders', { by: userName, orderIds: [result.id] })
@@ -224,6 +231,7 @@ export default async function writeRoutes(app) {
   })
 
   app.delete('/order-batches/:batchId', async (request) => {
+    requireDangerPassword(request, 'order.batch.delete')
     const { userId, userName, ip } = actor(request)
     const result = deleteBatch(request.params.batchId)
     publish('orders', { by: userName, batchId: result.batchId })
@@ -254,7 +262,16 @@ export default async function writeRoutes(app) {
     return { key, value }
   })
 
-  app.get('/orders', async () => ({ orders: listOrders(), serverTime: new Date().toISOString() }))
+  app.get('/orders', async (request) => {
+    const query = request.query ?? {}
+    const from = String(query.from ?? '')
+    const to = String(query.to ?? '')
+    const status = String(query.status ?? 'all')
+    // 不带 from/to 时保持老行为（全量）：bootstrap 之外的调用方还靠它
+    const scoped = Boolean(from || to || status !== 'all')
+    const orders = scoped ? queryOrders({ from, to, status }) : listOrders()
+    return { orders, serverTime: new Date().toISOString(), scoped }
+  })
 
   // 手工层：手动添加的 SKU 按 skuId 单独存，导入与切快照都不受影响
   app.post('/manual-skus', async (request) => {
@@ -304,8 +321,9 @@ export default async function writeRoutes(app) {
     return result
   })
 
-  // 删除快照（内置种子与正在用的会被跳过，不报错）
+  // 删除快照（内置种子与正在用的会被跳过，不报错；危险操作要重输密码）
   app.delete('/snapshots/:id', async (request) => {
+    requireDangerPassword(request, 'snapshot.delete')
     const { userId, userName } = actor(request)
     const result = deleteSnapshot(request.params.id)
     if (result.deleted) {
@@ -316,6 +334,7 @@ export default async function writeRoutes(app) {
 
   // 清空工作区（共享数据）：账号与会话保留，所有客户端会被 fact 事件带着重新拉一次
   app.post('/workspace/reset', async (request) => {
+    requireDangerPassword(request, 'workspace.reset')
     const { userId, userName } = actor(request)
     const result = resetWorkspace({ userId, userName })
     // 清空 = 事实层清空（不留快照记录）+ 湖回到「种子湖」：湖任何时候都不为空

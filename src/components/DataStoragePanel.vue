@@ -13,6 +13,8 @@ import {
 import { clearLocalData, exportAllData, importAllData } from '@/data/transfer'
 import { isServerMode } from '@/data/repo'
 import { readSalesLedgerSummary } from '@/data/salesLedger'
+import { downloadServerBackup, restoreServerBackup } from '@/data/adminApi'
+import { confirmDanger } from '@/utils/dangerConfirm'
 
 // 「登录即可看」= 打开页面就是上次的库存 + 需安排 + 订单，不再需要导入。
 // 这一页只做透明度与兜底：占用多少、什么时候导入的、导出一份留底、彻底清空。
@@ -71,6 +73,7 @@ async function loadLedgerSummary() {
 }
 
 const statusText = computed(() => {
+  if (isServerMode) return '服务端共享存储'
   if (!summary.value.supported) return '不可用'
   return summary.value.persistent ? '已持久化' : '本机保存（未申请持久配额）'
 })
@@ -114,6 +117,11 @@ async function requestPersist() {
 
 async function handleExport() {
   try {
+    if (isServerMode) {
+      const name = await downloadServerBackup()
+      ElMessage.success(`已导出 ${name}（与单机版导出文件同一格式，可回导）`)
+      return
+    }
     await exportAllData()
     ElMessage.success('已导出全量数据，可留作换机或清缓存前的备份')
   } catch (error) {
@@ -130,17 +138,31 @@ async function handleImportFile(event) {
   event.target.value = ''
   if (!file) return
 
+  const message = isServerMode
+    ? '恢复会用备份文件整体替换服务器上的导入数据、需安排、订单、设置与明细湖（账号不动），其他人会立刻看到新数据。确定继续？'
+    : '导入会覆盖本机的导入数据、需安排与订单，确定继续？'
+
+  let password = ''
   try {
-    await ElMessageBox.confirm(
-      '导入会覆盖本机的导入数据、需安排与订单，确定继续？',
-      '导入全部数据',
-      { type: 'warning', confirmButtonText: '导入', cancelButtonText: '取消' },
-    )
+    password = await confirmDanger({
+      title: isServerMode ? '从备份恢复服务器数据' : '导入全部数据',
+      confirmButtonText: '恢复',
+      message,
+    })
   } catch {
     return
   }
 
   try {
+    if (isServerMode) {
+      const data = JSON.parse(await file.text())
+      const result = await restoreServerBackup(data, password)
+      ElMessage.success(
+        `已恢复：${result.orders ?? 0} 张订单 · ${result.ledgerShards ?? 0} 个月明细湖 · 需安排 ${result.plans ?? 0} 个 SKU`,
+      )
+      window.setTimeout(() => window.location.reload(), 600)
+      return
+    }
     await importAllData(await file.text())
     ElMessage.success('已导入，正在重新加载')
     window.setTimeout(() => window.location.reload(), 400)
@@ -170,18 +192,19 @@ async function handleSwitch(entry) {
 }
 
 async function handleDelete(entry) {
+  let password = ''
   try {
-    await ElMessageBox.confirm(
-      `删除 ${formatTime(entry.createdAt)} 的导入快照？需安排与订单不受影响。`,
-      '删除快照',
-      { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' },
-    )
+    password = await confirmDanger({
+      title: '删除快照',
+      confirmButtonText: '删除',
+      message: `删除 ${formatTime(entry.createdAt)} 的导入快照？需安排与订单不受影响。`,
+    })
   } catch {
     return
   }
 
   try {
-    await deleteSnapshot(entry.id)
+    await deleteSnapshot(entry.id, password)
     await refresh()
     ElMessage.success('已删除')
   } catch (error) {
@@ -193,18 +216,19 @@ async function handleClear() {
   const message = isServerMode
     ? '清空服务端共享数据：导入数据、需安排、订单、明细湖全部删除，账号与配置方案保留。所有人都会立刻看到空库，且无法恢复。确定继续？'
     : '清空本机保存的导入数据、需安排、订单与清洗字典覆盖，配置方案保持不变。清空后无法恢复，确定继续？'
+  let password = ''
   try {
-    await ElMessageBox.confirm(message, isServerMode ? '清空服务端数据' : '清空本机数据', {
-      type: 'warning',
+    password = await confirmDanger({
+      title: isServerMode ? '清空服务端数据' : '清空本机数据',
       confirmButtonText: '清空',
-      cancelButtonText: '取消',
+      message,
     })
   } catch {
     return
   }
 
   try {
-    await clearLocalData()
+    await clearLocalData(password)
   } catch (error) {
     ElMessage.error(`清空失败：${error?.message || error}`)
     return
@@ -217,7 +241,7 @@ async function handleClear() {
 <template>
   <section class="panel">
     <div class="panel__head">
-      <h2 class="panel__title">本机数据存储</h2>
+      <h2 class="panel__title">数据存储与备份</h2>
       <div class="panel__head-actions">
         <button type="button" class="btn btn--sm" @click="refresh">刷新</button>
       </div>
@@ -229,7 +253,7 @@ async function handleClear() {
           <span class="storage-card__label">存储状态</span>
           <strong class="storage-card__value">{{ statusText }}</strong>
         </div>
-        <div class="storage-card">
+        <div v-if="!isServerMode" class="storage-card">
           <span class="storage-card__label">站点占用</span>
           <strong class="storage-card__value">{{ usageText }}</strong>
         </div>
@@ -251,10 +275,10 @@ async function handleClear() {
         </div>
       </div>
 
-      <p v-if="!summary.supported" class="form__note">
+      <p v-if="!isServerMode && !summary.supported" class="form__note">
         当前浏览器不支持 IndexedDB：数据只在本次会话有效，请先导出留底。
       </p>
-      <p v-else-if="!summary.persistent" class="form__note">
+      <p v-else-if="!isServerMode && !summary.persistent" class="form__note">
         还没拿到持久化配额，磁盘紧张时浏览器可能清理这些数据。
         <button type="button" class="btn btn--text btn--sm" @click="requestPersist">申请持久化</button>
       </p>
@@ -265,11 +289,13 @@ async function handleClear() {
           <button type="button" class="btn btn--sm" @click="handleExport">导出全部数据</button>
           <button type="button" class="btn btn--sm" @click="triggerImport">导入全部数据</button>
         </template>
-        <span v-else class="form__note">
-          服务器版备份请用部署包里的 <code>deploy/backup.sh</code>（数据库 + 快照 + 明细湖整体打包），
-          这里的「导出/导入全部数据」只在本机单机版可用。
-        </span>
-        <button type="button" class="btn btn--sm btn--danger" @click="handleClear">清空本机数据</button>
+        <template v-else>
+          <button type="button" class="btn btn--sm" @click="handleExport">备份到本机</button>
+          <button type="button" class="btn btn--sm" @click="triggerImport">从备份恢复</button>
+        </template>
+        <button type="button" class="btn btn--sm btn--danger" @click="handleClear">
+          {{ isServerMode ? '清空服务端数据' : '清空本机数据' }}
+        </button>
         <input
           ref="fileInput"
           type="file"
@@ -278,6 +304,10 @@ async function handleClear() {
           @change="handleImportFile"
         />
       </div>
+      <p v-if="isServerMode" class="form__note">
+        备份文件与单机版「导出全部数据」同一格式（快照 + 明细湖 + 订单 + 设置），
+        既能从单机版导进来做迁移，也能在单机版导回去做离线留档；恢复需要重输当前账号密码。
+      </p>
 
       <div class="storage-block">
         <div class="storage-block__head">

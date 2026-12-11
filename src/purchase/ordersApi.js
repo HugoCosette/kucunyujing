@@ -76,10 +76,16 @@ export async function patchReceipt(orderId, receiptId, action) {
   return result.order
 }
 
-export function deleteOrder(id) {
-  return request(`/orders/${encodeURIComponent(id)}`, { method: 'DELETE' })
+export function deleteOrder(id, password = '') {
+  return request(`/orders/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    body: JSON.stringify({ password }),
+  })
 }
 
-export function deleteBatch(batchId) {
-  return request(`/order-batches/${encodeURIComponent(batchId)}`, { method: 'DELETE' })
+export function deleteBatch(batchId, password = '') {
+  return request(`/order-batches/${encodeURIComponent(batchId)}`, {
+    method: 'DELETE',
+    body: JSON.stringify({ password }),
+  })
 }

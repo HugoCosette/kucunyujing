@@ -39,6 +39,13 @@ export const MAIN_PANEL = {
   hiddenLabel: '屏蔽列表',
   hiddenPath: '/hidden',
   hiddenRouteName: 'hidden',
+  // 操作历史（审计）与账号管理：只在服务端模式出现，跟着「谁改了什么」一起用。
+  auditLabel: '操作历史',
+  auditPath: '/audit',
+  auditRouteName: 'audit',
+  usersLabel: '账号管理',
+  usersPath: '/users',
+  usersRouteName: 'users',
 }
 
 // 顶部导航入口：需求表 → 采购下单 → 销售表 → 配置板块（备货配置 + 下单配置）。
@@ -57,11 +64,24 @@ export const mainNavEntries = [
   },
 ]
 
-// 顶部导航右侧的辅助入口：屏蔽列表。
+// 顶部导航右侧的辅助入口：屏蔽列表 + 操作历史 + 账号管理。
+// serverOnly 的入口在本机模式（单机版 / 开发降级）不显示，路由也会把它们挡回主面板。
 export const utilityNavEntries = [
   {
     key: `${MAIN_PANEL.key}-hidden`,
     label: MAIN_PANEL.hiddenLabel,
     path: MAIN_PANEL.hiddenPath,
+  },
+  {
+    key: `${MAIN_PANEL.key}-audit`,
+    label: MAIN_PANEL.auditLabel,
+    path: MAIN_PANEL.auditPath,
+    serverOnly: true,
+  },
+  {
+    key: `${MAIN_PANEL.key}-users`,
+    label: MAIN_PANEL.usersLabel,
+    path: MAIN_PANEL.usersPath,
+    serverOnly: true,
   },
 ]

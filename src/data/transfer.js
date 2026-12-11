@@ -172,8 +172,8 @@ export async function importAllData(text) {
   return true
 }
 
-export async function clearLocalData() {
-  if (isIndexedDbAvailable()) await clearAll()
+export async function clearLocalData(password = '') {
+  if (isIndexedDbAvailable()) await clearAll(password)
   for (const key of LEGACY_STORAGE_KEYS) {
     try {
       window.localStorage.removeItem(key)
