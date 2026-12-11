@@ -115,7 +115,9 @@ export default async function readRoutes(app) {
       return reply.code(410).send(errorBody('GONE', '快照文件已丢失，请在设置里重新导入'))
     }
     reply.header('Content-Type', 'application/octet-stream')
-    reply.header('Cache-Control', 'private, max-age=3600')
+    // 快照会被「原地替换」（添加 SKU / 手动改库存），URL 不变 → 必须禁缓存，
+    // 否则刷新后浏览器读到 1 小时前的旧文件，表现为「加的 SKU 消失」「导入后还是旧数据」
+    reply.header('Cache-Control', 'no-store, must-revalidate')
     return reply.send(fs.createReadStream(file))
   })
 
@@ -134,6 +136,8 @@ export default async function readRoutes(app) {
     }
     if (!fs.existsSync(file)) return reply.code(410).send(errorBody('GONE', '该月分片文件已丢失'))
     reply.header('Content-Type', 'application/octet-stream')
+    // 分片按日覆盖写入，URL 不变 → 同样禁缓存
+    reply.header('Cache-Control', 'no-store, must-revalidate')
     return reply.send(fs.createReadStream(file))
   })
 

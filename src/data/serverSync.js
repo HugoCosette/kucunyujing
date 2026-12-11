@@ -34,10 +34,10 @@ export async function applyServerSnapshot(data, stores) {
     appliedFactVersion = factVersion
   } else if (factVersion !== appliedFactVersion) {
     appliedFactVersion = factVersion
-    if (factVersion !== lastCommittedFactVersion) {
-      window.location.reload()
-      return
-    }
+    // 一律整页重开：不再区分「是不是自己提交的」。
+    // 之前为了不打断成功提示跳过了自己提交的场景，结果导入端停在旧数据，得不偿失。
+    window.location.reload()
+    return
   }
 
   const plans = data.plans ?? {}
