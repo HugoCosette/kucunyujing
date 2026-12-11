@@ -132,6 +132,18 @@ export async function readMeta(key) {
 export async function writeMeta(key, value) {
   if (key !== 'workspace') throw notImplemented('元信息写入')
   const data = await ensure()
+
+  // 历史快照切换：服务端单独一个接口（不能混在 plans 差分里）
+  const nextActive = value?.activeSnapshotId ?? null
+  if (nextActive && nextActive !== data.workspace?.activeSnapshotId) {
+    await requestJson('/workspace/active-snapshot', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ snapshotId: nextActive }),
+    })
+    data.workspace.activeSnapshotId = nextActive
+  }
+
   // 计划层按 SKU 合并：只提交这次真正变化的 SKU，绝不整份覆盖
   const next = value?.plans ?? {}
   const changed = {}
@@ -171,6 +183,43 @@ async function putDocument(key, value) {
   if (state) state.documents = { ...state.documents, [key]: value }
 }
 
+// 快照写入：服务端只支持「覆盖当前快照」（添加 SKU / 手动改库存）；
+// 新建快照走导入（POST /imports），切换走 workspace 接口。
+export async function writeSnapshot(record) {
+  const data = await ensure()
+  const activeId = data.workspace?.activeSnapshotId ?? ''
+  if (!activeId) throw new Error('服务端还没有激活的快照，请先导入一次')
+  if (record?.id && record.id !== activeId) {
+    // 导入路径自己会建快照，这里只处理「原地更新」
+    return record
+  }
+  const bytes = record?.bytes instanceof Uint8Array ? record.bytes : new Uint8Array(0)
+  let binary = ''
+  const CHUNK = 0x8000
+  for (let index = 0; index < bytes.length; index += CHUNK) {
+    binary += String.fromCharCode.apply(null, bytes.subarray(index, index + CHUNK))
+  }
+  await requestJson('/snapshots/active', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      hash: record.hash,
+      bytesBase64: btoa(binary),
+      itemCount: record.itemCount,
+      skuCount: record.skuCount,
+      saleSkuCount: record.saleSkuCount,
+    }),
+  })
+  invalidateServerRepo()
+  return record
+}
+
+export async function deleteSnapshot(id) {
+  const result = await requestJson(`/snapshots/${encodeURIComponent(id)}`, { method: 'DELETE' })
+  invalidateServerRepo()
+  return result
+}
+
 export async function writeDocument(key, value) {
   // 订单与草稿是按 SKU / 按单据落库的（store 每次改动单独调接口），整份文档不再上传
   if (key === 'purchaseOrders') return value
@@ -204,13 +253,6 @@ export async function readSnapshot(id) {
   return { ...meta, bytes }
 }
 
-export async function writeSnapshot() {
-  throw notImplemented('快照写入')
-}
-
-export async function deleteSnapshot() {
-  throw notImplemented('快照删除')
-}
 
 export async function clearAll() {
   await requestJson('/workspace/reset', { method: 'POST' })

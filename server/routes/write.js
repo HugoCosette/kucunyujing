@@ -13,6 +13,7 @@ import { requireAuth } from '../auth.js'
 import { publish } from '../events.js'
 import { applyPlans, undoPlan } from '../plans.js'
 import { installSeed } from '../seed.js'
+import { activateSnapshot, deleteSnapshot, replaceActiveSnapshot } from '../snapshots.js'
 import { audit, resetWorkspace, writeDocument } from '../store.js'
 
 // 写接口（步骤 3）：全部「按 SKU / 按单据 / 按 key」落库，后写覆盖，不整份覆盖。
@@ -253,6 +254,47 @@ export default async function writeRoutes(app) {
   })
 
   app.get('/orders', async () => ({ orders: listOrders(), serverTime: new Date().toISOString() }))
+
+  // 覆盖当前快照内容（添加 SKU / 手动改库存）
+  app.post('/snapshots/active', async (request) => {
+    const { userId, userName } = actor(request)
+    const result = replaceActiveSnapshot(request.body)
+    publish('fact', { by: userName, replaced: true, factVersion: result.factVersion })
+    audit({
+      userId,
+      userName,
+      action: 'snapshot.update',
+      targetType: 'snapshot',
+      targetId: result.snapshotId,
+      detail: { size: result.size },
+    })
+    return result
+  })
+
+  // 切到历史快照
+  app.post('/workspace/active-snapshot', async (request) => {
+    const { userId, userName } = actor(request)
+    const result = activateSnapshot(request.body?.snapshotId)
+    publish('fact', { by: userName, factVersion: result.factVersion })
+    audit({
+      userId,
+      userName,
+      action: 'snapshot.activate',
+      targetType: 'snapshot',
+      targetId: result.snapshotId,
+    })
+    return result
+  })
+
+  // 删除快照（内置种子与正在用的会被跳过，不报错）
+  app.delete('/snapshots/:id', async (request) => {
+    const { userId, userName } = actor(request)
+    const result = deleteSnapshot(request.params.id)
+    if (result.deleted) {
+      audit({ userId, userName, action: 'snapshot.delete', targetType: 'snapshot', targetId: result.id })
+    }
+    return result
+  })
 
   // 清空工作区（共享数据）：账号与会话保留，所有客户端会被 fact 事件带着重新拉一次
   app.post('/workspace/reset', async (request) => {

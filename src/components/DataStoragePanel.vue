@@ -261,8 +261,14 @@ async function handleClear() {
       <p v-if="summary.error" class="form__note">最近一次保存失败：{{ summary.error }}</p>
 
       <div class="storage-actions">
-        <button type="button" class="btn btn--sm" @click="handleExport">导出全部数据</button>
-        <button type="button" class="btn btn--sm" @click="triggerImport">导入全部数据</button>
+        <template v-if="!isServerMode">
+          <button type="button" class="btn btn--sm" @click="handleExport">导出全部数据</button>
+          <button type="button" class="btn btn--sm" @click="triggerImport">导入全部数据</button>
+        </template>
+        <span v-else class="form__note">
+          服务器版备份请用部署包里的 <code>deploy/backup.sh</code>（数据库 + 快照 + 明细湖整体打包），
+          这里的「导出/导入全部数据」只在本机单机版可用。
+        </span>
         <button type="button" class="btn btn--sm btn--danger" @click="handleClear">清空本机数据</button>
         <input
           ref="fileInput"
