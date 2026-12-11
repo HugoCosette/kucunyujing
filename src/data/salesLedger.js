@@ -101,7 +101,10 @@ export async function readSalesLedgerShard(month) {
     const record = await readLedgerShard(month)
     if (!record) return null
     let rows = []
-    if (record.rows) {
+    if (Array.isArray(record.rows)) {
+      // 服务端适配器直接返回解析好的行数组
+      rows = record.rows
+    } else if (record.rows) {
       try {
         rows = JSON.parse(strFromU8(gunzipSync(record.rows)))
       } catch (error) {
@@ -409,6 +412,12 @@ export function createSalesLedgerSession() {
         next = new Map(entries.map((entry) => [entry.month, entry]))
         for (const [month, addedRows] of touched) {
           const shard = await readSalesLedgerShard(month)
+          // 索引说这个月有数据、却一行都没读回来：宁可整次导入失败，也不能用「只剩今天」
+          // 的分片覆盖过去（会把整月历史悄悄抹掉）。
+          const indexed = entries.find((entry) => entry.month === month)
+          if (indexed && (indexed.rowCount ?? 0) > 0 && !(shard?.rows?.length)) {
+            throw new Error(`明细湖分片「${month}」读取异常，已中止导入以免覆盖丢失历史`)
+          }
           const kept = (shard?.rows ?? []).filter((values) => !newDays.has(values[DAY_INDEX]))
           const rows = [...kept, ...addedRows]
           if (!rows.length) {

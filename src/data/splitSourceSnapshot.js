@@ -2,6 +2,7 @@ import { gunzipSync, gzipSync, strFromU8, strToU8 } from 'fflate'
 import {
   DOC_KEY_SPLIT_SOURCE_SNAPSHOT,
   deleteDocument,
+  isServerMode,
   readDocument,
   writeDocument,
 } from './repo.js'
@@ -30,10 +31,21 @@ export async function readSplitSourceSnapshot() {
     const sources = {}
     const counts = {}
     for (const label of SNAPSHOT_SOURCE_LABELS) {
-      const bytes = document.sources[label]
-      if (!bytes) continue
+      const stored = document.sources[label]
+      if (!stored) continue
       try {
-        const rows = JSON.parse(strFromU8(gunzipSync(bytes)))
+        // 三种形态都要认：server 模式的行数组、本机模式的 gzip 字节、
+        // 以及早先被 JSON 序列化成 {"0":31,…} 的字节对象。
+        let rows = null
+        if (Array.isArray(stored)) {
+          rows = stored
+        } else {
+          const bytes =
+            stored instanceof Uint8Array
+              ? stored
+              : Uint8Array.from(Object.values(stored).map((value) => Number(value)))
+          rows = JSON.parse(strFromU8(gunzipSync(bytes)))
+        }
         if (!Array.isArray(rows) || !rows.length) continue
         sources[label] = rows
         counts[label] = rows.length
@@ -67,10 +79,12 @@ export async function writeSplitSourceSnapshot({ dataDate = '', sources = {} } =
   for (const label of SNAPSHOT_SOURCE_LABELS) {
     const rows = sources?.[label]
     if (!Array.isArray(rows) || !rows.length) continue
-    const payload = gzipSync(strToU8(JSON.stringify(rows)), { level: 6 })
+    // server 模式的文档是 JSON：直接存行数组（Uint8Array 经 JSON.stringify 会变成 {"0":31,…}）；
+    // 本机模式仍存 gzip 字节，省 IndexedDB 空间。
+    const payload = isServerMode ? rows : gzipSync(strToU8(JSON.stringify(rows)), { level: 6 })
     packed[label] = payload
     counts[label] = rows.length
-    bytes += payload.length
+    bytes += isServerMode ? JSON.stringify(rows).length : payload.length
   }
   if (!Object.keys(packed).length) return null
   const capturedAt = new Date().toISOString()
