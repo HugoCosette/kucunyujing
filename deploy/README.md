@@ -48,13 +48,30 @@ bash /tmp/install.sh /tmp/kucun-20261211-2212.tar.gz
 
 `install.sh` 做 7 件事：检查 Node ≥ 24 → 建 `kucun` 用户和 `/opt/kucun/{app,data,backups}` → 解包 → 首次生成 `server/.env` → 装 systemd 并启动 → 装 Nginx 站点（含 SSE 关缓冲、SELinux 放行、firewalld 放行）→ 健康检查。
 
-## 3. 建账号（只做一次）
+## 3. 建账号
+
+**批量铺开（推荐）**：`ensure-users.mjs` 会自己读 `server/.env`，所以在 `/opt/kucun/app` 下直接跑就落到生产库（`/opt/kucun/data/kucun.db`）：
 
 ```bash
-sudo -u kucun bash -c 'cd /opt/kucun/app/server && node --disable-warning=ExperimentalWarning \
-  scripts/create-admin.mjs --username admin --name 管理员'
-# 交互输入密码（≥12 位）；再建两个：--username buyer1 / buyer2
+cd /opt/kucun/app
+# admin1 … admin10，统一初始密码 beihuo；已存在的账号会重置密码并启用，可重复跑
+sudo -u kucun node --disable-warning=ExperimentalWarning server/scripts/ensure-users.mjs \
+  --range admin1-10 --password beihuo
+# 顺手把名单以外的账号停用（踢下线）：加 --disable-others
+# 只想看计划不写库：加 --dry-run
 ```
+
+**单个账号 / 找回密码**：`create-admin.mjs` 不读 `.env`，必须显式给 `DATA_DIR`（否则会写到 `server/data` 里的另一份空库）：
+
+```bash
+cd /opt/kucun/app
+sudo -u kucun env DATA_DIR=/opt/kucun/data DB_PATH=/opt/kucun/data/kucun.db \
+  node --disable-warning=ExperimentalWarning server/scripts/create-admin.mjs --username admin --name 管理员
+# 交互输入密码（≥12 位）
+```
+
+> 网页「账号管理」里新建 / 重置密码要求 ≥ 8 位；`ensure-users.mjs --password` 是按传入值直接写库，
+> 所以可以用较短的统一初始密码，建议各人首次登录后在右上角账号菜单里改成自己的密码。
 
 ## 4. 首次访问
 

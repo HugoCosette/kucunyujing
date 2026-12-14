@@ -33,7 +33,8 @@ export function listUsers() {
       `SELECT u.*,
          (SELECT COUNT(*) FROM sessions s WHERE s.user_id = u.id AND s.expires_at > ?) AS session_count,
          (SELECT MAX(s.last_seen_at) FROM sessions s WHERE s.user_id = u.id) AS last_seen_at
-       FROM users u ORDER BY u.created_at, u.username`,
+       FROM users u
+       ORDER BY u.created_at, length(u.username), u.username`,
     )
     .all(nowIso())
     .map(publicUser)
