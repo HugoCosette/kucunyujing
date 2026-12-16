@@ -14,6 +14,7 @@
 
 import { diffProductionRows } from './productionDiff.js'
 import { DOC_KEY_IMPORT_DIFF, isIndexedDbAvailable, readDocument, writeDocument } from './repo.js'
+import { parseProductColorSkuId } from '../utils/inventory.js'
 
 // v7 起按排期明细行比对；v8 起「上一份没有明细」时用排期行的下单日期认领昨日订单。
 // v6 及更早的整表聚合口径读取时整份丢弃。
@@ -56,10 +57,11 @@ function snapshotOf(item, pendingTotals) {
   const producing = numberOrNull(item?.producing) ?? 0
   // 导入前的「昨日已下单」公斤数；由订单流水按昨天自然日算好传进来。
   const pendingKg = numberOrNull(pendingTotals?.get?.(skuId)) ?? 0
+  const parts = parseProductColorSkuId(skuId)
   return {
     skuId,
-    product: String(item?.product ?? ''),
-    color: String(item?.color ?? ''),
+    product: String(item?.product ?? '').trim() || parts.product,
+    color: String(item?.color ?? '').trim() || parts.color,
     producing,
     pendingKg,
   }
@@ -121,10 +123,12 @@ function normalizeBaseline(baseline) {
 }
 
 function itemOf(item) {
+  const skuId = String(item?.skuId ?? '').trim()
+  const parts = parseProductColorSkuId(skuId)
   return {
-    skuId: String(item?.skuId ?? '').trim(),
-    product: String(item?.product ?? ''),
-    color: String(item?.color ?? ''),
+    skuId,
+    product: String(item?.product ?? '').trim() || parts.product,
+    color: String(item?.color ?? '').trim() || parts.color,
   }
 }
 
@@ -157,7 +161,7 @@ function buildProductionImportDiff(previousItems, items, previousRows, currentRo
   for (const [skuId, result] of compared) {
     const beforeItem = previousItems.get(skuId)
     const afterItem = currentItems.get(skuId)
-    const item = afterItem ?? beforeItem ?? { skuId, product: '', color: '' }
+    const item = afterItem ?? beforeItem ?? itemOf({ skuId })
     const pending = Number(beforeItem?.pendingKg) || 0
 
     if (beforeItem && !afterItem) {

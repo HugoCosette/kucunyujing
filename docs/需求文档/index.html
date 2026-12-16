@@ -1,0 +1,2420 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>库位库存看板 · 天鸿网布广州仓</title>
+<style>
+/* ============================================================
+   库位库存看板 —— 浅蓝商业风 · 纯原生 · 单文件离线 Demo
+   所有样式内联，不依赖任何外部字体 / CDN / 图片
+   ============================================================ */
+:root{
+  --bg:#eef4fb;
+  --card:#ffffff;
+  --line:#dde8f6;
+  --line-strong:#c6daf2;
+  --primary:#2f6fed;
+  --primary-2:#58a6f5;
+  --primary-soft:#e8f1fe;
+  --ok:#17a673;
+  --warn:#f0a020;
+  --danger:#e5484d;
+  --text:#0f2540;
+  --text-2:#5a7290;
+  --text-3:#93a8c1;
+  --shadow:0 1px 3px rgba(24,80,160,.06);
+  --shadow-lg:0 10px 30px rgba(24,80,160,.14);
+  --radius:14px;
+}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0}
+body{
+  font-family:"PingFang SC","Microsoft YaHei","Hiragino Sans GB","Segoe UI",system-ui,-apple-system,"Helvetica Neue",Arial,sans-serif;
+  background:var(--bg);
+  color:var(--text);
+  font-size:13px;
+  line-height:1.5;
+  -webkit-font-smoothing:antialiased;
+  min-width:1280px;
+}
+.num,table td,table th,.kg-value,.ac-metrics b,.metric-v{font-variant-numeric:tabular-nums}
+button{font-family:inherit;cursor:pointer}
+::selection{background:#cfe2ff}
+
+/* ---------- 顶栏 ---------- */
+.topbar{
+  position:sticky;top:0;z-index:60;
+  display:flex;align-items:center;justify-content:space-between;gap:20px;
+  padding:9px 20px;background:rgba(255,255,255,.94);backdrop-filter:blur(8px);
+  border-bottom:1px solid var(--line);
+}
+.brand{display:flex;align-items:center;gap:12px;min-width:0}
+.brand-logo{
+  width:38px;height:38px;border-radius:11px;flex:none;
+  background:var(--primary);color:#fff;display:flex;align-items:center;justify-content:center;
+  font-size:19px;font-weight:700;
+}
+.brand h1{margin:0;font-size:17px;letter-spacing:.5px}
+.brand p{margin:1px 0 0;font-size:11.5px;color:var(--text-2)}
+.top-right{display:flex;align-items:center;gap:10px;flex:none}
+.badge{
+  display:inline-flex;align-items:center;gap:6px;padding:5px 11px;border-radius:999px;
+  background:var(--primary-soft);color:#1c58c9;font-size:11.5px;border:1px solid #cfe0fb
+}
+.badge .dot{width:7px;height:7px;border-radius:50%;background:var(--ok)}
+.sync-time{font-size:11.5px;color:var(--text-2);white-space:nowrap}
+.sync-time b{color:var(--text);font-weight:600}
+.btn{
+  border:1px solid var(--line-strong);background:#fff;color:var(--text);
+  padding:6px 13px;border-radius:9px;font-size:12.5px;transition:.16s;
+}
+.btn:hover{border-color:var(--primary);color:var(--primary);background:#f6faff}
+.btn-primary{background:var(--primary);border-color:transparent;color:#fff}
+.btn-primary:hover{filter:brightness(1.06);color:#fff}
+.btn-primary.loading{opacity:.65;pointer-events:none}
+
+/* ---------- 页面骨架 ---------- */
+.wrap{padding:12px 20px 24px;display:flex;flex-direction:column;gap:12px;min-height:calc(100vh - 57px)}
+.kpi-row{display:grid;grid-template-columns:1fr 1fr;gap:14px;flex:none}
+.content{display:flex;flex-direction:column;gap:14px;flex:none;min-height:0}
+.card{
+  background:var(--card);border:1px solid var(--line);border-radius:var(--radius);
+  box-shadow:var(--shadow);display:flex;flex-direction:column;min-height:0;overflow:hidden
+}
+.card-head{
+  display:flex;align-items:center;justify-content:space-between;gap:12px;
+  padding:11px 16px;border-bottom:1px solid var(--line);background:#fbfdff
+}
+.card-head .ttl{display:flex;align-items:center;gap:8px;font-size:14.5px;font-weight:700;color:#12325c;white-space:nowrap;flex:none}
+.card-head .ttl .bar{width:4px;height:16px;border-radius:3px;background:var(--primary)}
+.card-head .ttl .ico{font-size:13px;color:var(--primary)}
+.card-head .hint{font-size:11.5px;color:var(--text-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+
+/* ---------- 卡头工具区（仓库筛选 / 日期区间） ---------- */
+.head-tools{display:flex;align-items:center;gap:7px;flex:none}
+.tool-label{font-size:12px;color:var(--text-3);white-space:nowrap}
+.tool-sep{font-size:12px;color:var(--text-3)}
+.date-input{
+  height:29px;border:1px solid var(--line-strong);background:#fff;border-radius:9px;padding:0 8px;
+  font-size:12px;color:var(--text);font-family:inherit;outline:0
+}
+.date-input:focus{border-color:var(--primary);box-shadow:0 0 0 3px rgba(47,111,237,.12)}
+.head-tools select{height:29px}
+
+/* ---------- KPI 卡（三段式 / 标签 + 数值 + 单位） ---------- */
+.kpi-body{padding:12px 16px 14px;display:flex;flex-direction:column;flex:1;justify-content:center}
+.kpi-groups{display:flex;flex-direction:column}
+.kpi-group{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+.kpi-groups.cols3 .kpi-group{grid-template-columns:repeat(3,1fr)}
+.kpi-group + .kpi-group{margin-top:9px;padding-top:9px;border-top:1px solid var(--line)}
+.kg-cell{
+  min-width:0;background:#f8fbff;border:1px solid var(--line);border-radius:11px;
+  padding:7px 11px 8px
+}
+.kg-label{font-size:11.5px;color:var(--text-3);letter-spacing:.2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.kg-value{font-size:28px;font-weight:700;line-height:1.2;color:var(--text);white-space:nowrap;letter-spacing:-.4px}
+.kg-value .unit{font-size:12.5px;font-weight:500;color:var(--text-3);margin-left:4px}
+.kg-cell.key{background:#f2f7ff;border-color:#d6e5fa}
+.kg-cell.key .kg-value{font-size:30px}
+.kg-value.pos{color:var(--ok)}
+.kg-value.neg{color:var(--danger)}
+.kg-value.zero{color:var(--text-2)}
+.kpi-groups.mini .kg-value{font-size:22px}
+.kpi-groups.mini .kg-cell.key .kg-value{font-size:24px}
+.kpi-groups.mini .kg-cell{padding:7px 9px 8px}
+
+/* ---------- 模式 Tab（置顶筛选条） ---------- */
+.mode-bar{
+  display:flex;align-items:center;gap:10px;flex:none;flex-wrap:wrap;
+  background:#fff;border:1px solid var(--line);border-radius:var(--radius);
+  padding:9px 14px;box-shadow:var(--shadow)
+}
+.mode-label{font-size:12px;color:var(--text-3);margin-right:2px}
+.mtab{
+  border:1px solid var(--line);background:#fff;border-radius:999px;padding:8px 17px;
+  display:flex;align-items:baseline;gap:9px;transition:.16s;color:var(--text-2)
+}
+.mtab:hover{border-color:var(--line-strong);background:#f8fbff}
+.mtab.active{background:var(--primary);border-color:transparent;color:#fff;box-shadow:0 4px 13px rgba(47,111,237,.24)}
+.mtab .t-name{font-size:14px;font-weight:700;color:inherit;line-height:1.2}
+.mtab .t-cap{font-size:12px;color:var(--text-3);white-space:nowrap}
+.mtab.active .t-cap{color:rgba(255,255,255,.86)}
+
+/* ---------- 库位区域卡片 ---------- */
+.area-grid{
+  padding:10px 16px 12px;
+  display:grid;grid-template-columns:repeat(auto-fill,minmax(205px,1fr));gap:10px;align-content:start
+}
+.area-card{
+  border:1px solid var(--line);border-radius:12px;padding:9px 11px 10px;background:#fff;
+  cursor:pointer;transition:.16s
+}
+.area-card:hover{border-color:var(--line-strong);box-shadow:var(--shadow-lg)}
+.area-card.over{border-color:#f3b7b9;background:#fff7f7}
+.area-card.idle{opacity:.62}
+.ac-top{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.ac-code{font-size:19px;font-weight:800;letter-spacing:1px;color:#12325c;line-height:1.25}
+.area-card.over .ac-code{color:var(--danger)}
+.ac-right{display:flex;align-items:center;gap:7px}
+.ac-right .u{font-size:14px;font-weight:700;color:var(--text)}
+.ac-right .u-l{font-size:10.5px;color:var(--text-3)}
+.area-card.over .ac-right .u{color:var(--danger)}
+.ac-status{font-size:11px;padding:2px 9px;border-radius:999px;border:1px solid;white-space:nowrap}
+.st-ok{color:var(--ok);background:#e9f8f2;border-color:#bde7d6}
+.st-warn{color:#b3720c;background:#fdf3e2;border-color:#f3d9a6}
+.st-danger{color:var(--danger);background:#fdecec;border-color:#f4b6b8}
+.ac-cap{font-size:11.5px;color:var(--text-2);margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ac-bar{position:relative;height:9px;border-radius:6px;background:#eef4fb;border:1px solid #e4edf8;margin:8px 0 7px;overflow:hidden}
+.seg{position:absolute;top:0;bottom:0;left:0}
+.seg.used{background:var(--primary)}
+.seg.need{background:#b9d5fa;background-image:repeating-linear-gradient(45deg,rgba(255,255,255,.7) 0 5px,rgba(255,255,255,0) 5px 10px)}
+.capmark{position:absolute;top:-2px;bottom:-2px;width:2px;background:rgba(15,37,64,.32)}
+.area-card.over .ac-bar .capmark{background:var(--danger)}
+.ac-metrics{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+.ac-metrics div{display:flex;flex-direction:column;gap:0;min-width:0}
+.ac-metrics span{font-size:10.5px;color:var(--text-3);white-space:nowrap}
+.ac-metrics b{font-size:13.5px;color:var(--text);font-weight:700;white-space:nowrap}
+.ac-metrics b.neg{color:var(--danger)}
+
+/* ---------- 筛选区 ---------- */
+.filters{display:flex;align-items:center;gap:9px;padding:10px 14px;border-bottom:1px solid var(--line);background:#fbfdff;flex-wrap:wrap}
+.field{position:relative}
+.search-box{display:flex;align-items:center;gap:6px;border:1px solid var(--line-strong);background:#fff;border-radius:9px;padding:0 9px;height:31px;min-width:240px}
+.search-box input{border:0;outline:0;font-size:12.5px;width:100%;background:transparent;color:var(--text);font-family:inherit}
+.search-box .ico{color:var(--text-3);font-size:13px}
+select{
+  height:31px;border:1px solid var(--line-strong);background:#fff;border-radius:9px;padding:0 8px;
+  font-size:12px;color:var(--text);font-family:inherit;outline:0
+}
+select:focus{border-color:var(--primary);box-shadow:0 0 0 3px rgba(47,111,237,.12)}
+.filter-label{font-size:12px;color:var(--text-3)}
+.suggest{
+  position:absolute;top:35px;left:0;right:0;z-index:40;background:#fff;border:1px solid var(--line-strong);
+  border-radius:10px;box-shadow:var(--shadow-lg);max-height:280px;overflow:auto;display:none;min-width:290px
+}
+.suggest.open{display:block}
+.sg-item{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 10px;border-bottom:1px solid #f0f5fc;cursor:pointer}
+.sg-item:last-child{border-bottom:0}
+.sg-item:hover{background:#f2f8ff}
+.sg-main{display:flex;flex-direction:column;gap:1px;min-width:0}
+.sg-name{font-size:12.5px;font-weight:600;color:var(--text)}
+.sg-name em{font-style:normal;color:var(--primary);background:#eaf2ff;border-radius:3px;padding:0 1px}
+.sg-meta{font-size:11px;color:var(--text-3)}
+.sg-right{font-size:11.5px;color:var(--text-2);white-space:nowrap}
+
+/* ---------- 表格 ---------- */
+.table-wrap{max-height:46vh;overflow:auto}
+table{border-collapse:separate;border-spacing:0;width:100%;font-size:11.5px}
+thead th{
+  position:sticky;top:0;z-index:3;background:#eaf3fd;color:#25486f;font-weight:600;text-align:right;
+  padding:7px 7px;border-bottom:1px solid var(--line-strong);white-space:nowrap
+}
+thead th.l,td.l{text-align:left}
+thead th.c,td.c{text-align:center}
+tbody td{padding:6px 7px;border-bottom:1px solid #f0f5fc;text-align:right;white-space:nowrap;color:var(--text)}
+tbody tr:nth-child(even){background:#fbfdff}
+tbody tr{cursor:pointer}
+tbody tr:hover td{background:#eef6ff}
+tbody tr:hover td.sticky{background:#e6f1ff}
+/* 缺货预警行：首列左侧红色标记（替代已删除的「预警」列） */
+tbody tr.warn-row td.sticky{box-shadow:inset 3px 0 0 var(--danger),6px 0 8px -7px rgba(15,37,64,.35)}
+tfoot td{
+  position:sticky;bottom:0;z-index:2;background:#f1f7ff;color:#25486f;font-weight:600;
+  border-top:2px solid var(--line-strong);border-bottom:0;padding:7px 7px;text-align:right;white-space:nowrap
+}
+tfoot td.sticky{left:0;z-index:4;background:#f1f7ff;box-shadow:6px 0 8px -7px rgba(15,37,64,.35)}
+tfoot td.l{text-align:left}
+tfoot td.c{text-align:center}
+td.sticky{position:sticky;left:0;z-index:2;background:#fff;box-shadow:6px 0 8px -7px rgba(15,37,64,.35);font-weight:600}
+th.sticky{position:sticky;left:0;z-index:5;background:#eaf3fd;box-shadow:6px 0 8px -7px rgba(15,37,64,.35)}
+tbody tr:nth-child(even) td.sticky{background:#fbfdff}
+tbody tr:hover td.sticky{background:#e6f1ff}
+.mode-tag{display:inline-block;padding:1px 8px;border-radius:999px;font-size:11px;border:1px solid;font-weight:600}
+.mode-splus{color:#c2447f;background:#fdeaf3;border-color:#f6cddf}
+.mode-s{color:#3f6ea8;background:#eaf2fc;border-color:#cfe0f5}
+.mode-a{color:#0f7f68;background:#e6f6f1;border-color:#bde7d6}
+.mode-b{color:#b3720c;background:#fdf3e2;border-color:#f3d9a6}
+.mode-c{color:#5a5fb5;background:#eeeefb;border-color:#d5d5f2}
+.mode-z{color:#5d6b7c;background:#f0f3f7;border-color:#dbe3ec}
+.tag{display:inline-block;padding:1px 7px;border-radius:999px;font-size:11px;border:1px solid}
+.tag-ok{color:var(--ok);background:#e9f8f2;border-color:#bde7d6}
+.tag-danger{color:var(--danger);background:#fdecec;border-color:#f4b6b8}
+.neg{color:var(--danger)}
+.pos{color:var(--ok)}
+.area-chip{display:inline-block;padding:1px 8px;border-radius:6px;background:var(--primary-soft);color:#1c58c9;border:1px solid #cfe0fb;font-weight:600}
+.table-foot{flex:none;border-top:1px solid var(--line);padding:8px 14px;font-size:12px;color:var(--text-2);background:#fbfdff;display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.table-foot b{color:var(--text);font-weight:700}
+
+/* ---------- 遮罩 / 抽屉 / 弹窗 ---------- */
+.mask{position:fixed;inset:0;background:rgba(15,37,64,.4);backdrop-filter:blur(2px);z-index:80;opacity:0;pointer-events:none;transition:.2s}
+.mask.show{opacity:1;pointer-events:auto}
+#modalMask{z-index:95}
+.drawer{
+  position:fixed;top:0;right:0;height:100%;width:540px;max-width:94vw;z-index:90;
+  background:#fff;box-shadow:-12px 0 40px rgba(15,37,64,.2);
+  transform:translateX(102%);transition:transform .24s cubic-bezier(.22,.8,.3,1);
+  display:flex;flex-direction:column
+}
+.drawer.open{transform:translateX(0)}
+.drawer-head{
+  padding:13px 16px;color:#fff;background:var(--primary);
+  display:flex;align-items:center;justify-content:space-between;gap:10px
+}
+.drawer-head h3{margin:0;font-size:15px}
+.drawer-head p{margin:2px 0 0;font-size:11.5px;opacity:.92}
+.drawer-body{flex:1;min-height:0;overflow:auto;padding:14px 16px 18px}
+.icon-btn{
+  border:0;background:rgba(255,255,255,.2);color:#fff;width:28px;height:28px;border-radius:8px;
+  font-size:16px;line-height:1;display:flex;align-items:center;justify-content:center
+}
+.icon-btn:hover{background:rgba(255,255,255,.36)}
+.modal{
+  position:fixed;z-index:100;left:50%;top:50%;transform:translate(-50%,-46%);opacity:0;pointer-events:none;
+  width:min(1120px,calc(100vw - 80px));max-height:calc(100vh - 96px);background:#fff;border-radius:16px;
+  box-shadow:var(--shadow-lg);display:flex;flex-direction:column;transition:.2s;overflow:hidden
+}
+.modal.show{opacity:1;pointer-events:auto;transform:translate(-50%,-50%)}
+.modal-head{
+  padding:13px 18px;color:#fff;background:var(--primary);
+  display:flex;align-items:center;justify-content:space-between;gap:12px;flex:none
+}
+.modal-head h3{margin:0;font-size:16px}
+.modal-head p{margin:2px 0 0;font-size:11.5px;opacity:.92}
+.modal-body{padding:16px 18px 20px;overflow:auto;flex:1;min-height:0}
+.spec-table{width:100%;border-collapse:collapse;font-size:12.5px;margin-bottom:16px}
+.spec-table th,.spec-table td{border:1px solid var(--line);padding:7px 10px;text-align:left;vertical-align:top}
+.spec-table th{background:#f1f7ff;color:#25486f;font-weight:600;white-space:nowrap}
+.spec-table td.c{font-family:ui-monospace,Consolas,monospace;font-size:12px}
+.spec-table tr:nth-child(even) td{background:#fbfdff}
+.sec-title{font-size:14px;font-weight:700;color:#12325c;margin:18px 0 9px;display:flex;align-items:center;gap:8px}
+.sec-title::before{content:"";width:4px;height:15px;border-radius:3px;background:var(--primary)}
+.sec-title:first-child{margin-top:0}
+.sec-title .sub{font-size:11.5px;font-weight:400;color:var(--text-2)}
+.note-box{background:#f4f9ff;border:1px solid var(--line);border-left:3px solid var(--primary);border-radius:9px;padding:11px 13px;font-size:12.5px;color:var(--text-2)}
+.note-box b{color:var(--text)}
+ul.plain{margin:6px 0 0;padding-left:18px;font-size:12.5px;color:var(--text-2)}
+ul.plain li{margin:4px 0}
+ul.plain li b{color:var(--text)}
+
+/* 指标网格（抽屉） */
+.metrics{display:grid;grid-template-columns:repeat(2,1fr);gap:9px}
+.metric{background:#f8fbff;border:1px solid var(--line);border-radius:11px;padding:9px 11px}
+.metric-l{font-size:11.5px;color:var(--text-2)}
+.metric-s{font-size:10.8px;color:var(--text-3)}
+.metric-v{font-size:21px;font-weight:700;line-height:1.3}
+.metric-v .unit{font-size:12px;font-weight:500;color:var(--text-3);margin-left:3px}
+.metric.alert{background:#fff6f6;border-color:#f3cdce}
+.metric.alert .metric-v{color:var(--danger)}
+.metric.pos .metric-v{color:var(--ok)}
+.metric.neg .metric-v{color:var(--danger)}
+
+/* 明细表（弹窗 / 抽屉内） */
+.mini-table{width:100%;border-collapse:separate;border-spacing:0;font-size:11.8px}
+.mini-table th{position:sticky;top:0;background:#eef5fd;color:#25486f;font-weight:600;padding:7px 8px;text-align:right;border-bottom:1px solid var(--line-strong);white-space:nowrap}
+.mini-table th.l,.mini-table td.l{text-align:left}
+.mini-table th.c,.mini-table td.c{text-align:center}
+.mini-table td{padding:6px 8px;border-bottom:1px solid #f1f6fc;text-align:right;white-space:nowrap}
+.mini-table tbody tr:hover td{background:#f4f9ff}
+.mini-table tbody tr{cursor:pointer}
+.mini-wrap{max-height:290px;overflow:auto;border:1px solid var(--line);border-radius:10px}
+
+/* 库位分布条 */
+.dist-row{display:flex;align-items:center;gap:10px;padding:7px 0;border-bottom:1px dashed var(--line)}
+.dist-row:last-child{border-bottom:0}
+.dist-code{width:46px;flex:none;font-weight:700;color:#12325c}
+.dist-bar{flex:1;height:14px;border-radius:7px;background:#eef4fb;overflow:hidden;position:relative;border:1px solid #e4edf8}
+.dist-val{width:230px;flex:none;text-align:right;font-size:11.5px;color:var(--text-2)}
+.dist-val b{color:var(--text);font-weight:700}
+.advice{
+  background:#f4f9ff;border:1px solid #cfe0fb;border-radius:11px;
+  padding:12px 14px;font-size:13px;color:#12325c;line-height:1.75
+}
+.advice .tagline{display:inline-block;background:var(--primary);color:#fff;border-radius:999px;padding:1px 9px;font-size:11px;margin-right:8px}
+.chips{display:flex;gap:7px;flex-wrap:wrap;margin-top:2px}
+.chip{background:#f1f7ff;border:1px solid var(--line);border-radius:999px;padding:3px 10px;font-size:11.5px;color:var(--text-2)}
+.chip b{color:var(--text)}
+.toast{
+  position:fixed;left:50%;bottom:26px;transform:translate(-50%,16px);z-index:120;
+  background:#0f2540;color:#fff;padding:9px 16px;border-radius:10px;font-size:12.5px;
+  opacity:0;pointer-events:none;transition:.22s;box-shadow:0 10px 26px rgba(15,37,64,.28)
+}
+.toast.show{opacity:1;transform:translate(-50%,0)}
+.empty{padding:28px;text-align:center;color:var(--text-3);font-size:12.5px}
+@media (max-width:1500px){
+  .kg-value{font-size:26px}
+  .kg-cell.key .kg-value{font-size:28px}
+  .area-grid{grid-template-columns:repeat(auto-fill,minmax(198px,1fr))}
+}
+
+/* ---------- 品名链接 / 搜索高亮 ---------- */
+.name-link{color:var(--primary);font-weight:600;cursor:pointer}
+.name-link:hover{text-decoration:underline}
+mark{background:#ffe9a8;color:inherit;border-radius:2px;padding:0 1px}
+
+/* ---------- 颜色维度下钻（批次 / 货位） ---------- */
+.cm-back{margin-bottom:12px}
+.color-link{color:var(--primary);font-weight:600;cursor:pointer;text-decoration:underline;text-underline-offset:2px}
+tr.color-row{cursor:pointer}
+tr.color-row:hover td{background:#eef6ff}
+tr.color-row td:first-child{box-shadow:inset 3px 0 0 var(--primary-2)}
+.tag-lock{color:#b3720c;background:#fdf3e2;border-color:#f3d9a6}
+
+/* ---------- 视图切换（看板视图 / 库存结存表视图） ---------- */
+[hidden]{display:none !important}
+
+/* ---------- 库存结存表视图（ERP 风格：灰白底 / 密集小字号 / 蓝色强调） ---------- */
+.erp-view{
+  background:#eef1f5;color:#333;font-size:12px;
+  min-height:calc(100vh - 57px);display:flex;flex-direction:column
+}
+.erp-titlebar{display:flex;align-items:flex-end;gap:10px;padding:4px 10px 0;background:#fff;border-bottom:1px solid #c9d3de}
+.erp-app{font-size:13px;font-weight:700;color:#1f2d3d;padding-bottom:5px}
+.erp-tab{display:flex;align-items:center;gap:8px;font-size:12px;background:#fff;border:1px solid #c9d3de;border-bottom-color:#fff;border-radius:3px 3px 0 0;padding:3px 8px;margin-bottom:-1px}
+.erp-tab .x{cursor:pointer;color:#8a97a5}
+.erp-tab .x:hover{color:var(--danger)}
+.erp-icos{margin-left:auto;display:flex;gap:4px;padding-bottom:4px}
+.erp-icos button{width:22px;height:20px;border:1px solid #c9d3de;background:#fbfcfe;border-radius:2px;font-size:11px;color:#44586d;line-height:1;padding:0}
+.erp-icos button:hover{border-color:var(--primary);color:var(--primary)}
+.erp-toolbar{display:flex;align-items:center;gap:6px;padding:5px 10px;background:#fbfcfe;border-bottom:1px solid #d8dfe7}
+.erp-toolbar button{height:23px;padding:0 10px;font-size:12px;border:1px solid #c2ccd7;background:linear-gradient(#fff,#eef2f6);border-radius:2px;color:#33475b}
+.erp-toolbar button:hover{border-color:var(--primary);color:var(--primary);background:#f2f8ff}
+.erp-hint{font-size:11.5px;color:#6b7a8a}
+.erp-query{background:#eff2f5;border-bottom:1px solid #d8dfe7;padding:7px 10px}
+.erp-qrow{display:flex;flex-wrap:wrap;align-items:center;gap:3px 6px;margin-bottom:5px}
+/* 标签 + 控件绑成一个不可拆分的整体：换行只在「项」之间发生，不会出现标签与控件分离 */
+.erp-qitem{display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
+.erp-qrow:last-child{margin-bottom:0}
+.erp-qlabel{font-size:12px;color:#4a5b6d;text-align:right;min-width:52px;width:auto;flex:none;display:inline-block;vertical-align:middle;white-space:nowrap;padding-right:8px}
+.erp-inp{height:22px;min-width:96px;border:1px solid #c2ccd7;background:#fff;font-size:12px;color:#2b3a4d;padding:0 5px;border-radius:2px;font-family:inherit;outline:0;display:inline-block;vertical-align:middle;line-height:20px}
+.erp-inp:focus{border-color:var(--primary)}
+select.erp-inp{height:22px;padding:0 2px}
+.erp-inp.ro{background:#fafbfc;color:#96a1ad;border-color:#d5dce3;cursor:default}
+.erp-inp.wide{min-width:132px}
+.erp-inp.num-in{width:64px;min-width:64px;text-align:right}
+.erp-modes{display:flex;align-items:center;gap:0;padding:5px 10px;background:#fff;border-bottom:1px solid #d8dfe7}
+.erp-mode-label{font-size:12px;color:#4a5b6d;margin-right:8px}
+.erp-mode{border:1px solid #c2ccd7;border-right-width:0;background:#f7f9fb;color:#4a5b6d;font-size:12px;height:24px;padding:0 16px;cursor:pointer}
+.erp-mode:first-of-type{border-radius:3px 0 0 3px}
+.erp-mode:last-of-type{border-right-width:1px;border-radius:0 3px 3px 0}
+.erp-mode:hover{background:#eaf2fd}
+.erp-mode.active{background:var(--primary);border-color:var(--primary);color:#fff;font-weight:700}
+.erp-stat{display:flex;align-items:center;gap:16px;flex-wrap:wrap;padding:5px 10px;background:#fff;border-bottom:1px solid #d8dfe7;font-size:12px;color:#33475b}
+.erp-stat b{color:#1a5fb4}
+.erp-table-wrap{flex:1;min-height:0;overflow:auto;background:#fff}
+table.erp-table{font-size:11.5px;border-collapse:separate;border-spacing:0;width:100%}
+.erp-table thead th{position:sticky;top:0;z-index:3;background:#dbe9f7;color:#1f3b5c;font-weight:700;text-align:left;padding:4px 6px;border-right:1px solid #b7c9de;border-bottom:1px solid #9fb8d2;white-space:nowrap}
+.erp-table tbody td{padding:2px 6px;height:26px;border-right:1px solid #dfe4e9;border-bottom:1px solid #e6eaee;white-space:nowrap;color:#2b3a4d}
+.erp-table tbody tr{cursor:default}
+.erp-table tbody tr:nth-child(even) td{background:#f8fbff}
+.erp-table tbody tr:hover td{background:#e8f2ff}
+.erp-table tfoot td{position:sticky;bottom:0;z-index:2;background:#eaf2fb;color:#1f3b5c;font-weight:700;padding:4px 6px;border-right:1px solid #b7c9de;border-top:1px solid #9fb8d2;white-space:nowrap}
+.erp-table td.r,th.r{text-align:right}
+.erp-table td.c,th.c{text-align:center}
+.erp-link{color:#1a5fb4;cursor:pointer}
+.erp-link:hover{text-decoration:underline}
+.erp-neg{color:var(--danger)}
+.erp-empty{padding:26px;text-align:center;color:#96a1ad;font-size:12px}
+.erp-float{position:fixed;right:16px;bottom:64px;z-index:70;display:flex;flex-direction:column;gap:8px}
+.erp-float button{width:34px;height:34px;border-radius:50%;border:0;background:#2b3a4d;color:#fff;font-size:14px;box-shadow:0 4px 12px rgba(15,37,64,.28);display:flex;align-items:center;justify-content:center;padding:0}
+.erp-float button:hover{background:var(--primary)}
+</style>
+</head>
+<body>
+
+<!-- ================= 顶部栏 ================= -->
+<header class="topbar">
+  <div class="brand">
+    <div class="brand-logo">库</div>
+    <div>
+      <h1>库位库存看板</h1>
+      <p>天鸿网布 · 广州仓 · 库位占用与库存变动</p>
+    </div>
+  </div>
+  <div class="top-right">
+    <span class="badge"><span class="dot"></span>数据源：备货策略系统 · 需求表</span>
+    <span class="sync-time">同步时间 <b id="syncTime">2026-12-15 10:30</b></span>
+    <button class="btn" id="btnBalance">库存结存表</button>
+    <button class="btn" id="btnSpec">口径说明</button>
+    <button class="btn btn-primary" id="btnRefresh">刷新同步</button>
+  </div>
+</header>
+
+<main class="wrap" id="viewBoard">
+  <!-- ================= 模式 Tab（置顶，置于 KPI 卡上方） ================= -->
+  <section class="mode-bar" id="modeTabs"></section>
+
+  <!-- ================= KPI 卡一：库存总览（三段式 12 格） ================= -->
+  <section class="kpi-row">
+    <div class="card kpi-card">
+      <div class="card-head">
+        <div class="ttl"><span class="bar"></span><span class="ico">▦</span><span id="kpiTotalTitle">库存总览</span></div>
+        <div class="head-tools">
+          <span class="tool-label">仓库</span>
+          <select id="fltWarehouse" title="按仓库筛选（选择会自动保存，下次打开沿用）"></select>
+        </div>
+        <div class="hint" id="kpiTotalHint"></div>
+      </div>
+      <div class="kpi-body" id="kpiTotalTiles"></div>
+    </div>
+
+    <!-- ================= KPI 卡二：库存变动（3 列 × 3 组） ================= -->
+    <div class="card kpi-card">
+      <div class="card-head">
+        <div class="ttl"><span class="bar"></span><span class="ico">↕</span><span id="kpiFlowTitle">库存变动</span></div>
+        <div class="head-tools">
+          <span class="tool-label">统计区间</span>
+          <input type="date" class="date-input" id="dateFrom" title="统计开始日期">
+          <span class="tool-sep">→</span>
+          <input type="date" class="date-input" id="dateTo" title="统计结束日期">
+        </div>
+        <div class="hint" id="kpiFlowHint"></div>
+      </div>
+      <div class="kpi-body" id="kpiFlowTiles"></div>
+    </div>
+  </section>
+
+  <!-- ================= 主体（单列：库位看板在上，备货明细在下） ================= -->
+  <section class="content">
+    <!-- 库位看板 -->
+    <div class="card">
+      <div class="card-head">
+        <div class="ttl"><span class="bar"></span><span class="ico">▤</span>库位看板</div>
+        <div class="hint" id="areaHint"></div>
+      </div>
+      <div class="area-grid" id="areaGrid"></div>
+    </div>
+
+    <!-- 备货明细 -->
+    <div class="card">
+      <div class="card-head">
+        <div class="ttl"><span class="bar"></span><span class="ico">☰</span>备货明细</div>
+        <div class="hint" id="tableCount">共 0 条 / 筛选后 0 条</div>
+      </div>
+      <div class="filters">
+        <div class="field" style="flex:1;min-width:250px">
+          <div class="search-box">
+            <span class="ico">⌕</span>
+            <input id="searchInput" type="text" placeholder="搜索品名或颜色，如：树脂网 / 黑色" autocomplete="off">
+          </div>
+          <div class="suggest" id="suggestBox"></div>
+        </div>
+        <span class="filter-label">库位</span>
+        <select id="fltArea"><option value="">全部</option></select>
+        <span class="filter-label">预警</span>
+        <select id="fltWarn">
+          <option value="">全部</option>
+          <option value="warn">仅缺货预警</option>
+        </select>
+        <button class="btn" id="btnReset">重置</button>
+      </div>
+      <div class="table-wrap" id="tableWrap">
+        <table id="detailTable">
+          <thead>
+            <tr>
+              <th class="l sticky">品名</th>
+              <th class="c">模式</th>
+              <th class="c">库位</th>
+              <th id="thStock">在仓</th>
+              <th>条数</th>
+              <th>已占</th>
+              <th id="thTransit">在途</th>
+              <th>条数</th>
+              <th>预计占</th>
+              <th id="thRemain">库位剩余</th>
+              <th id="thInflow">流入</th>
+              <th id="thOutflow">流出</th>
+              <th>变动</th>
+            </tr>
+          </thead>
+          <tbody id="detailTbody"></tbody>
+          <tfoot id="detailTfoot"></tfoot>
+        </table>
+      </div>
+      <div class="table-foot" id="tableFoot"></div>
+    </div>
+  </section>
+</main>
+
+<!-- ================= 库存结存表视图（ERP 风格 · 同文件内双视图切换） ================= -->
+<section class="erp-view" id="viewBalance" hidden>
+  <div class="erp-titlebar">
+    <div class="erp-app">天鸿网布 · 库存结存表</div>
+    <div class="erp-tab">库存结存表<span class="x" id="erpTabClose">×</span></div>
+    <div class="erp-icos">
+      <button type="button" title="库存">▣</button>
+      <button type="button" title="色卡">▤</button>
+      <button type="button" title="隐藏列">▥</button>
+    </div>
+  </div>
+
+  <div class="erp-toolbar">
+    <button type="button" id="erpBtnSetting">设置</button>
+    <button type="button" id="erpBtnBack">返回上一层</button>
+    <button type="button" id="erpBtnCopy">复制</button>
+    <span class="erp-hint" id="erpScopeHint" style="margin-left:auto">数据源：备货策略系统 · 需求表（批次由在仓库存确定性拆分）</span>
+  </div>
+
+  <div class="erp-query">
+    <!-- 说明：条件区共两类标签 —— 三个「可编辑筛选」（品名 / 颜色 / 仓库，控件自带 title 说明）与三个
+         「只读回显」（产品品名（当前）/ 颜色（当前）/ 仓库（当前）），后者随下拉实时刷新，
+         不会出现 Demo 数据里不存在的颜色值；不承载任何值的空占位项已移除，避免挤压换行。 -->
+    <div class="erp-qrow">
+      <span class="erp-qitem"><span class="erp-qlabel">分布：</span><span class="erp-inp ro">按库位区域</span></span>
+      <span class="erp-qitem"><span class="erp-qlabel">仓库：</span><select class="erp-inp" id="erpWh" title="按仓库过滤结存数据"></select></span>
+      <span class="erp-qitem"><span class="erp-qlabel">显示仓库：</span><span class="erp-inp ro">全部</span></span>
+      <span class="erp-qitem"><span class="erp-qlabel">明细层：</span><select class="erp-inp" id="erpLevel" title="切换明细层级（与下方显示方式联动）"><option value="batch">批号层</option><option value="color">颜色层</option></select></span>
+      <span class="erp-qitem"><span class="erp-qlabel">产品分组：</span><span class="erp-inp ro">按品名</span></span>
+      <span class="erp-qitem"><span class="erp-qlabel">仓库分组：</span><span class="erp-inp ro">按仓库</span></span>
+      <span class="erp-qitem"><span class="erp-qlabel">单据类型：</span><span class="erp-inp ro">全部</span></span>
+      <span class="erp-qitem"><span class="erp-qlabel">品名：</span><select class="erp-inp wide" id="erpName" title="按品名过滤结存数据"></select></span>
+      <span class="erp-qitem"><span class="erp-qlabel">颜色：</span><select class="erp-inp" id="erpColor" title="按颜色过滤结存数据"></select></span>
+    </div>
+    <div class="erp-qrow">
+      <span class="erp-qitem"><span class="erp-qlabel">产品品名（当前）：</span><span class="erp-inp ro" id="erpEchoName">全部品名</span></span>
+      <span class="erp-qitem"><span class="erp-qlabel">颜色（当前）：</span><span class="erp-inp ro" id="erpEchoColor">全部颜色</span></span>
+      <span class="erp-qitem"><span class="erp-qlabel">正品库存估计：</span><select class="erp-inp" id="erpQuality" title="按正品 / 残次估计过滤"><option value="all">全部</option><option value="normal">正常</option><option value="defect">残次</option></select></span>
+      <span class="erp-qitem"><span class="erp-qlabel">备货率：</span><input class="erp-inp num-in" id="erpRate" type="number" min="0" step="1" value="62" title="每条重量（斤），用于估算条数"><span class="erp-hint">斤/条</span></span>
+      <span class="erp-qitem"><span class="erp-qlabel">仓库（当前）：</span><span class="erp-inp ro" id="erpEchoWh">全部仓库</span></span>
+    </div>
+  </div>
+
+  <div class="erp-modes" id="erpModes"></div>
+  <div class="erp-stat" id="erpStat"></div>
+
+  <div class="erp-table-wrap">
+    <table class="erp-table">
+      <thead>
+        <tr>
+          <th style="width:46px" class="c">行号</th>
+          <th>品名</th>
+          <th>规格/包装</th>
+          <th>产品品名</th>
+          <th>颜色</th>
+          <th>批号</th>
+          <th class="r">数量</th>
+          <th class="c">单位</th>
+          <th>仓库</th>
+          <th>所属仓位</th>
+          <th>行备注</th>
+          <th class="c">状态</th>
+          <th>批次首次入库时间</th>
+          <th>盘盈号</th>
+          <th>卷号</th>
+        </tr>
+      </thead>
+      <tbody id="erpTbody"></tbody>
+      <tfoot id="erpTfoot"></tfoot>
+    </table>
+  </div>
+
+  <div class="erp-float">
+    <button type="button" title="搜索" id="erpFloatSearch">⌕</button>
+    <button type="button" title="设置" id="erpFloatSetting">⚙</button>
+    <button type="button" title="帮助" id="erpFloatHelp">?</button>
+    <button type="button" title="返回上一层" id="erpFloatBack">↩</button>
+  </div>
+</section>
+
+<!-- 抽屉 + 弹窗 + 提示 -->
+<div class="mask" id="drawerMask"></div>
+<aside class="drawer" id="drawer">
+  <div class="drawer-head">
+    <div><h3 id="drawerTitle">库位明细</h3><p id="drawerSub"></p></div>
+    <button class="icon-btn" id="drawerClose">×</button>
+  </div>
+  <div class="drawer-body" id="drawerBody"></div>
+</aside>
+<div class="mask" id="modalMask"></div>
+<div class="modal" id="modal">
+  <div class="modal-head">
+    <div><h3 id="modalTitle">标题</h3><p id="modalSub"></p></div>
+    <button class="icon-btn" id="modalClose">×</button>
+  </div>
+  <div class="modal-body" id="modalBody"></div>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+/* ============================================================
+ * 库位库存看板 · 全部业务逻辑
+ * 【可改口径区】1) CONFIG 2) FLOORS 3) MOCK_DATA
+ * 【派生计算区】computeRow / summarize / computeArea / computeFloor
+ * 【渲染区】renderKpi / renderModeTabs / renderAreas / renderTable
+ * ============================================================ */
+
+/* ---------- 1. 全局可改常量 ---------- */
+var CONFIG = {
+  UNIT: '公斤',                          // 库存计量单位（展示层统一读此常量）
+  TOTAL_SLOTS: 15265,              // 全仓总坑位（现场手写库位规划合计）
+  SLOTS_PER_ROLL: 1,               // 每条占用坑位数：1 条 = 1 坑位（可调常量）
+  ROLL_UNITS: { '氨纶': 20, '其他': 100 }, // 条数换算：库存 ÷ 该值 = 条数（向下取整）
+  WARN_LINE: 0.90,                 // 利用率 ≥ 90% 标「紧张」
+  OVER_LINE: 1.00,                 // 利用率 > 100% 标「超仓」
+  DATE_MIN: '2026-12-01',          // 变动统计可选日期范围（demo 区间）
+  DATE_MAX: '2026-12-31',
+  DATE_DEFAULT_FROM: '2026-12-01', // 默认统计区间开始
+  DATE_DEFAULT_TO: '2026-12-15',   // 默认统计区间结束
+  SYNC_TIME: '2026-12-15 10:30'    // 初始同步时间（刷新后按当前时间更新）
+};
+
+/* ---------- 1b. 仓库清单（接真实系统时替换此数组即可） ---------- */
+var WAREHOUSES = [
+  { id:'',   label:'全部仓库' },
+  { id:'GZ', label:'广州仓'   },
+  { id:'FJ', label:'福建仓'   },
+  { id:'HZ', label:'杭州仓'   }
+];
+
+/* ---------- 2. 库位分区（现场手写库位规划） ---------- */
+var FLOORS = [
+  { id:'W1',   name:'1号仓',     cap:6994, areas:[ {code:'AB',cap:2140}, {code:'CE',cap:2400}, {code:'FK',cap:2169}, {code:'M1',cap:285} ] },
+  { id:'W2',   name:'2号仓',     cap:5895, areas:[ {code:'PQ',cap:1844}, {code:'RT',cap:2154}, {code:'XY',cap:1897} ] },
+  { id:'W3F1', name:'3号仓一层', cap:1188, areas:[ {code:'3A',cap:563},  {code:'3B',cap:625} ] },
+  { id:'W3F2', name:'3号仓二层', cap:1188, areas:[ {code:'3C',cap:563},  {code:'3E',cap:625} ] }
+];
+
+/* ---------- 3. 模式（Tab 分组） ---------- */
+var MODES = [
+  { id:'ALL', label:'总览' },
+  { id:'S+',  label:'S+'  },
+  { id:'S',   label:'S'   },
+  { id:'A',   label:'A'   },
+  { id:'B',   label:'B'   },
+  { id:'C',   label:'C'   },
+  { id:'Z',   label:'Z'   }
+];
+
+/* ---------- 4. 备货明细模拟数据（接真实接口时整体替换本数组即可） ---------- */
+var MOCK_DATA = [
+  { name:'40D皮安',        color:'本白', mode:'S+', score:54,  plan:339877, stock:55800, transit:60000, inflow:25200, outflow:16800, cat:'其他', area:'AB', wh:'GZ', inDate:'2026-12-02', outDate:'2026-12-05' },
+  { name:'圈型网',         color:'浅灰', mode:'S+', score:99,  plan:32020,  stock:32000, transit:20000, inflow:14400, outflow:9600,  cat:'其他', area:'AB', wh:'GZ', inDate:'2026-12-04', outDate:'2026-12-08' },
+  { name:'涤纶短丝土网',    color:'本白', mode:'S',  score:240, plan:102754, stock:22000, transit:10000, inflow:9900,  outflow:6600,  cat:'其他', area:'AB', wh:'GZ', inDate:'2026-12-01', outDate:'2026-12-06' },
+  { name:'40D皮安',        color:'黑色', mode:'S+', score:68,  plan:99380,  stock:37400, transit:70000, inflow:16800, outflow:11200, cat:'其他', area:'CE', wh:'GZ', inDate:'2026-12-03', outDate:'2026-12-07' },
+  { name:'西纱网',         color:'本白', mode:'S',  score:140, plan:36895,  stock:12800, transit:40000, inflow:5800,  outflow:3900,  cat:'其他', area:'CE', wh:'GZ', inDate:'2026-12-05', outDate:'2026-12-09' },
+  { name:'巴安网',         color:'米白', mode:'S',  score:228, plan:34148,  stock:28800, transit:20000, inflow:13000, outflow:8600,  cat:'其他', area:'CE', wh:'GZ', inDate:'2026-12-02', outDate:'2026-12-10' },
+  { name:'40A',            color:'本白', mode:'S+', score:224, plan:11237,  stock:40900, transit:45000, inflow:18400, outflow:12300, cat:'其他', area:'FK', wh:'GZ', inDate:'2026-12-06', outDate:'2026-12-04' },
+  { name:'法国网+水松网棉', color:'米白', mode:'S',  score:230, plan:22383,  stock:24300, transit:25000, inflow:10900, outflow:7300,  cat:'其他', area:'FK', wh:'GZ', inDate:'2026-12-03', outDate:'2026-12-11' },
+  { name:'法眼网',         color:'黑色', mode:'A',  score:160, plan:19729,  stock:4800,  transit:20000, inflow:2200,  outflow:1400,  cat:'其他', area:'FK', wh:'GZ', inDate:'2026-12-08', outDate:'2026-12-05' },
+  { name:'丹卖网',         color:'本白', mode:'A',  score:268, plan:11086,  stock:5000,  transit:6000,  inflow:2300,  outflow:1500,  cat:'其他', area:'M1', wh:'GZ', inDate:'2026-12-04', outDate:'2026-12-12' },
+  { name:'氨纶四面弹',      color:'黑色', mode:'B',  score:350, plan:52000,  stock:1400,  transit:2400,  inflow:700,   outflow:400,   cat:'氨纶', area:'M1', wh:'GZ', inDate:'2026-12-07', outDate:'2026-12-09' },
+  { name:'树脂网',         color:'本白', mode:'S',  score:86,  plan:51144,  stock:48000, transit:80000, inflow:21600, outflow:14400, cat:'其他', area:'PQ', wh:'GZ', inDate:'2026-12-01', outDate:'2026-12-03' },
+  { name:'树脂网',         color:'黑色', mode:'B',  score:86,  plan:12000,  stock:12000, transit:0,     inflow:5400,  outflow:3600,  cat:'其他', area:'PQ', wh:'GZ', inDate:'2026-12-09', outDate:'2026-12-13' },
+  { name:'70D皮安',        color:'本白', mode:'S',  score:153, plan:29414,  stock:55000, transit:60000, inflow:24800, outflow:16500, cat:'其他', area:'RT', wh:'GZ', inDate:'2026-12-05', outDate:'2026-12-02' },
+  { name:'H42A网',         color:'浅灰', mode:'S',  score:244, plan:30672,  stock:25000, transit:50000, inflow:11300, outflow:7500,  cat:'其他', area:'RT', wh:'FJ', inDate:'2026-12-06', outDate:'2026-12-07' },
+  { name:'S30A网甲',       color:'本白', mode:'A',  score:66,  plan:2898,   stock:30000, transit:40000, inflow:13500, outflow:9000,  cat:'其他', area:'XY', wh:'FJ', inDate:'2026-12-02', outDate:'2026-12-04' },
+  { name:'70D皮安',        color:'黑色', mode:'A',  score:86,  plan:8910,   stock:20000, transit:30000, inflow:9000,  outflow:6000,  cat:'其他', area:'XY', wh:'FJ', inDate:'2026-12-07', outDate:'2026-12-10' },
+  { name:'小伞网',         color:'本白', mode:'B',  score:148, plan:5642,   stock:12000, transit:20000, inflow:5400,  outflow:3600,  cat:'其他', area:'3A', wh:'FJ', inDate:'2026-12-03', outDate:'2026-12-12' },
+  { name:'小伞网',         color:'黑色', mode:'C',  score:148, plan:8900,   stock:8900,  transit:10000, inflow:4000,  outflow:2700,  cat:'其他', area:'3A', wh:'HZ', inDate:'2026-12-08', outDate:'2026-12-06' },
+  { name:'氨纶弹力网',      color:'本白', mode:'S+', score:320, plan:86000,  stock:4000,  transit:4000,  inflow:1800,  outflow:1200,  cat:'氨纶', area:'3B', wh:'HZ', inDate:'2026-12-04', outDate:'2026-12-11' },
+  { name:'氨纶四面弹',      color:'本白', mode:'Z',  score:350, plan:52000,  stock:2000,  transit:4000,  inflow:900,   outflow:600,   cat:'氨纶', area:'3B', wh:'HZ', inDate:'2026-12-10', outDate:'2026-12-13' },
+  { name:'氨纶网(消光)',    color:'浅灰', mode:'C',  score:280, plan:42000,  stock:3000,  transit:4000,  inflow:1400,  outflow:900,   cat:'氨纶', area:'3C', wh:'HZ', inDate:'2026-12-12', outDate:'2026-12-09' },
+  { name:'氨纶双网',        color:'黑色', mode:'Z',  score:190, plan:25000,  stock:5200,  transit:4400,  inflow:2300,  outflow:1600,  cat:'氨纶', area:'3E', wh:'HZ', inDate:'2026-12-14', outDate:'2026-12-15' }
+];
+
+/* ============================================================
+ * 派生计算区（纯函数，便于后续调整口径）
+ * ============================================================ */
+
+/** 取某品类每条占用数量（单位见 CONFIG.UNIT）；未配置时按「其他」口径 100 处理 */
+function unitOf(cat){
+  return (CONFIG.ROLL_UNITS && CONFIG.ROLL_UNITS[cat] !== undefined)
+    ? CONFIG.ROLL_UNITS[cat] : 100;
+}
+
+/** 单行派生计算：条数 / 坑位 / 缺口 / 预警 / 流入流出 */
+function computeRow(r){
+  var unit        = unitOf(r.cat);
+  var inRolls     = Math.floor(r.stock / unit);                    // 在仓条数（向下取整）
+  var trRolls     = Math.floor(r.transit / unit);                  // 在途条数（向下取整）
+  var usedSlots   = Math.ceil(inRolls / CONFIG.SLOTS_PER_ROLL);    // 已占坑位
+  var needSlots   = Math.ceil(trRolls / CONFIG.SLOTS_PER_ROLL);    // 预计占坑（在途入库后新增占用）
+  var totalSlots  = usedSlots + needSlots;                         // 总占坑位
+  var theoretical = r.stock + r.transit;                           // 理论库存
+  var gap         = Math.max(0, r.plan - theoretical);              // 缺口量
+  var gapRate     = r.plan > 0 ? gap / r.plan : 0;                  // 缺口率
+  var remaining   = CONFIG.TOTAL_SLOTS - totalSlots;               // 剩余坑位（全仓口径）
+  var inflow      = Number(r.inflow) || 0;                         // 本期入库量
+  var outflow     = Number(r.outflow) || 0;                        // 本期出库量
+  var inFlowRolls = Math.floor(inflow / unit);                     // 流入条数
+  var outFlowRolls= Math.floor(outflow / unit);                    // 流出条数
+  var inFlowSlots = Math.ceil(inFlowRolls / CONFIG.SLOTS_PER_ROLL);// 流入坑位
+  var outFlowSlots= Math.ceil(outFlowRolls / CONFIG.SLOTS_PER_ROLL);// 流出坑位
+  return {
+    name:r.name, color:r.color, mode:r.mode, score:r.score, plan:r.plan,
+    stock:r.stock, transit:r.transit, inflow:inflow, outflow:outflow,
+    cat:r.cat, area:r.area, unit:unit,
+    wh:r.wh || '', inDate:r.inDate || '', outDate:r.outDate || '',
+    inRolls:inRolls, trRolls:trRolls,
+    usedSlots:usedSlots, needSlots:needSlots, totalSlots:totalSlots,
+    theoretical:theoretical, gap:gap, gapRate:gapRate, remaining:remaining,
+    inFlowRolls:inFlowRolls, outFlowRolls:outFlowRolls,
+    inFlowSlots:inFlowSlots, outFlowSlots:outFlowSlots,
+    deltaStock:inflow - outflow,
+    deltaRolls:inFlowRolls - outFlowRolls,
+    deltaSlots:inFlowSlots - outFlowSlots,
+    alert: gap > 0 ? '缺货预警' : '正常'
+  };
+}
+
+/** 日期区间判定：落在 [state.dateFrom, state.dateTo] 内才算数（端点为空表示不限） */
+function inDateRange(d){
+  if (!d) return false;
+  if (state.dateFrom && d < state.dateFrom) return false;
+  if (state.dateTo && d > state.dateTo) return false;
+  return true;
+}
+
+/** 单行在当前统计区间内的流入 / 流出（含条数与坑位） */
+function rowFlow(r){
+  var inOk = inDateRange(r.inDate), outOk = inDateRange(r.outDate);
+  return {
+    inflow: inOk ? r.inflow : 0,
+    outflow: outOk ? r.outflow : 0,
+    inFlowRolls: inOk ? r.inFlowRolls : 0,
+    outFlowRolls: outOk ? r.outFlowRolls : 0,
+    inFlowSlots: inOk ? r.inFlowSlots : 0,
+    outFlowSlots: outOk ? r.outFlowSlots : 0
+  };
+}
+
+/** 一组明细的汇总（卡一 / 卡二 / 表格合计共用同一口径） */
+function summarize(rows){
+  var s = { count:rows.length, stock:0, inRolls:0, transit:0, trRolls:0,
+            used:0, need:0, plan:0, theoretical:0, gap:0,
+            inflow:0, outflow:0, inFlowRolls:0, outFlowRolls:0, inFlowSlots:0, outFlowSlots:0 };
+  for (var i=0;i<rows.length;i++){
+    var r = rows[i];
+    s.stock += r.stock; s.inRolls += r.inRolls;
+    s.transit += r.transit; s.trRolls += r.trRolls;
+    s.used += r.usedSlots; s.need += r.needSlots;
+    s.plan += r.plan; s.theoretical += r.theoretical; s.gap += r.gap;
+    var f = rowFlow(r);                          // 流入 / 流出按当前统计区间统计
+    s.inflow += f.inflow; s.outflow += f.outflow;
+    s.inFlowRolls += f.inFlowRolls; s.outFlowRolls += f.outFlowRolls;
+    s.inFlowSlots += f.inFlowSlots; s.outFlowSlots += f.outFlowSlots;
+  }
+  s.totalStock = s.stock + s.transit;                 // 总库存 = 在仓 + 在途
+  s.totalRolls = s.inRolls + s.trRolls;               // 总条数 = 在仓条数 + 在途条数
+  s.totalSlots = s.used + s.need;                     // 总坑位 = 已占 + 预计占
+  s.remainingTotal = CONFIG.TOTAL_SLOTS - s.totalSlots;   // 剩余坑位（总览行）
+  s.remainingStock = CONFIG.TOTAL_SLOTS - s.used;         // 剩余坑位（在仓行）
+  s.remainingAfter = CONFIG.TOTAL_SLOTS - s.used - s.need;// 剩余坑位（在途入库后）
+  s.deltaStock = s.inflow - s.outflow;                // 库存变动 = 流入 − 流出
+  s.deltaRolls = s.inFlowRolls - s.outFlowRolls;      // 条数变动
+  s.deltaSlots = s.inFlowSlots - s.outFlowSlots;      // 坑位变动
+  s.usedPct  = CONFIG.TOTAL_SLOTS > 0 ? s.used / CONFIG.TOTAL_SLOTS : 0;
+  s.totalPct = CONFIG.TOTAL_SLOTS > 0 ? s.totalSlots / CONFIG.TOTAL_SLOTS : 0;
+  s.gapRate  = s.plan > 0 ? s.gap / s.plan : 0;
+  s.skuCount = uniqueCount(rows.map(function(r){ return r.name; }));
+  s.cats = groupCats(rows);
+  return s;
+}
+
+/** 品类分布：在仓库存 + 条数 */
+function groupCats(rows){
+  var map = {};
+  rows.forEach(function(r){
+    if (!map[r.cat]) map[r.cat] = { cat:r.cat, stock:0, inRolls:0, transit:0, trRolls:0 };
+    map[r.cat].stock += r.stock; map[r.cat].inRolls += r.inRolls;
+    map[r.cat].transit += r.transit; map[r.cat].trRolls += r.trRolls;
+  });
+  return Object.keys(map).map(function(k){ return map[k]; });
+}
+
+function uniqueCount(arr){
+  var set = {};
+  arr.forEach(function(v){ set[v] = 1; });
+  return Object.keys(set).length;
+}
+
+/** 库位区域汇总：已占 / 预计占 / 总占 / 剩余 / 利用率 */
+function computeArea(area, scopeRows){
+  var rows = scopeRows.filter(function(r){ return r.area === area.code; });
+  var s = summarize(rows);
+  s.code = area.code;
+  s.cap = area.cap;
+  s.floorId = area.floorId;
+  s.floorName = area.floorName;
+  s.building = area.building;
+  s.remaining = area.cap - s.totalSlots;                      // 区域剩余坑位
+  s.util = area.cap > 0 ? s.totalSlots / area.cap : 0;        // 区域利用率
+  s.status = s.util > CONFIG.OVER_LINE ? '超仓'
+           : (s.util >= CONFIG.WARN_LINE ? '紧张' : '正常');
+  s.rows = rows;
+  return s;
+}
+
+/** 楼层汇总（口径说明表小计用） */
+function computeFloor(floor, scopeRows){
+  var areas = floor.areas.map(function(a){ return computeArea(a, scopeRows); });
+  var s = { id:floor.id, name:floor.name, cap:floor.cap, areas:areas, building:floor.building };
+  s.used = sumOf(areas, 'used'); s.need = sumOf(areas, 'need');
+  s.total = sumOf(areas, 'totalSlots'); s.stock = sumOf(areas, 'stock');
+  s.inRolls = sumOf(areas, 'inRolls'); s.transit = sumOf(areas, 'transit');
+  s.trRolls = sumOf(areas, 'trRolls'); s.plan = sumOf(areas, 'plan');
+  s.gap = sumOf(areas, 'gap'); s.gapRate = s.plan > 0 ? s.gap / s.plan : 0;
+  s.remaining = floor.cap - s.total;
+  s.util = floor.cap > 0 ? s.total / floor.cap : 0;
+  s.skuCount = uniqueCount(concatRows(areas, 'rows').map(function(r){ return r.name; }));
+  s.status = s.util > CONFIG.OVER_LINE ? '超仓'
+           : (s.util >= CONFIG.WARN_LINE ? '紧张' : '正常');
+  return s;
+}
+
+function sumOf(list, key){
+  return list.reduce(function(a, b){ return a + b[key]; }, 0);
+}
+function concatRows(list, key){
+  var out = [];
+  list.forEach(function(o){ out = out.concat(o[key]); });
+  return out;
+}
+
+/* ============================================================
+ * 全局状态与数据准备
+ * ============================================================ */
+var ROWS = [];          // 全部派生后的明细（23 行）
+var AREA_INFO = [];     // 全部库位区域（含楼层归属）
+
+/** 全局视图状态：Tab 决定模式子集，仓库筛选与统计区间为全局口径（对全部模块生效） */
+var state = { tab:'ALL', search:'', area:'', warn:'', wh:'', dateFrom:CONFIG.DATE_DEFAULT_FROM, dateTo:CONFIG.DATE_DEFAULT_TO, view:'board' };
+
+/** 本地偏好存储键（仓库选择 / 统计区间） */
+var PREFS_KEY = 'slotboard.v3.prefs';
+
+/** 读取上次保存的偏好（仓库 / 统计区间）；localStorage 不可用时静默用默认值 */
+function loadPrefs(){
+  try{
+    var raw = window.localStorage ? window.localStorage.getItem(PREFS_KEY) : null;
+    if (!raw) return;
+    var p = JSON.parse(raw);
+    if (!p) return;
+    if (typeof p.wh === 'string' && WAREHOUSES.some(function(w){ return w.id === p.wh; })) state.wh = p.wh;
+    if (typeof p.dateFrom === 'string' && p.dateFrom) state.dateFrom = p.dateFrom;
+    if (typeof p.dateTo === 'string' && p.dateTo) state.dateTo = p.dateTo;
+  }catch(e){ /* 读取失败忽略 */ }
+}
+
+/** 保存偏好：每次变更即时写入，下次打开沿用（每天保持最新选择） */
+function savePrefs(){
+  try{
+    if (!window.localStorage) return;
+    window.localStorage.setItem(PREFS_KEY, JSON.stringify({ wh:state.wh, dateFrom:state.dateFrom, dateTo:state.dateTo }));
+  }catch(e){ /* 写入失败忽略 */ }
+}
+
+/** 当前仓库名称（全部仓库时返回「全部仓库」） */
+function warehouseLabel(){
+  for (var i=0;i<WAREHOUSES.length;i++){ if (WAREHOUSES[i].id === state.wh) return WAREHOUSES[i].label; }
+  return '全部仓库';
+}
+
+/** 初始化：楼层 / 区域索引 + 明细派生 */
+function buildModel(){
+  AREA_INFO = [];
+  FLOORS.forEach(function(f){
+    // 「3号仓一层 / 二层」同属一栋楼，用于备货建议推荐
+    f.building = f.name.replace(/[一二三四五]层$/, '');
+    f.areas.forEach(function(a){
+      a.floorId = f.id; a.floorName = f.name; a.building = f.building;
+      AREA_INFO.push(a);
+    });
+  });
+  ROWS = MOCK_DATA.map(function(src, i){
+    var row = computeRow(src);
+    row.srcIndex = i;                  // 原始行序（批次派生等确定性规则使用）
+    return row;
+  });
+  buildAllBatches();                    // 批次行由在仓库存确定性派生（弹窗与结存表共用）
+  // 同步测试钩子里的 ROWS 引用，保证外部读取到最新派生结果
+  if (window.SLOT_BOARD) window.SLOT_BOARD.ROWS = ROWS;
+}
+
+/** 当前 Tab + 当前仓库对应的数据子集（Tab 与仓库筛选叠加生效） */
+function currentRows(){
+  var base = state.tab === 'ALL'
+    ? ROWS.slice()
+    : ROWS.filter(function(r){ return r.mode === state.tab; });
+  if (state.wh) base = base.filter(function(r){ return r.wh === state.wh; });
+  return base;
+}
+
+/** Tab 合法性校验 */
+function normalizeTab(tab){
+  var id = String(tab === undefined || tab === null ? 'ALL' : tab);
+  for (var i=0;i<MODES.length;i++){ if (MODES[i].id === id) return id; }
+  return 'ALL';
+}
+
+/** 当前 Tab 名称（总览 / S+ / S ...） */
+function tabLabel(){
+  for (var i=0;i<MODES.length;i++){ if (MODES[i].id === state.tab) return MODES[i].label; }
+  return '总览';
+}
+
+/** 切换 Tab 并重渲染全部模块 */
+function setTab(tab){
+  state.tab = normalizeTab(tab);
+  renderAll();
+}
+
+/* ============================================================
+ * 通用格式化
+ * ============================================================ */
+function num(n){
+  if (n === null || n === undefined || isNaN(n)) return '—';
+  return Number(n).toLocaleString('en-US');
+}
+/** 带符号数值：正数前缀 +，负数前缀 −（U+2212） */
+function signed(n){
+  var v = Number(n) || 0;
+  if (v > 0) return '+' + num(v);
+  if (v < 0) return '−' + num(Math.abs(v));
+  return num(0);
+}
+/** 变动值配色：正=绿 / 负=红 / 零=中性 */
+function deltaCls(n){
+  var v = Number(n) || 0;
+  if (v > 0) return 'pos';
+  if (v < 0) return 'neg';
+  return 'zero';
+}
+function pct(v, digits){
+  var d = (digits === undefined) ? 1 : digits;
+  return (v * 100).toFixed(d) + '%';
+}
+function esc(s){
+  return String(s === null || s === undefined ? '' : s)
+    .replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
+    .replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+}
+
+/* ============================================================
+ * 渲染：KPI 卡一（库存总览 · 三段式 12 格）
+ * ============================================================ */
+/** 单个指标格：标签 + 大数字 + 单位 */
+function cellHtml(label, value, unit, opts){
+  opts = opts || {};
+  var cls = opts.cls ? ' ' + opts.cls : '';
+  var keyCls = opts.key ? ' key' : '';
+  return '<div class="kg-cell' + keyCls + '">'+
+    '<div class="kg-label">' + esc(label) + '</div>'+
+    '<div class="kg-value' + cls + '">' + esc(value) +
+      (unit ? '<span class="unit">' + esc(unit) + '</span>' : '') +
+    '</div></div>';
+}
+
+/** 卡一：3 组 × 4 列 */
+function totalTilesHtml(s, mini){
+  var g1 = [
+    cellHtml('总库存', num(s.totalStock), CONFIG.UNIT, {key:true}),
+    cellHtml('总条数', num(s.totalRolls), '条'),
+    cellHtml('总坑位', num(s.totalSlots), '个'),
+    cellHtml('剩余坑位', num(s.remainingTotal), '个', {cls: s.remainingTotal < 0 ? 'neg' : ''})
+  ];
+  var g2 = [
+    cellHtml('在仓库存', num(s.stock), CONFIG.UNIT),
+    cellHtml('在仓条数', num(s.inRolls), '条'),
+    cellHtml('已占坑位', num(s.used), '个'),
+    cellHtml('剩余坑位', num(s.remainingStock), '个', {cls: s.remainingStock < 0 ? 'neg' : ''})
+  ];
+  var g3 = [
+    cellHtml('在途库存', num(s.transit), CONFIG.UNIT),
+    cellHtml('在途条数', num(s.trRolls), '条'),
+    cellHtml('预计占坑', num(s.need), '个'),
+    cellHtml('剩余坑位（预计后）', num(s.remainingAfter), '个', {cls: s.remainingAfter < 0 ? 'neg' : ''})
+  ];
+  return groupHtml([g1, g2, g3], mini);
+}
+
+/** 卡二：3 组 × 3 列（变动 / 流入 / 流出） */
+function flowTilesHtml(s, mini){
+  var g1 = [
+    cellHtml('库存变动', signed(s.deltaStock), CONFIG.UNIT, {key:true, cls:deltaCls(s.deltaStock)}),
+    cellHtml('条数变动', signed(s.deltaRolls), '条', {key:true, cls:deltaCls(s.deltaRolls)}),
+    cellHtml('坑位变动', signed(s.deltaSlots), '个', {key:true, cls:deltaCls(s.deltaSlots)})
+  ];
+  var g2 = [
+    cellHtml('流入库存', num(s.inflow), CONFIG.UNIT),
+    cellHtml('流入条数', num(s.inFlowRolls), '条'),
+    cellHtml('流入坑位', num(s.inFlowSlots), '个')
+  ];
+  var g3 = [
+    cellHtml('流出库存', num(s.outflow), CONFIG.UNIT),
+    cellHtml('流出条数', num(s.outFlowRolls), '条'),
+    cellHtml('流出坑位', num(s.outFlowSlots), '个')
+  ];
+  return groupHtml([g1, g2, g3], mini, true);
+}
+
+/** 三组指标格的统一容器 */
+function groupHtml(groups, mini, cols3){
+  return '<div class="kpi-groups' + (mini ? ' mini' : '') + (cols3 ? ' cols3' : '') + '">' +
+    groups.map(function(g){
+      return '<div class="kpi-group">' + g.join('') + '</div>';
+    }).join('') +
+  '</div>';
+}
+
+/** 渲染两张 KPI 卡 */
+function renderKpi(s){
+  var prefix = state.tab === 'ALL' ? '' : state.tab + ' ';
+  document.getElementById('kpiTotalTitle').textContent = prefix + '库存总览';
+  document.getElementById('kpiFlowTitle').textContent = prefix + '库存变动';
+  document.getElementById('kpiTotalTiles').innerHTML = totalTilesHtml(s);
+  document.getElementById('kpiFlowTiles').innerHTML = flowTilesHtml(s);
+  document.getElementById('kpiTotalHint').innerHTML =
+    '总占 <b class="num">' + num(s.totalSlots) + '</b> / ' + num(CONFIG.TOTAL_SLOTS) + ' 坑位 · ' + pct(s.totalPct) +
+    ' · <b>' + esc(warehouseLabel()) + '</b>';
+  document.getElementById('kpiFlowHint').innerHTML =
+    '<b class="num">' + esc(state.dateFrom) + ' ~ ' + esc(state.dateTo) + '</b> · 变动 = 流入 − 流出 · 净' +
+    (s.deltaStock >= 0 ? '增' : '减') + ' <b class="num ' + deltaCls(s.deltaStock) + '">' +
+    signed(s.deltaStock) + '</b> ' + CONFIG.UNIT;
+}
+
+/* ============================================================
+ * 渲染：模式 Tab
+ * ============================================================ */
+function renderModeTabs(){
+  var scope = state.wh ? ROWS.filter(function(r){ return r.wh === state.wh; }) : ROWS.slice();
+  var total = scope.length || 1;
+  var html = '<span class="mode-label">模式</span>' + MODES.map(function(m){
+    var n = m.id === 'ALL' ? scope.length : scope.filter(function(r){ return r.mode === m.id; }).length;
+    var share = n / total * 100;
+    var active = state.tab === m.id ? ' active' : '';
+    return '<button class="mtab' + active + '" data-tab="' + esc(m.id) + '">' +
+      '<span class="t-name">' + esc(m.label) + '</span>' +
+      '<span class="t-cap num">' + n + ' 行 · ' + share.toFixed(1) + '%</span>' +
+    '</button>';
+  }).join('');
+  var box = document.getElementById('modeTabs');
+  box.innerHTML = html;
+  Array.prototype.forEach.call(box.querySelectorAll('.mtab'), function(btn){
+    btn.addEventListener('click', function(){
+      setTab(btn.getAttribute('data-tab'));
+    });
+  });
+}
+
+/* ============================================================
+ * 渲染：库位区域看板（11 个区域一次性展示）
+ * ============================================================ */
+function areaCardHtml(s){
+  var scale = Math.max(s.cap, s.totalSlots, 1);   // 超仓时按总占缩放，保证进度条可读
+  var usedPct = s.used / scale * 100;
+  var needPct = s.need / scale * 100;
+  var capMark = s.cap / scale * 100;
+  var overCls = s.status === '超仓' ? ' over' : '';
+  var idleCls = s.count === 0 ? ' idle' : '';
+  var stCls = s.status === '超仓' ? 'st-danger' : (s.status === '紧张' ? 'st-warn' : 'st-ok');
+  return '<div class="area-card' + overCls + idleCls + '" data-area="' + esc(s.code) + '">' +
+    '<div class="ac-top"><div class="ac-code">' + esc(s.code) + '</div>' +
+      '<div class="ac-right"><span class="u-l">利用率</span><b class="u num">' + pct(s.util) + '</b>' +
+      '<span class="ac-status ' + stCls + '">' + esc(s.status) + '</span></div></div>' +
+    '<div class="ac-cap num">' + esc(s.floorName) + ' · ' + esc(s.code) + ' · 容量 ' + num(s.cap) + ' 坑位</div>' +
+    '<div class="ac-bar"><i class="seg used" style="width:' + usedPct.toFixed(2) + '%"></i>' +
+      '<i class="seg need" style="left:' + usedPct.toFixed(2) + '%;width:' + needPct.toFixed(2) + '%"></i>' +
+      '<i class="capmark" style="left:' + capMark.toFixed(2) + '%"></i></div>' +
+    '<div class="ac-metrics">' +
+      '<div><span>已占</span><b class="num">' + num(s.used) + '</b></div>' +
+      '<div><span>预计占</span><b class="num">' + num(s.need) + '</b></div>' +
+      '<div><span>总占</span><b class="num">' + num(s.totalSlots) + '</b></div>' +
+      '<div><span>剩余</span><b class="num ' + (s.remaining < 0 ? 'neg' : '') + '">' + num(s.remaining) + '</b></div>' +
+    '</div>' +
+  '</div>';
+}
+
+function renderAreas(scopeRows){
+  var grid = document.getElementById('areaGrid');
+  grid.innerHTML = AREA_INFO.map(function(a){ return areaCardHtml(computeArea(a, scopeRows)); }).join('');
+  Array.prototype.forEach.call(grid.querySelectorAll('.area-card'), function(card){
+    card.addEventListener('click', function(){
+      openDrawer(card.getAttribute('data-area'));
+    });
+  });
+}
+
+/** 库位看板汇总：写入卡片头 hint（一行式，不再单独占一条概览条） */
+function renderAreaOverview(scopeRows, s){
+  var cap = AREA_INFO.reduce(function(a, b){ return a + b.cap; }, 0);
+  var over = s.remainingTotal < 0;
+  var stCls = s.totalPct > CONFIG.OVER_LINE ? 'st-danger' : (s.totalPct >= CONFIG.WARN_LINE ? 'st-warn' : 'st-ok');
+  var status = s.totalPct > CONFIG.OVER_LINE ? '超仓' : (s.totalPct >= CONFIG.WARN_LINE ? '紧张' : '正常');
+  document.getElementById('areaHint').innerHTML =
+    '总占 <b class="num">' + num(s.totalSlots) + '</b> / ' + num(cap) + ' 坑位 · 剩余 <b class="num ' + (over ? 'neg' : '') + '">' +
+    num(s.remainingTotal) + '</b> · 利用率 <b class="num">' + pct(s.totalPct) + '</b> ' +
+    '<span class="ac-status ' + stCls + '">' + status + '</span>';
+}
+
+/* ============================================================
+ * 渲染：备货明细表
+ * ============================================================ */
+function filteredRows(scopeRows){
+  var q = state.search.trim().toLowerCase();
+  return scopeRows.filter(function(r){
+    if (state.area && r.area !== state.area) return false;
+    if (state.warn === 'warn' && r.gap <= 0) return false;
+    if (q && (r.name + ' ' + r.color).toLowerCase().indexOf(q) === -1) return false;
+    return true;
+  });
+}
+
+/** 模式标签：S+ / S / A / B / C / Z */
+function modeTagHtml(mode){
+  var cls = 'mode-s';
+  if (mode === 'S+') cls = 'mode-splus';
+  else if (mode === 'S') cls = 'mode-s';
+  else if (mode === 'A') cls = 'mode-a';
+  else if (mode === 'B') cls = 'mode-b';
+  else if (mode === 'C') cls = 'mode-c';
+  else if (mode === 'Z') cls = 'mode-z';
+  return '<span class="mode-tag ' + cls + '">' + esc(mode) + '</span>';
+}
+
+/** 各库位区域在当前 Tab 下的剩余坑位映射（明细表「库位剩余」列用） */
+function areaRemainingMap(scopeRows){
+  var map = {};
+  AREA_INFO.forEach(function(a){
+    map[a.code] = computeArea(a, scopeRows).remaining;
+  });
+  return map;
+}
+
+/** 品名单元格：可点击链接（打开品名明细弹窗）+ 搜索高亮
+ *  命中品名 → 高亮命中的字词片段；命中颜色 → 高亮整格（颜色不再是独立列，故以品名高亮提示命中来源） */
+function nameCellHtml(r){
+  var q = state.search.trim().toLowerCase();
+  var name = esc(r.name);
+  if (!q) return '<span class="name-link">' + name + '</span>';
+  var idx = r.name.toLowerCase().indexOf(q);
+  if (idx !== -1){
+    return '<span class="name-link">' + esc(r.name.slice(0, idx)) +
+      '<mark>' + esc(r.name.slice(idx, idx + q.length)) + '</mark>' +
+      esc(r.name.slice(idx + q.length)) + '</span>';
+  }
+  if (r.color.toLowerCase().indexOf(q) !== -1){
+    return '<span class="name-link"><mark>' + name + '</mark></span>';
+  }
+  return '<span class="name-link">' + name + '</span>';
+}
+
+function renderTable(scopeRows){
+  var rows = filteredRows(scopeRows);
+  var areaRemain = areaRemainingMap(scopeRows);   // 区域口径剩余（当前 Tab 范围，与区域卡/抽屉一致）
+  var html = rows.map(function(r){
+    var rem = areaRemain[r.area];
+    var f = rowFlow(r);                          // 流入 / 流出按当前统计区间
+    return '<tr class="' + (r.gap > 0 ? 'warn-row' : '') + '" data-name="' + esc(r.name) +
+      '" title="' + esc(r.color) + '">' +
+      '<td class="l sticky">' + nameCellHtml(r) + '</td>' +
+      '<td class="c">' + modeTagHtml(r.mode) + '</td>' +
+      '<td class="c"><span class="area-chip">' + esc(r.area) + '</span></td>' +
+      '<td class="num">' + num(r.stock) + '</td>' +
+      '<td class="num">' + num(r.inRolls) + '</td>' +
+      '<td class="num">' + num(r.usedSlots) + '</td>' +
+      '<td class="num">' + num(r.transit) + '</td>' +
+      '<td class="num">' + num(r.trRolls) + '</td>' +
+      '<td class="num">' + num(r.needSlots) + '</td>' +
+      '<td class="num ' + (rem < 0 ? 'neg' : '') + '">' + num(rem) + '</td>' +
+      '<td class="num">' + num(f.inflow) + '</td>' +
+      '<td class="num">' + num(f.outflow) + '</td>' +
+      '<td class="num ' + deltaCls(f.inflow - f.outflow) + '">' + signed(f.inflow - f.outflow) + '</td>' +
+    '</tr>';
+  }).join('');
+  var tbody = document.getElementById('detailTbody');
+  tbody.innerHTML = html || '<tr><td colspan="13"><div class="empty">没有符合条件的备货明细</div></td></tr>';
+  Array.prototype.forEach.call(tbody.querySelectorAll('tr[data-name]'), function(tr){
+    tr.addEventListener('click', function(){ openItemModal(tr.getAttribute('data-name')); });
+  });
+
+  document.getElementById('tableCount').innerHTML =
+    '<b class="num">' + scopeRows.length + '</b> 行（' + esc(tabLabel()) + '） / 筛选后 <b class="num">' + rows.length + '</b> 行';
+
+  var s = summarize(rows);
+  var warnRows = rows.filter(function(r){ return r.gap > 0; }).length;
+  // 「库位剩余」是区域口径、同一区域多行会重复，故合计行不直接加总，改为「涉及 N 个库位 · 剩余合计」
+  var areaCodes = [];
+  rows.forEach(function(r){ if (areaCodes.indexOf(r.area) === -1) areaCodes.push(r.area); });
+  var remainSum = areaCodes.reduce(function(a, code){ return a + (areaRemain[code] || 0); }, 0);
+  var remainNote = areaCodes.length
+    ? areaCodes.length + ' 区 · ' + num(remainSum)
+    : '—';
+
+  // 表内合计行（与筛选结果同步；列数与表头一致 = 13 列）
+  document.getElementById('detailTfoot').innerHTML =
+    '<tr><td class="l sticky">合计（' + rows.length + ' 行）</td>' +
+      '<td class="c">—</td><td class="c">—</td>' +
+      '<td class="num">' + num(s.stock) + '</td>' +
+      '<td class="num"><b>' + num(s.inRolls) + '</b></td>' +
+      '<td class="num">' + num(s.used) + '</td>' +
+      '<td class="num">' + num(s.transit) + '</td>' +
+      '<td class="num">' + num(s.trRolls) + '</td>' +
+      '<td class="num"><b>' + num(s.need) + '</b></td>' +
+      '<td class="num" title="库位剩余为区域口径，同一区域多行会重复，故此处按涉及库位去重汇总">'
+        + remainNote + '</td>' +
+      '<td class="num">' + num(s.inflow) + '</td>' +
+      '<td class="num">' + num(s.outflow) + '</td>' +
+      '<td class="num ' + deltaCls(s.deltaStock) + '">' + signed(s.deltaStock) + '</td>' +
+    '</tr>';
+
+  document.getElementById('tableFoot').innerHTML =
+    '<span>在仓 <b class="num">' + num(s.stock) + '</b> ' + CONFIG.UNIT + ' · 在仓 <b class="num">' + num(s.inRolls) + '</b> 条 · 已占 <b class="num">' + num(s.used) + '</b> 坑位 · ' +
+      '预计占 <b class="num">' + num(s.need) + '</b> 坑位 · 全仓剩余 <b class="num">' + num(s.remainingTotal) + '</b> 坑位</span>' +
+    '<span>涉及 <b class="num">' + areaCodes.length + '</b> 个库位 · 库位剩余合计 <b class="num ' + (remainSum < 0 ? 'neg' : '') + '">' + num(remainSum) + '</b> 坑位 · ' +
+      '流入 <b class="num">' + num(s.inflow) + '</b> · 流出 <b class="num">' + num(s.outflow) + '</b> ' + CONFIG.UNIT + ' · ' +
+      '库存变动 <b class="num ' + deltaCls(s.deltaStock) + '">' + signed(s.deltaStock) + '</b> ' + CONFIG.UNIT + ' · ' +
+      '缺货预警 <b class="num ' + (warnRows > 0 ? 'neg' : '') + '">' + warnRows + '</b> 行</span>';
+}
+
+/* ============================================================
+ * 统一重渲染入口（Tab 切换 / 刷新同步 / 外部调用共用）
+ * 语义：先由 MOCK_DATA 重新派生明细，再按当前 Tab 重算并重渲染全部模块
+ * ============================================================ */
+function renderAll(){
+  buildModel();                      // 重新派生明细行（幂等）
+  var scopeRows = currentRows();
+  var s = summarize(scopeRows);
+  renderKpi(s);
+  renderModeTabs();
+  renderAreas(scopeRows);
+  renderAreaOverview(scopeRows, s);
+  renderTable(scopeRows);
+}
+
+/* ============================================================
+ * 搜索建议下拉
+ * ============================================================ */
+function renderSuggest(){
+  var box = document.getElementById('suggestBox');
+  var input = document.getElementById('searchInput');
+  var q = input.value.trim().toLowerCase();
+  if (!q){ box.classList.remove('open'); box.innerHTML = ''; return; }
+  var hits = currentRows().filter(function(r){
+    return (r.name + ' ' + r.color).toLowerCase().indexOf(q) !== -1;
+  }).slice(0, 8);
+  if (!hits.length){
+    box.innerHTML = '<div class="sg-item"><span class="sg-meta">未匹配到品名或颜色</span></div>';
+    box.classList.add('open');
+    return;
+  }
+  box.innerHTML = hits.map(function(r){
+    return '<div class="sg-item" data-name="' + esc(r.name) + '">' +
+      '<div class="sg-main"><div class="sg-name">' + esc(r.name) + ' · ' + esc(r.color) + '</div>' +
+        '<div class="sg-meta">模式 ' + esc(r.mode) + ' · 库位 ' + esc(r.area) + ' · 在仓 ' + num(r.inRolls) + ' 条 · 在途 ' + num(r.trRolls) + ' 条</div></div>' +
+      '<div class="sg-right">库存变动 <b class="' + deltaCls(r.deltaStock) + '">' + signed(r.deltaStock) + '</b></div>' +
+    '</div>';
+  }).join('');
+  box.classList.add('open');
+  Array.prototype.forEach.call(box.querySelectorAll('.sg-item[data-name]'), function(it){
+    it.addEventListener('mousedown', function(ev){
+      ev.preventDefault();
+      box.classList.remove('open');
+      openItemModal(it.getAttribute('data-name'));
+    });
+  });
+}
+
+/* ============================================================
+ * 弹窗：品名明细（下钻核心）
+ * ============================================================ */
+function openModal(title, sub, bodyHtml){
+  document.getElementById('modalTitle').textContent = title;
+  document.getElementById('modalSub').innerHTML = sub || '';
+  document.getElementById('modalBody').innerHTML = bodyHtml;
+  document.getElementById('modalMask').classList.add('show');
+  document.getElementById('modal').classList.add('show');
+}
+function closeModal(){
+  document.getElementById('modalMask').classList.remove('show');
+  document.getElementById('modal').classList.remove('show');
+}
+
+/** 按品名聚合当前 Tab 范围内的所有颜色行 */
+function groupByName(name, scopeRows){
+  return scopeRows.filter(function(r){ return r.name === name; });
+}
+
+/** 备货建议：依据缺口量 + 可用库位自动生成（纳入当前 Tab 上下文） */
+function buildAdvice(rows, s, scopeRows){
+  // 两个分支共用的尾句（流入 / 流出 / 库存变动口径保持一致）
+  var involved = [];
+  rows.forEach(function(r){ if (involved.indexOf(r.area) === -1) involved.push(r.area); });
+  var flowTail = '当前涉及库位 ' + involved.join(' / ') + '；本期需入库 ' + num(s.inflow) + ' ' + CONFIG.UNIT +
+    '，可出库 ' + num(s.outflow) + ' ' + CONFIG.UNIT + '，库存变动 ' + signed(s.deltaStock) + ' ' + CONFIG.UNIT + '。';
+
+  if (s.gap <= 0){
+    return '【' + tabLabel() + '】在仓 ' + num(s.stock) + ' ' + CONFIG.UNIT + ' + 在途 ' + num(s.transit) + ' ' + CONFIG.UNIT +
+      '，合计 ' + num(s.theoretical) + ' ' + CONFIG.UNIT + '，已覆盖需安排量，无缺口，维持现有库位分布即可；' + flowTail;
+  }
+  var primary = null, maxTransit = -1;
+  rows.forEach(function(r){
+    if (r.transit > maxTransit){ maxTransit = r.transit; primary = r.area; }
+  });
+  if (!primary) primary = rows[0].area;
+  var primaryStat = computeAreaByCode(primary, scopeRows);
+  var candidates = AREA_INFO
+    .filter(function(a){ return a.code !== primary; })
+    .map(function(a){ return computeAreaByCode(a.code, scopeRows); })
+    .filter(function(a){ return a.remaining > 0; })
+    .sort(function(a, b){
+      var pa = (a.building === primaryStat.building) ? 1 : 0;
+      var pb = (b.building === primaryStat.building) ? 1 : 0;
+      if (pa !== pb) return pb - pa;                 // 同楼栋优先
+      return b.remaining - a.remaining;               // 其次剩余空间大者优先
+    });
+  var second = candidates.length ? candidates[0] : null;
+  var text = '【' + tabLabel() + '】缺口 ' + num(s.gap) + ' ' + CONFIG.UNIT + '（缺口率 ' + pct(s.gapRate) + '），' +
+    '建议优先安排在途 ' + primary + ' 库位';
+  if (primaryStat.remaining <= 0){
+    text += '（该区已超仓，超出 ' + num(-primaryStat.remaining) + ' 坑位）';
+  }
+  if (second){
+    text += '，其余进 ' + second.code + '（该区剩余 ' + num(second.remaining) + ' 坑位，利用率 ' + pct(second.util) + '）';
+  } else {
+    text += '，其余暂无可用余量库位，需先腾挪或临时外仓';
+  }
+  text += '；' + flowTail;
+  return text;
+}
+
+/** 在给定行集合上计算某区域的占用情况（建议文案用） */
+function computeAreaByCode(code, rows){
+  var area = null;
+  for (var i=0;i<AREA_INFO.length;i++){ if (AREA_INFO[i].code === code){ area = AREA_INFO[i]; break; } }
+  if (!area) return { code:code, cap:0, remaining:0, util:0, building:'' };
+  var s = summarize(rows.filter(function(r){ return r.area === code; }));
+  return { code:code, cap:area.cap, remaining:area.cap - s.totalSlots,
+           util:area.cap > 0 ? s.totalSlots / area.cap : 0, building:area.building };
+}
+
+/** 品名明细弹窗内容 */
+function openItemModal(name){
+  var scopeRows = currentRows();
+  var rows = groupByName(name, scopeRows);
+  if (!rows.length) return;
+  var s = summarize(rows);
+  var stCls = s.totalPct > CONFIG.OVER_LINE ? 'st-danger' : (s.totalPct >= CONFIG.WARN_LINE ? 'st-warn' : 'st-ok');
+  var status = s.totalPct > CONFIG.OVER_LINE ? '超仓' : (s.totalPct >= CONFIG.WARN_LINE ? '紧张' : '正常');
+
+  // 颜色维度明细（新增 流入 / 流出 / 变动）；整行可点击 → 下钻「品名 + 颜色」的批次与货位明细
+  var colorRows = rows.map(function(r){
+    var f = rowFlow(r);                          // 流入 / 流出按当前统计区间
+    return '<tr class="color-row" data-name="' + esc(r.name) + '" data-color="' + esc(r.color) + '">' +
+      '<td class="l"><span class="color-link">' + esc(r.color) + '</span></td>' +
+      '<td class="c">' + modeTagHtml(r.mode) + '</td>' +
+      '<td class="c"><span class="area-chip">' + esc(r.area) + '</span></td>' +
+      '<td class="num">' + num(r.stock) + '</td>' +
+      '<td class="num">' + num(r.inRolls) + '</td>' +
+      '<td class="num">' + num(r.usedSlots) + '</td>' +
+      '<td class="num">' + num(r.transit) + '</td>' +
+      '<td class="num">' + num(r.trRolls) + '</td>' +
+      '<td class="num">' + num(r.needSlots) + '</td>' +
+      '<td class="num">' + num(f.inflow) + '</td>' +
+      '<td class="num">' + num(f.outflow) + '</td>' +
+      '<td class="num ' + deltaCls(f.inflow - f.outflow) + '">' + signed(f.inflow - f.outflow) + '</td>' +
+    '</tr>';
+  }).join('');
+
+  // 库位分布
+  var areaAgg = {};
+  rows.forEach(function(r){
+    if (!areaAgg[r.area]) areaAgg[r.area] = { code:r.area, used:0, need:0, stock:0, transit:0 };
+    areaAgg[r.area].used += r.usedSlots;
+    areaAgg[r.area].need += r.needSlots;
+    areaAgg[r.area].stock += r.stock;
+    areaAgg[r.area].transit += r.transit;
+  });
+  var distHtml = Object.keys(areaAgg).map(function(code){
+    var a = areaAgg[code];
+    var stat = null;
+    for (var i=0;i<AREA_INFO.length;i++){ if (AREA_INFO[i].code === code){ stat = AREA_INFO[i]; break; } }
+    var cap = stat ? stat.cap : 0;
+    var scale = Math.max(cap, a.used + a.need, 1);
+    var uPct = a.used / scale * 100, nPct = a.need / scale * 100, cMark = cap / scale * 100;
+    return '<div class="dist-row">' +
+      '<div class="dist-code">' + esc(code) + '</div>' +
+      '<div class="dist-bar"><i class="seg used" style="width:' + uPct.toFixed(2) + '%"></i>' +
+        '<i class="seg need" style="left:' + uPct.toFixed(2) + '%;width:' + nPct.toFixed(2) + '%"></i>' +
+        '<i class="capmark" style="left:' + cMark.toFixed(2) + '%"></i></div>' +
+      '<div class="dist-val num">已占 <b>' + num(a.used) + '</b> + 预计占 <b>' + num(a.need) + '</b> = <b>' + num(a.used + a.need) + '</b> / 容量 ' + num(cap) + '</div>' +
+    '</div>';
+  }).join('');
+
+  var body =
+    '<div class="sec-title">库存总览 <span class="sub">当前 Tab：' + esc(tabLabel()) + ' · 按品名聚合全部颜色</span></div>' +
+    totalTilesHtml(s, true) +
+    '<div class="sec-title">库存变动 <span class="sub">变动 = 流入 − 流出</span></div>' +
+    flowTilesHtml(s, true) +
+    '<div class="sec-title">颜色维度明细 <span class="sub">同一品名下各颜色的库存、坑位与进出库 · <b>点击任一颜色可下钻查看「品名 + 颜色」的批次与货位明细</b></span></div>' +
+    '<div class="mini-wrap"><table class="mini-table"><thead><tr>' +
+      '<th class="l">颜色维度</th><th class="c">模式</th><th class="c">库位</th>' +
+      '<th>在仓库存(' + CONFIG.UNIT + ')</th><th>在仓条数</th><th>已占</th>' +
+      '<th>在途库存(' + CONFIG.UNIT + ')</th><th>在途条数</th><th>预计占</th>' +
+      '<th>流入</th><th>流出</th><th>库存变动</th>' +
+    '</tr></thead><tbody id="itemColorTbody">' + colorRows + '</tbody></table></div>' +
+    '<div class="sec-title">库位分布 <span class="sub">该品名占用在哪些库位区域</span></div>' +
+    '<div>' + distHtml + '</div>' +
+    '<div class="sec-title">备货建议</div>' +
+    '<div class="advice"><span class="tagline">建议</span>' + esc(buildAdvice(rows, s, scopeRows)) + '</div>';
+
+  openModal(name, '模式 ' + esc(rows[0].mode) + ' · 评分 ' + num(rows[0].score) + ' · ' + rows.length + ' 行明细 · ' +
+    '合计缺口 ' + num(s.gap) + ' ' + CONFIG.UNIT + '（缺口率 ' + pct(s.gapRate) + '） · ' +
+    '库存变动 ' + signed(s.deltaStock) + ' ' + CONFIG.UNIT + ' · ' +
+    '<span class="ac-status ' + stCls + '">' + status + '</span>',
+    body);
+
+  // 颜色行 → 打开「颜色批次明细」弹窗
+  var cbody = document.getElementById('itemColorTbody');
+  if (cbody){
+    Array.prototype.forEach.call(cbody.querySelectorAll('tr[data-color]'), function(tr){
+      tr.addEventListener('click', function(){
+        openColorModal(tr.getAttribute('data-name'), tr.getAttribute('data-color'));
+      });
+    });
+  }
+}
+
+/* ============================================================
+ * 抽屉：库位区域明细
+ * ============================================================ */
+/** 抽屉内单个指标块 */
+function metricHtml(label, value, unit, sub, cls){
+  return '<div class="metric ' + (cls || '') + '"><div class="metric-l">' + esc(label) + '</div>' +
+    '<div class="metric-v">' + esc(value) + (unit ? '<span class="unit">' + esc(unit) + '</span>' : '') + '</div>' +
+    '<div class="metric-s">' + esc(sub) + '</div></div>';
+}
+
+function openDrawer(code){
+  var scopeRows = currentRows();
+  var area = null;
+  for (var i=0;i<AREA_INFO.length;i++){ if (AREA_INFO[i].code === code){ area = AREA_INFO[i]; break; } }
+  if (!area) return;
+  var s = computeArea(area, scopeRows);
+  document.getElementById('drawerTitle').textContent = s.floorName + ' · ' + s.code + ' 区 · 容量 ' + num(s.cap) + ' 坑位';
+  document.getElementById('drawerSub').innerHTML =
+    '当前范围 <b>' + esc(tabLabel()) + '</b> · 已占 <b>' + num(s.used) + '</b> + 预计占 <b>' + num(s.need) + '</b> = 总占 <b>' + num(s.totalSlots) + '</b> · ' +
+    '剩余 <b class="' + (s.remaining < 0 ? 'neg' : '') + '">' + num(s.remaining) + '</b> 坑位 · 利用率 <b>' + pct(s.util) + '</b> · ' +
+    '<span class="ac-status ' + (s.status === '超仓' ? 'st-danger' : (s.status === '紧张' ? 'st-warn' : 'st-ok')) + '">' + s.status + '</span>';
+
+  var metrics =
+    metricHtml('区域容量', num(s.cap), '坑位', s.floorName) +
+    metricHtml('在仓库存', num(s.stock), CONFIG.UNIT, '在仓 ' + num(s.inRolls) + ' 条') +
+    metricHtml('在途库存', num(s.transit), CONFIG.UNIT, '在途 ' + num(s.trRolls) + ' 条') +
+    metricHtml('已占坑位', num(s.used), '个', '占容量 ' + pct(s.cap > 0 ? s.used / s.cap : 0)) +
+    metricHtml('预计占坑位', num(s.need), '个', '在途入库后新增') +
+    metricHtml('总占坑位', num(s.totalSlots), '个', '占容量 ' + pct(s.util)) +
+    metricHtml('剩余坑位', num(s.remaining), '个', '占容量 ' + pct(s.cap > 0 ? s.remaining / s.cap : 0), s.remaining < 0 ? 'alert' : '') +
+    metricHtml('利用率', pct(s.util), '', s.status) +
+    metricHtml('流入库存', num(s.inflow), CONFIG.UNIT, '流入 ' + num(s.inFlowRolls) + ' 条') +
+    metricHtml('流出库存', num(s.outflow), CONFIG.UNIT, '流出 ' + num(s.outFlowRolls) + ' 条') +
+    metricHtml('库存变动', signed(s.deltaStock), CONFIG.UNIT, '条数变动 ' + signed(s.deltaRolls) + ' 条', deltaCls(s.deltaStock)) +
+    metricHtml('明细行数', s.count, '行', s.skuCount + ' 个品名');
+
+  var catChips = s.cats.length ? s.cats.map(function(c){
+    return '<span class="chip">' + esc(c.cat) + ' · 在仓 <b>' + num(c.stock) + '</b> ' + CONFIG.UNIT + ' / <b>' + num(c.inRolls) + '</b> 条</span>';
+  }).join('') : '<span class="chip">该区在当前范围内暂无备货明细</span>';
+
+  var skuRows = s.rows.map(function(r){
+    var f = rowFlow(r);                          // 流入 / 流出按当前统计区间
+    return '<tr data-name="' + esc(r.name) + '">' +
+      '<td class="l">' + esc(r.name) + ' · ' + esc(r.color) + '</td>' +
+      '<td class="c">' + modeTagHtml(r.mode) + '</td>' +
+      '<td class="num">' + num(r.stock) + '</td>' +
+      '<td class="num">' + num(r.inRolls) + '</td>' +
+      '<td class="num">' + num(r.usedSlots) + '</td>' +
+      '<td class="num">' + num(r.needSlots) + '</td>' +
+      '<td class="num">' + num(f.inflow) + '</td>' +
+      '<td class="num">' + num(f.outflow) + '</td>' +
+      '<td class="num ' + deltaCls(f.inflow - f.outflow) + '">' + signed(f.inflow - f.outflow) + '</td>' +
+    '</tr>';
+  }).join('');
+
+  var body =
+    '<div class="sec-title">区域指标 <span class="sub">范围：' + esc(tabLabel()) + '</span></div>' +
+    '<div class="metrics">' + metrics + '</div>' +
+    '<div class="sec-title">该区品类分布</div>' +
+    '<div class="chips">' + catChips + '</div>' +
+    '<div class="sec-title">该区明细列表 <span class="sub">点击任意行查看品名明细</span></div>' +
+    '<div class="mini-wrap"><table class="mini-table"><thead><tr>' +
+      '<th class="l">品名 · 颜色</th><th class="c">模式</th><th>在仓(' + CONFIG.UNIT + ')</th><th>在仓条数</th>' +
+      '<th>已占</th><th>预计占</th><th>流入</th><th>流出</th><th>库存变动</th>' +
+    '</tr></thead><tbody>' + (skuRows || '<tr><td colspan="9"><div class="empty">该区暂无备货明细</div></td></tr>') + '</tbody></table></div>';
+
+  document.getElementById('drawerBody').innerHTML = body;
+  document.getElementById('drawerMask').classList.add('show');
+  document.getElementById('drawer').classList.add('open');
+  Array.prototype.forEach.call(document.querySelectorAll('#drawerBody tr[data-name]'), function(tr){
+    tr.addEventListener('click', function(){
+      openItemModal(tr.getAttribute('data-name'));
+    });
+  });
+}
+function closeDrawer(){
+  document.getElementById('drawerMask').classList.remove('show');
+  document.getElementById('drawer').classList.remove('open');
+}
+
+/* ============================================================
+ * 口径说明弹窗
+ * ============================================================ */
+function openSpecModal(){
+  var scopeRows = currentRows();
+  var scope = summarize(scopeRows);
+  var capRows = '';
+  var grand = 0;
+  FLOORS.forEach(function(f){
+    var fs = computeFloor(f, scopeRows);
+    f.areas.forEach(function(a){
+      var as = computeArea(a, scopeRows);
+      grand += a.cap;
+      capRows += '<tr><td class="l">' + esc(f.name) + '</td><td class="l">' + esc(a.code) + '</td>' +
+        '<td class="num">' + num(a.cap) + '</td><td class="num">' + num(as.used) + '</td>' +
+        '<td class="num">' + num(as.need) + '</td><td class="num">' + num(as.totalSlots) + '</td>' +
+        '<td class="num ' + (as.remaining < 0 ? 'neg' : '') + '">' + num(as.remaining) + '</td>' +
+        '<td class="num">' + pct(as.util) + '</td></tr>';
+    });
+    capRows += '<tr><td class="l">' + esc(f.name) + ' 小计</td><td class="l">—</td>' +
+      '<td class="num">' + num(f.cap) + '</td><td class="num">' + num(fs.used) + '</td>' +
+      '<td class="num">' + num(fs.need) + '</td><td class="num">' + num(fs.total) + '</td>' +
+      '<td class="num ' + (fs.remaining < 0 ? 'neg' : '') + '">' + num(fs.remaining) + '</td>' +
+      '<td class="num">' + pct(fs.util) + '</td></tr>';
+  });
+  capRows += '<tr><td class="l"><b>全仓合计</b></td><td class="l">—</td>' +
+    '<td class="num"><b>' + num(grand) + '</b></td><td class="num"><b>' + num(scope.used) + '</b></td>' +
+    '<td class="num"><b>' + num(scope.need) + '</b></td><td class="num"><b>' + num(scope.totalSlots) + '</b></td>' +
+    '<td class="num"><b>' + num(scope.remainingTotal) + '</b></td>' +
+    '<td class="num"><b>' + pct(scope.totalPct) + '</b></td></tr>';
+
+  var body =
+    '<div class="sec-title">数据来源与字段映射</div>' +
+    '<table class="spec-table"><thead><tr><th>看板字段</th><th>来源</th><th>说明</th></tr></thead><tbody>' +
+      '<tr><td class="l">在仓库存</td><td class="l">备货策略系统 · 需求表「尾货量」</td><td>已在本仓的实际库存，单位 ' + CONFIG.UNIT + '</td></tr>' +
+      '<tr><td class="l">在途库存</td><td class="l">备货策略系统 · 需求表「在途库存」</td><td>已发未到的在途量，单位 ' + CONFIG.UNIT + '</td></tr>' +
+      '<tr><td class="l">流入</td><td class="l">备货策略系统 · 需求表「本期入库量」</td><td>本期入库量，单位 ' + CONFIG.UNIT + '</td></tr>' +
+      '<tr><td class="l">流出</td><td class="l">备货策略系统 · 需求表「本期出库量」</td><td>本期出库量，单位 ' + CONFIG.UNIT + '</td></tr>' +
+      '<tr><td class="l">模式（mode）</td><td class="l">备货策略系统 · 需求表「模式」</td><td>取值 S+ / S / A / B / C / Z，用于看板分组切换</td></tr>' +
+      '<tr><td class="l">需安排 / 评分</td><td class="l">备货策略系统 · 需求表</td><td>需安排＝本次要备的量；评分用于排序参考</td></tr>' +
+      '<tr><td class="l">库位容量</td><td class="l">现场手写库位规划</td><td>楼层与区域坑位容量，合计 ' + num(CONFIG.TOTAL_SLOTS) + ' 坑位</td></tr>' +
+      '<tr><td class="l">品类</td><td class="l">需求表「品类」</td><td>决定每条占用 ' + CONFIG.UNIT + ' 数（氨纶 20 / 其他 100）</td></tr>' +
+      '<tr><td class="l">仓库</td><td class="l">需求表「所属仓库」</td><td>用于卡片头部的仓库筛选（' +
+        WAREHOUSES.map(function(w){ return w.label; }).join(' / ') + '）</td></tr>' +
+      '<tr><td class="l">入库 / 出库日期</td><td class="l">需求表「入库日期」「出库日期」</td><td>用于变动卡的统计区间筛选</td></tr>' +
+    '</tbody></table>' +
+
+    '<div class="sec-title">仓库筛选（库存总览卡）</div>' +
+    '<ul class="plain">' +
+      '<li>仓库筛选为 <b>全局口径</b>：选中后 <b>KPI 卡、库位看板、备货明细表</b> 全部只统计该仓库的行</li>' +
+      '<li>选择会<b>自动保存到本地</b>（localStorage），下次打开沿用上次的仓库，不会重置</li>' +
+      '<li>库位容量仍按 <b>全仓库位规划</b>（' + num(CONFIG.TOTAL_SLOTS) + ' 坑位）计算，因此单仓库视角下的「剩余坑位」为全仓剩余</li>' +
+    '</ul>' +
+
+    '<div class="sec-title">统计区间（库存变动卡）</div>' +
+    '<ul class="plain">' +
+      '<li>变动卡按所选区间统计：<b>入库日期</b>落在区间内的计入流入，<b>出库日期</b>落在区间内的计入流出</li>' +
+      '<li>区间外的行不计入流入 / 流出，但<b>在仓 / 在途属于存量口径</b>，不随区间变化</li>' +
+      '<li>区间同样会<b>自动保存到本地</b>，下次打开沿用</li>' +
+    '</ul>' +
+
+    '<div class="sec-title">条数换算规则</div>' +
+    '<div class="note-box">条数 = <b>Math.floor(库存 ÷ 每条' + CONFIG.UNIT + '数)</b>。氨纶类：库存 ÷ <b>20</b> = 条数；其他类型：库存 ÷ <b>100</b> = 条数。' +
+      '每条' + CONFIG.UNIT + '数集中定义在代码 <b>CONFIG.ROLL_UNITS</b>，修改该常量即可整体换算；流入条数、流出条数同样按此规则换算。</div>' +
+
+    '<div class="sec-title">坑位占用规则</div>' +
+    '<div class="note-box">已占坑位 = <b>Math.ceil(在仓条数 ÷ CONFIG.SLOTS_PER_ROLL)</b>；预计占坑 = <b>Math.ceil(在途条数 ÷ CONFIG.SLOTS_PER_ROLL)</b>；' +
+      '总占坑位 = 已占 + 预计占。当前 <b>SLOTS_PER_ROLL = ' + CONFIG.SLOTS_PER_ROLL + '</b>（1 条 = 1 坑位），若改为 2 则一条占 2 个坑位。</div>' +
+
+    '<div class="sec-title">库存变动口径</div>' +
+    '<ul class="plain">' +
+      '<li>库存变动 = <b>流入库存 − 流出库存</b></li>' +
+      '<li>条数变动 = <b>流入条数 − 流出条数</b>（流入条数 = Σ floor(流入量 ÷ 每条单位)）</li>' +
+      '<li>坑位变动 = <b>流入坑位 − 流出坑位</b>（流入坑位 = Σ ceil(流入条数 ÷ SLOTS_PER_ROLL)）</li>' +
+      '<li>正数显示 <b>+</b> 并用绿色，负数显示 <b>−</b> 并用红色</li>' +
+    '</ul>' +
+
+    '<div class="sec-title">模式与 Tab 分组</div>' +
+    '<ul class="plain">' +
+      '<li>看板模式 Tab 固定为 <b>总览 | S+ | S | A | B | C | Z</b>，点击后 <b>KPI 卡、库位看板、备货明细表</b> 全部按该模式的数据子集重算</li>' +
+      '<li>总览 = 全部 ' + ROWS.length + ' 行明细；其余 Tab 为该 mode 的行</li>' +
+      '<li>模式取值来自需求表「模式」字段：S+ / S / A / B / C / Z</li>' +
+    '</ul>' +
+
+    '<div class="sec-title">剩余坑位与利用率</div>' +
+    '<ul class="plain">' +
+      '<li>剩余坑位（总览行）= 总坑位 ' + num(CONFIG.TOTAL_SLOTS) + ' − <b>总占坑位</b>（已占 + 预计占）</li>' +
+      '<li>剩余坑位（在仓行）= 总坑位 ' + num(CONFIG.TOTAL_SLOTS) + ' − <b>已占坑位</b>；剩余坑位（预计后）= 总坑位 − 已占 − 预计占</li>' +
+      '<li>区域剩余坑位 = <b>该区域容量 − 该区域总占坑位</b>（可为负数，即超仓）</li>' +
+      '<li>区域利用率 = 该区域总占坑位 ÷ 该区域容量</li>' +
+      '<li>明细表「库位剩余」列 = <b>该行所属库位在当前 Tab 下的剩余坑位</b>（区域口径，与区域卡、抽屉一致；同一区域各行显示相同值，故合计行按涉及库位去重汇总为「N 区 · X」）</li>' +
+    '</ul>' +
+
+    '<div class="sec-title">预警与状态阈值</div>' +
+    '<ul class="plain">' +
+      '<li>缺货预警：缺口量 = max(0, 需安排 − (在仓库存 + 在途库存)) &gt; 0；缺口率 = 缺口量 ÷ 需安排</li>' +
+      '<li>库位状态：利用率 ≥ <b>' + pct(CONFIG.WARN_LINE, 0) + '</b> 标「紧张」，&gt; <b>' + pct(CONFIG.OVER_LINE, 0) + '</b> 标「超仓」（红色）</li>' +
+    '</ul>' +
+
+    '<div class="sec-title">库位容量表 <span class="sub">合计 ' + num(CONFIG.TOTAL_SLOTS) + ' 坑位 · 口径：' + esc(tabLabel()) + '</span></div>' +
+    '<div class="mini-wrap"><table class="mini-table"><thead><tr>' +
+      '<th class="l">楼层</th><th class="l">区域</th><th>容量</th><th>已占</th><th>预计占</th><th>总占</th><th>剩余</th><th>利用率</th>' +
+    '</tr></thead><tbody>' + capRows + '</tbody></table></div>' +
+
+    '<div class="sec-title">批次派生规则 <span class="sub">Demo 数据 · 唯一实现 · 品名弹窗与库存结存表共用</span></div>' +
+    '<ul class="plain">' +
+      '<li>批次数据<b>不来自接口</b>：由 MOCK_DATA 的<b>在仓库存确定性拆分</b>而来，同一行任何时候派生结果完全一致（<b>全确定性生成，不含任何随机数</b>）</li>' +
+      '<li>批次数 = <b>2 + (评分 % 3)</b> → 2~4 批；数量按 <b>60/40、40/30/30、30/25/25/20</b> 比例拆分并四舍五入到整数' + CONFIG.UNIT + '，<b>最后一份取差额</b>，因此<b>批次数量合计恒等于该行在仓库存</b></li>' +
+      '<li>批号 = <b>CF{YYMMDD}-{三位全局序号}</b>（序号 = 行序 × 4 + 批次内序 + 1，<b>全局唯一不重复</b>）；批次日期落在 2026-11-20 ~ 2026-12-14</li>' +
+      '<li>状态：评分 &lt; 100 → <b>锁定</b>，评分 ≥ 220 → <b>在库</b>，其余 → <b>在库</b>；行序 % 11 === 0 的行，其最后一个批次标记 <b>残次</b></li>' +
+      '<li>批次首次入库时间 = 批次日期 + 08:30 ~ 10:30；盘盈号：全局序号 % 9 === 0 时填「盘盈-{三位序号}」，其余留空；卷号：全局序号 % 3 === 0 时填「卷-{四位递增号}」，其余留空</li>' +
+      '<li>所属仓位 = <b>{区域码}-{两位仓位号}-{两位层号}</b>（仓位号 = 批次内序 + 1，层号 = 行序 % 6 + 1）</li>' +
+      '<li>行备注为 <b>Demo 字段</b>：全局序号 % 7 === 0 时填「待检」，其余留空；接真实系统后由接口字段替换</li>' +
+      '<li>批次对象<b>字段名固定</b>（自动化断言按此取值）：<b>name / color / batchNo / qty / unit / status / firstIn / lotNo / rollNo / slot / area / warehouse / packSpec / productName / memo</b>' +
+        '（batchNo = 批号，lotNo = 盘盈号，rollNo = 卷号，packSpec = 规格/包装，memo = 行备注，warehouse = 仓库名称）</li>' +
+    '</ul>' +
+
+    '<div class="sec-title">库存结存表口径</div>' +
+    '<ul class="plain">' +
+      '<li>结存表视图的每一行 = <b>一个批次</b>，数据来源与上方批次派生规则完全一致（同一个函数 <b>buildBatches</b>），当前共 <b>' + balanceRows.length + '</b> 个批次行</li>' +
+      '<li><b>15 列含义</b>：行号（按数量降序后的连续序号）｜品名（蓝色链接，点击回看板并打开品名明细弹窗）｜规格/包装（<code>1*{颜色}</code>）｜产品品名｜颜色｜批号｜数量（' + CONFIG.UNIT + '）｜单位｜仓库｜所属仓位（区域码-仓位号-层号）｜行备注（demo 字段）｜状态（在库 / 锁定 / 残次）｜批次首次入库时间｜盘盈号｜卷号</li>' +
+      '<li>未筛选时数量合计 = <b>全仓在仓库存 ' + num(summarize(ROWS).stock) + ' ' + CONFIG.UNIT + '</b>（' + ROWS.length + ' 行明细共拆分为 <b>' + balanceRows.length + '</b> 个批次）</li>' +
+      '<li><b>结存表为全仓台账口径</b>：其数据源是全部 ' + ROWS.length + ' 行明细，<b>不随看板的 Tab / 仓库 / 统计区间变化</b>；结存表自身的查询条件（下拉）只影响结存表内部</li>' +
+      '<li><b>筛选</b>：品名 / 颜色 / 仓库（真实过滤表体）；<b>正品库存估计</b>（全部 / 正常=排除残次 / 残次=仅残次）；<b>备货率</b>（斤/条）用于估算条数并显示在排序统计行</li>' +
+      '<li><b>显示方式 5 档</b>：<b>明细 / 全部</b> = 每批次一行；<b>批号</b> = 同批号合并（颜色 / 仓位相同则合并，不同取首个并标注「+N」）；<b>品名</b> = 按品名聚合；<b>颜色档</b> = 按品名 + 颜色聚合</li>' +
+      '<li>「显示行明细(批号层)」与显示方式联动：批号层 → 明细粒度，颜色层 → 颜色粒度</li>' +
+      '<li><b>排序</b>：表体按 <b>数量降序</b>（数量相同按批号升序，顺序稳定可复现），行号同步重排为 1..N，与统计行「按库存比自动排序」一致</li>' +
+      '<li>结存表视图与看板视图<b>各自独立筛选</b>；「返回上一层」回到看板时，看板的 Tab / 仓库 / 统计区间<b>保持不变</b></li>' +
+    '</ul>' +
+
+    '<div class="sec-title">接入真实系统的说明</div>' +
+    '<div class="note-box">当前为 <b>Demo 模拟数据</b>。接入备货策略系统时，只需把代码中的 <b>MOCK_DATA</b> 数组替换为接口返回结果（字段名映射见上表：尾货量 → stock、在途库存 → transit、本期入库量 → inflow、本期出库量 → outflow、模式 → mode），' +
+      '或把 <b>buildModel()</b> 改成 <b>fetch(...).then(res =&gt; res.json())</b> 后赋值给 MOCK_DATA；<b>所有计算逻辑与看板渲染均无需改动</b>。' +
+      '库位容量改 <b>FLOORS</b>，全局口径改 <b>CONFIG</b>。</div>';
+
+  openModal('口径说明', '数据来源 · 换算规则 · 变动口径 · 库位容量 · 预警阈值', body);
+}
+
+/* ============================================================
+ * 批次派生区（Demo 数据 · 唯一实现 · 品名弹窗与库存结存表共用）
+ * ------------------------------------------------------------
+ * 批次生成规则（确定性：同一行任何时候派生结果完全一致，可复现）：
+ *  1) 批次数 = 2 + (评分 % 3) → 2~4 批；评分取自需求表，故同一品名的不同颜色行
+ *     批次数与拆分结果各不相同
+ *  2) 批号 = CF{YYMMDD}-{三位全局序号}；序号 = 行序 × 4 + 批次内序 + 1（全局唯一、不重复）
+ *     入库日期：批次内序为偶数 → 2026-11-{20 + 行序 % 9}（20~28 日）
+ *                批次内序为奇数 → 2026-12-{1 + 行序 % 14}（1~14 日）
+ *                统一落在 2026-11-20 ~ 2026-12-14 区间内
+ *  3) 数量拆分：按份数比例（2 份 60/40、3 份 40/30/30、4 份 30/25/25/20）四舍五入到
+ *     整数公斤，最后一份取差额 → 该行批次数量合计恒等于该行在仓库存
+ *  4) 单位 = CONFIG.UNIT
+ *  5) 状态：评分 < 100 → 锁定；评分 ≥ 220 → 在库；其余 → 在库；
+ *     行序 % 11 === 0 的行，其最后一个批次标记为「残次」（确定性规则）
+ *  6) 批次首次入库时间 = 批次日期 + 08:30 ~ 10:30
+ *  7) 盘盈号：全局序号 % 9 === 0 → 「盘盈-{三位序号}」，其余留空
+ *  8) 卷号：全局序号 % 3 === 0 → 「卷-{四位递增号}」，其余留空
+ *  9) 所属仓位 = {区域码}-{两位仓位号}-{两位层号}（仓位号 = 批次内序 + 1，层号 = 行序 % 6 + 1）
+ * 10) 行备注：全局序号 % 7 === 0 → 「待检」（Demo 字段，其余留空）
+ * ============================================================ */
+var BATCH_SPLITS = [[60,40],[40,30,30],[30,25,25,20]];   // 2 / 3 / 4 份的数量比例
+var BATCH_SEQ_STEP = 4;                                 // 每行最多 4 批，行间批号序号互不重叠
+
+/** 左补零（pad2 / pad3 / pad4） */
+function pad2(n){ n = Math.floor(Math.abs(n)); return (n < 10 ? '0' : '') + n; }
+function pad3(n){ n = Math.floor(Math.abs(n)); return (n < 10 ? '00' : (n < 100 ? '0' : '')) + n; }
+function pad4(n){ n = Math.floor(Math.abs(n)); return (n < 1000 ? '0' : '') + n; }
+
+/** 仓库编号 → 仓库名称（全部仓库时返回「全部仓库」） */
+function whLabel(id){
+  for (var i=0;i<WAREHOUSES.length;i++){ if (WAREHOUSES[i].id === (id || '')) return WAREHOUSES[i].label; }
+  return '全部仓库';
+}
+
+/** 库位区域信息（按区域码查 AREA_INFO） */
+function areaInfoByCode(code){
+  for (var i=0;i<AREA_INFO.length;i++){ if (AREA_INFO[i].code === code) return AREA_INFO[i]; }
+  return { code:code, cap:0, floorId:'', floorName:'—', building:'—' };
+}
+
+/** 由一行明细确定性派生 2~4 个批次（规则见上方注释，供弹窗与结存表共用） */
+function buildBatches(row, rowIndex){
+  var n = 2 + (row.score % 3);
+  var ratios = BATCH_SPLITS[n - 2] || BATCH_SPLITS[0];
+  var out = [], assigned = 0;
+  for (var i = 0; i < n; i++){
+    var seq = rowIndex * BATCH_SEQ_STEP + i + 1;        // 全局唯一序号（行序 × 4 + 批次内序 + 1）
+    var qty;
+    if (i === n - 1){
+      qty = row.stock - assigned;                        // 最后一份取差额，保证合计 = 在仓库存
+    } else {
+      qty = Math.round(row.stock * ratios[i] / 100);
+      assigned += qty;
+    }
+    var isNov = (i % 2 === 0);
+    var day = isNov ? (20 + rowIndex % 9) : (1 + rowIndex % 14);
+    var yymmdd = isNov ? '2611' : '2612';
+    var month = isNov ? '11' : '12';
+    var dateStr = '2026-' + month + '-' + pad2(day);
+    var status = (row.score < 100) ? '锁定' : '在库';
+    if (rowIndex % 11 === 0 && i === n - 1) status = '残次';
+    var gainNo = (seq % 9 === 0) ? ('盘盈-' + pad3(seq)) : '';   // 盘盈号（约 1/9）
+    var rollNo = (seq % 3 === 0) ? ('卷-' + pad4(seq + 1000)) : ''; // 卷号（约 1/3）
+    var slot = row.area + '-' + pad2(i + 1) + '-' + pad2(rowIndex % 6 + 1);
+    var firstIn = dateStr + ' ' + pad2(8 + seq % 3) + ':30';
+    var remark = (seq % 7 === 0) ? '待检' : '';
+    out.push({
+      // ↓ 固定字段契约（自动化断言按这些字段名取值，请勿随意改名）
+      name:row.name,                 // 品名
+      color:row.color,               // 颜色
+      batchNo:'CF' + yymmdd + '-' + pad3(seq),   // 批号
+      qty:qty,                       // 数量
+      unit:CONFIG.UNIT,              // 单位
+      status:status,                 // 状态（在库 / 锁定 / 残次）
+      firstIn:firstIn,               // 批次首次入库时间
+      lotNo:gainNo,                  // 盘盈号
+      rollNo:rollNo,                 // 卷号
+      slot:slot,                     // 所属仓位
+      area:row.area,                 // 所属库位区域
+      warehouse:whLabel(row.wh),     // 仓库名称
+      packSpec:'1*' + row.color,     // 规格 / 包装
+      productName:row.name,          // 产品品名
+      memo:remark,                   // 行备注（demo 字段）
+      // ↓ 附加字段（辅助信息，不属于契约）
+      seq:seq, wh:row.wh || '', mode:row.mode, score:row.score, cat:row.cat,
+      rowIndex:rowIndex, batchIndex:i, batchCount:n
+    });
+  }
+  return out;
+}
+
+/** 全量批次行（23 行明细 → 全部批次行）
+ *  说明：这是「不受当前 Tab / 仓库 / 统计区间影响」的完整数据，
+ *        库存结存表视图内部再按自己的查询条件过滤 */
+var balanceRows = [];
+function buildAllBatches(){
+  balanceRows = [];
+  for (var i = 0; i < ROWS.length; i++){
+    var list = buildBatches(ROWS[i], ROWS[i].srcIndex);
+    for (var j = 0; j < list.length; j++) balanceRows.push(list[j]);
+  }
+  if (window.SLOT_BOARD) window.SLOT_BOARD.balanceRows = balanceRows;
+}
+
+/* ============================================================
+ * 弹窗：颜色批次明细（品名 + 颜色 下钻）
+ * ============================================================ */
+function openColorModal(name, color){
+  var scopeRows = currentRows();
+  var rows = groupByName(name, scopeRows).filter(function(r){ return r.color === color; });
+  if (!rows.length) return;
+  var r = rows[0];
+  var batches = buildBatches(r, r.srcIndex);
+  var qtySum = batches.reduce(function(a, b){ return a + b.qty; }, 0);
+  var unit = unitOf(r.cat);
+  var remainMap = areaRemainingMap(scopeRows);
+  var remain = remainMap[r.area];
+  var area = areaInfoByCode(r.area);
+  var areaStat = computeArea(area, scopeRows);
+
+  // 货位维度聚合（按批次所属仓位）
+  var slotKeys = [], slotQty = {};
+  batches.forEach(function(b){
+    if (!slotQty[b.slot]){ slotQty[b.slot] = 0; slotKeys.push(b.slot); }
+    slotQty[b.slot] += b.qty;
+  });
+  // 条数按每条单位折算，最后一份取差额，保证合计 = 该行在仓条数
+  var rolls = slotKeys.map(function(k){ return Math.floor(slotQty[k] / unit); });
+  var rollDiff = r.inRolls - rolls.reduce(function(a, b){ return a + b; }, 0);
+  if (rolls.length) rolls[rolls.length - 1] += rollDiff;
+  // 占用坑位 = ceil(条数 / SLOTS_PER_ROLL)，最后一份取差额，保证合计 = 该行已占坑位
+  var usedList = rolls.map(function(x){ return Math.ceil(x / CONFIG.SLOTS_PER_ROLL); });
+  var usedDiff = r.usedSlots - usedList.reduce(function(a, b){ return a + b; }, 0);
+  if (usedList.length) usedList[usedList.length - 1] += usedDiff;
+
+  var batchRowsHtml = batches.map(function(b){
+    var stCls = b.status === '残次' ? 'tag-danger' : (b.status === '锁定' ? 'tag-lock' : 'tag-ok');
+    return '<tr>' +
+      '<td class="l">' + esc(b.batchNo) + '</td>' +
+      '<td class="num">' + num(b.qty) + '</td>' +
+      '<td class="c">' + esc(b.unit) + '</td>' +
+      '<td class="c"><span class="tag ' + stCls + '">' + esc(b.status) + '</span></td>' +
+      '<td class="l">' + esc(b.firstIn) + '</td>' +
+      '<td class="l">' + esc(b.lotNo || '—') + '</td>' +
+      '<td class="l">' + esc(b.rollNo || '—') + '</td>' +
+      '<td class="l">' + esc(b.slot) + '</td>' +
+    '</tr>';
+  }).join('');
+
+  var slotRowsHtml = slotKeys.map(function(k, i){
+    return '<tr>' +
+      '<td class="l">' + esc(k) + '</td>' +
+      '<td class="l">' + esc(area.floorName) + '</td>' +
+      '<td class="num">' + num(slotQty[k]) + '</td>' +
+      '<td class="num">' + num(rolls[i]) + '</td>' +
+      '<td class="num">' + num(usedList[i]) + '</td>' +
+      '<td class="num">' + num(area.cap) + '</td>' +
+      '<td class="num ' + (areaStat.util > CONFIG.OVER_LINE ? 'neg' : '') + '">' + pct(areaStat.util) + '</td>' +
+    '</tr>';
+  }).join('');
+
+  var topTiles = groupHtml([
+    [
+      cellHtml('在库数量', num(qtySum), CONFIG.UNIT, {key:true}),
+      cellHtml('在仓条数', num(r.inRolls), '条'),
+      cellHtml('占用坑位', num(r.usedSlots), '个')
+    ],
+    [
+      cellHtml('批次数', num(batches.length), '批'),
+      cellHtml('合计数量', num(qtySum), CONFIG.UNIT),
+      cellHtml('单位', CONFIG.UNIT, '')
+    ],
+    [
+      cellHtml('所属库位区域', r.area, ''),
+      cellHtml('仓位数', num(slotKeys.length), '个'),
+      cellHtml('区域剩余坑位', num(remain), '个', {cls: remain < 0 ? 'neg' : ''})
+    ]
+  ], true, true);
+
+  var body =
+    '<div class="cm-back"><button class="btn" type="button" id="btnBackItem">← 返回品名明细</button></div>' +
+    '<div class="sec-title">颜色汇总 <span class="sub">' + esc(name) + ' · ' + esc(color) + ' · 模式 ' + esc(r.mode) + ' · 评分 ' + num(r.score) + '</span></div>' +
+    topTiles +
+    '<div class="sec-title">批次明细 <span class="sub">批号 / 数量 / 状态 / 首次入库 / 盘盈号 / 卷号 / 所属仓位</span></div>' +
+    '<div class="mini-wrap"><table class="mini-table"><thead><tr>' +
+      '<th class="l">批号</th><th>数量</th><th class="c">单位</th><th class="c">状态</th>' +
+      '<th class="l">批次首次入库时间</th><th class="l">盘盈号</th><th class="l">卷号</th><th class="l">所属仓位</th>' +
+    '</tr></thead><tbody>' + batchRowsHtml + '</tbody>' +
+    '<tfoot><tr><td class="l">合计（' + batches.length + ' 批）</td>' +
+      '<td class="num"><b>' + num(qtySum) + '</b></td><td class="c">' + CONFIG.UNIT + '</td><td class="c">—</td>' +
+      '<td class="l">—</td><td class="l">—</td><td class="l">—</td><td class="l">—</td></tr></tfoot></table></div>' +
+    '<div class="sec-title">货位明细 <span class="sub">该品名 + 颜色占用的仓位、楼层与区域容量</span></div>' +
+    '<div class="mini-wrap"><table class="mini-table"><thead><tr>' +
+      '<th class="l">所属仓位</th><th class="l">楼栋/楼层</th><th>数量</th><th>条数</th>' +
+      '<th>占用坑位</th><th>区域容量</th><th>区域利用率</th>' +
+    '</tr></thead><tbody>' + slotRowsHtml + '</tbody>' +
+    '<tfoot><tr><td class="l">合计（' + slotKeys.length + ' 仓位）</td><td class="l">—</td>' +
+      '<td class="num"><b>' + num(r.stock) + '</b></td><td class="num"><b>' + num(r.inRolls) + '</b></td>' +
+      '<td class="num"><b>' + num(r.usedSlots) + '</b></td><td class="l">—</td><td class="l">—</td></tr></tfoot></table></div>' +
+    '<div class="sec-title">口径说明</div>' +
+    '<div class="note-box">本弹窗的批次数据由 <b>MOCK_DATA 的在仓库存确定性拆分</b>而来（不新增手写数据数组）：' +
+      '批次数 = <b>2 + (评分 % 3)</b>，数量按 <b>60/40、40/30/30、30/25/25/20</b> 比例拆分并四舍五入到整数' + CONFIG.UNIT + '，' +
+      '最后一份取差额，因此<b>批次数量合计恒等于该行在仓库存 ' + num(r.stock) + ' ' + CONFIG.UNIT + '</b>；' +
+      '批号、仓位、盘盈号、卷号、状态均按行序确定性生成，可复现（规则详见「口径说明」弹窗）。</div>';
+
+  openModal(name + ' · ' + color,
+    '模式 ' + esc(r.mode) + ' · 评分 ' + num(r.score) + ' · 库位 ' + esc(r.area) + ' · ' +
+    batches.length + ' 个批次 · 合计 ' + num(qtySum) + ' ' + CONFIG.UNIT + ' · ' +
+    '区域剩余 ' + num(remain) + ' 坑位 · <span class="ac-status ' +
+    (areaStat.status === '超仓' ? 'st-danger' : (areaStat.status === '紧张' ? 'st-warn' : 'st-ok')) + '">' +
+    areaStat.status + '</span>',
+    body);
+
+  var back = document.getElementById('btnBackItem');
+  if (back) back.addEventListener('click', function(){ openItemModal(name); });
+}
+
+/* ============================================================
+ * 库存结存表视图（ERP 风格 Demo · 与看板同文件双视图切换）
+ * ============================================================ */
+var BAL_MODES = [
+  { id:'all',    label:'全部' },
+  { id:'name',   label:'品名' },
+  { id:'batch',  label:'批号' },
+  { id:'color',  label:'颜色' },
+  { id:'detail', label:'明细' }
+];
+
+/** 结存表视图的独立筛选状态（与看板的 Tab / 仓库 / 区间互不影响） */
+var bal = {
+  name:'',        // 品名（'' = 全部）
+  color:'',       // 颜色（'' = 全部）
+  wh:'',          // 仓库（'' = 全部）
+  quality:'all',  // 正品库存估计：all 全部 / normal 正常 / defect 残次
+  rate:62,        // 备货率（斤 / 条）
+  mode:'detail',  // 显示方式：全部 / 品名 / 批号 / 颜色 / 明细
+  level:'batch'   // 显示行明细层级：batch 批号层 / color 颜色层
+};
+
+/** 视图切换：board 看板视图 / balance 库存结存表视图（切换不改动看板状态） */
+function setView(view){
+  state.view = (view === 'balance') ? 'balance' : 'board';
+  var board = document.getElementById('viewBoard');
+  var balance = document.getElementById('viewBalance');
+  if (board) board.hidden = (state.view !== 'board');
+  if (balance) balance.hidden = (state.view !== 'balance');
+  if (state.view === 'balance') renderBalance();
+}
+
+/** 显示方式名称 */
+function balModeLabel(mode){
+  for (var i=0;i<BAL_MODES.length;i++){ if (BAL_MODES[i].id === mode) return BAL_MODES[i].label; }
+  return '明细';
+}
+/** 正品库存估计名称 */
+function balQualityLabel(q){
+  if (q === 'normal') return '正常';
+  if (q === 'defect') return '残次';
+  return '全部';
+}
+
+/** 结存表原始批次行（受 品名 / 颜色 / 仓库 / 正品库存估计 过滤）
+ *  注意：过滤的是全量 balanceRows，不受看板 Tab / 仓库 / 统计区间影响 */
+function filteredBalanceRows(){
+  var out = [];
+  for (var i=0;i<balanceRows.length;i++){
+    var b = balanceRows[i];
+    if (bal.name && b.name !== bal.name) continue;
+    if (bal.color && b.color !== bal.color) continue;
+    if (bal.wh && b.wh !== bal.wh) continue;
+    if (bal.quality === 'normal' && b.status === '残次') continue;
+    if (bal.quality === 'defect' && b.status !== '残次') continue;
+    out.push(b);
+  }
+  return out;
+}
+
+/** 按显示方式聚合：明细/全部 = 每批次一行；批号 = 同批号合并；品名 = 按品名；颜色 = 按品名 + 颜色 */
+function aggregateBalance(list, mode){
+  if (mode === 'detail' || mode === 'all') return list.slice();
+  var groups = [], index = {};
+  list.forEach(function(b){
+    var key;
+    if (mode === 'batch') key = b.batchNo;
+    else if (mode === 'color') key = b.name + '||' + b.color;
+    else key = b.name;                                  // mode === 'name'
+    if (!index[key]){ index[key] = { key:key, items:[] }; groups.push(index[key]); }
+    index[key].items.push(b);
+  });
+  return groups.map(function(g){
+    var first = g.items[0];
+    var colors = [], slots = [], batches = [], rolls = [], statuses = [], whs = [];
+    g.items.forEach(function(b){
+      if (colors.indexOf(b.color) === -1) colors.push(b.color);
+      if (slots.indexOf(b.slot) === -1) slots.push(b.slot);
+      if (batches.indexOf(b.batchNo) === -1) batches.push(b.batchNo);
+      if (b.rollNo && rolls.indexOf(b.rollNo) === -1) rolls.push(b.rollNo);
+      if (statuses.indexOf(b.status) === -1) statuses.push(b.status);
+      if (whs.indexOf(b.warehouse) === -1) whs.push(b.warehouse);
+    });
+    var qty = g.items.reduce(function(a, b){ return a + b.qty; }, 0);
+    var row = {
+      name:first.name, productName:first.productName, packSpec:first.packSpec,
+      color: colors.length === 1 ? first.color : colors.join('、'),
+      batchNo:'', qty:qty, unit:CONFIG.UNIT, warehouse:whs.join('、'),
+      slot: slots.length === 1 ? first.slot : (first.slot + '+' + (slots.length - 1)),
+      memo:'', status: statuses.length === 1 ? first.status : '混合',
+      firstIn:'', lotNo:'', rollNo:'', batchCount:g.items.length
+    };
+    if (mode === 'batch'){
+      // 同批号合并：颜色 / 仓位相同则直接合并，不同则取首个并标注「+N」
+      row.batchNo = first.batchNo;
+      row.color = colors.length === 1 ? first.color : (first.color + '+' + (colors.length - 1));
+      row.firstIn = first.firstIn;
+      row.lotNo = first.lotNo;
+      row.rollNo = rolls.length === 1 ? rolls[0] : '';
+      row.memo = first.memo;
+    }
+    return row;
+  });
+}
+
+/** 渲染库存结存表（表格 + 统计行 + 合计行 + 显示方式切换） */
+function renderBalance(){
+  var list = filteredBalanceRows();
+  var rows = aggregateBalance(list, bal.mode);
+  var total = rows.reduce(function(a, r){ return a + r.qty; }, 0);
+  var batchCount = list.length;
+  var rate = Number(bal.rate) > 0 ? Number(bal.rate) : 0;
+  var estRolls = rate > 0 ? Math.ceil(total * 2 / rate) : 0;   // 1 公斤 = 2 斤
+  syncDisplayMode();
+
+  // 「按库存比自动排序」：数量降序；数量相同按批号升序（保证顺序稳定可复现）
+  rows.sort(function(a, b){
+    if (b.qty !== a.qty) return b.qty - a.qty;
+    var ka = a.batchNo || (a.name + '|' + a.color);
+    var kb = b.batchNo || (b.name + '|' + b.color);
+    if (ka < kb) return -1;
+    if (ka > kb) return 1;
+    return 0;
+  });
+
+  // 查询条件回显（只读展示位随真实下拉实时变化）
+  var echoName = document.getElementById('erpEchoName');
+  if (echoName) echoName.textContent = bal.name || '全部品名';
+  var echoColor = document.getElementById('erpEchoColor');
+  if (echoColor) echoColor.textContent = bal.color || '全部颜色';
+  var echoWh = document.getElementById('erpEchoWh');
+  if (echoWh) echoWh.textContent = bal.wh ? whLabel(bal.wh) : '全部仓库';
+
+  // 显示方式切换行
+  var modesBox = document.getElementById('erpModes');
+  if (modesBox){
+    modesBox.innerHTML = '<span class="erp-mode-label">显示方式：</span>' + BAL_MODES.map(function(m){
+      return '<button type="button" class="erp-mode' + (bal.mode === m.id ? ' active' : '') + '" data-mode="' + m.id + '">' + esc(m.label) + '</button>';
+    }).join('');
+    Array.prototype.forEach.call(modesBox.querySelectorAll('.erp-mode'), function(btn){
+      btn.addEventListener('click', function(){
+        bal.mode = btn.getAttribute('data-mode');
+        bal.level = (bal.mode === 'color' || bal.mode === 'name') ? 'color' : 'batch';
+        var lv = document.getElementById('erpLevel');
+        if (lv) lv.value = bal.level;
+        renderBalance();
+      });
+    });
+  }
+
+  // 排序统计行
+  var stat = document.getElementById('erpStat');
+  if (stat){
+    stat.innerHTML = '按库存比自动排序：<b class="num">' + num(total) + '</b> (<b class="num">' + num(batchCount) + '</b>张)' +
+      '<span>显示方式：<b>' + esc(balModeLabel(bal.mode)) + '</b></span>' +
+      '<span>结存行：<b class="num">' + num(rows.length) + '</b> 行</span>' +
+      '<span>正品库存估计：<b>' + esc(balQualityLabel(bal.quality)) + '</b></span>' +
+      '<span>备货率：<b class="num">' + num(rate) + '</b> 斤/条 · 估算 <b class="num">' + num(estRolls) + '</b> 条</span>';
+  }
+
+  // 表体（15 列）
+  var tbody = document.getElementById('erpTbody');
+  if (tbody){
+    var html = rows.map(function(r, i){
+      return '<tr>' +
+        '<td class="c">' + (i + 1) + '</td>' +
+        '<td><span class="erp-link" data-name="' + esc(r.name) + '">' + esc(r.name) + '</span></td>' +
+        '<td>' + esc(r.packSpec) + '</td>' +
+        '<td>' + esc(r.productName) + '</td>' +
+        '<td>' + esc(r.color) + '</td>' +
+        '<td>' + esc(r.batchNo) + '</td>' +
+        '<td class="r num' + (r.qty < 0 ? ' erp-neg' : '') + '">' + num(r.qty) + '</td>' +
+        '<td class="c">' + esc(r.unit) + '</td>' +
+        '<td>' + esc(r.warehouse) + '</td>' +
+        '<td>' + esc(r.slot) + '</td>' +
+        '<td>' + esc(r.memo) + '</td>' +
+        '<td class="c">' + esc(r.status) + '</td>' +
+        '<td>' + esc(r.firstIn) + '</td>' +
+        '<td>' + esc(r.lotNo) + '</td>' +
+        '<td>' + esc(r.rollNo) + '</td>' +
+      '</tr>';
+    }).join('');
+    tbody.innerHTML = html || '<tr><td colspan="15"><div class="erp-empty">没有符合条件的结存数据，请调整上方查询条件</div></td></tr>';
+    Array.prototype.forEach.call(tbody.querySelectorAll('.erp-link[data-name]'), function(el){
+      el.addEventListener('click', function(){
+        setView('board');
+        openItemModal(el.getAttribute('data-name'));
+      });
+    });
+  }
+
+  // 合计行
+  var tfoot = document.getElementById('erpTfoot');
+  if (tfoot){
+    tfoot.innerHTML = '<tr>' +
+      '<td class="c">合计</td><td>—</td><td>—</td><td>—</td><td>—</td>' +
+      '<td>' + num(batchCount) + ' 批</td>' +
+      '<td class="r num">' + num(total) + '</td>' +
+      '<td class="c">' + CONFIG.UNIT + '</td>' +
+      '<td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td>' +
+    '</tr>';
+  }
+}
+
+/** 同步测试钩子里的「当前显示方式」（全部 / 品名 / 批号 / 颜色 / 明细） */
+function syncDisplayMode(){
+  if (window.SLOT_BOARD) window.SLOT_BOARD.displayMode = balModeLabel(bal.mode);
+}
+
+/** 结存表查询条件下拉项（品名 / 颜色 / 仓库） */
+var balanceSelectsReady = false;
+function populateBalanceSelects(){
+  if (balanceSelectsReady) return;
+  balanceSelectsReady = true;
+  var whSel = document.getElementById('erpWh');
+  if (whSel){
+    WAREHOUSES.forEach(function(w){
+      var o = document.createElement('option');
+      o.value = w.id; o.textContent = w.label;
+      whSel.appendChild(o);
+    });
+  }
+  var names = [], colors = [];
+  ROWS.forEach(function(r){
+    if (names.indexOf(r.name) === -1) names.push(r.name);
+    if (colors.indexOf(r.color) === -1) colors.push(r.color);
+  });
+  var nameSel = document.getElementById('erpName');
+  if (nameSel){
+    var n0 = document.createElement('option'); n0.value = ''; n0.textContent = '全部品名';
+    nameSel.appendChild(n0);
+    names.forEach(function(n){
+      var o = document.createElement('option'); o.value = n; o.textContent = n;
+      nameSel.appendChild(o);
+    });
+  }
+  var colorSel = document.getElementById('erpColor');
+  if (colorSel){
+    var c0 = document.createElement('option'); c0.value = ''; c0.textContent = '全部颜色';
+    colorSel.appendChild(c0);
+    colors.forEach(function(c){
+      var o = document.createElement('option'); o.value = c; o.textContent = c;
+      colorSel.appendChild(o);
+    });
+  }
+}
+
+/** 复制查询条件（一行文案）到剪贴板 */
+function copyQuery(){
+  var txt = '库存结存表｜品名=' + (bal.name || '全部') +
+    '；颜色=' + (bal.color || '全部') +
+    '；仓库=' + (bal.wh ? whLabel(bal.wh) : '全部') +
+    '；显示行明细=' + (bal.level === 'color' ? '颜色层' : '批号层') +
+    '；显示方式=' + balModeLabel(bal.mode) +
+    '；正品库存估计=' + balQualityLabel(bal.quality) +
+    '；备货率=' + (Number(bal.rate) || 0) + '斤';
+  var done = function(ok){
+    toast(ok ? ('查询条件已复制：' + txt) : '复制失败：当前浏览器不允许写入剪贴板');
+  };
+  try{
+    if (window.navigator && window.navigator.clipboard && window.navigator.clipboard.writeText){
+      window.navigator.clipboard.writeText(txt).then(function(){ done(true); }, function(){ done(false); });
+      return;
+    }
+  }catch(e){ /* 继续走兜底方案 */ }
+  try{
+    var ta = document.createElement('textarea');
+    ta.value = txt;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    var ok = document.execCommand('copy');
+    document.body.removeChild(ta);
+    done(ok);
+  }catch(e){ done(false); }
+}
+
+/** 结存表视图的事件绑定 */
+function bindBalanceEvents(){
+  var whSel = document.getElementById('erpWh');
+  if (whSel) whSel.addEventListener('change', function(){ bal.wh = this.value; renderBalance(); });
+  var nameSel = document.getElementById('erpName');
+  if (nameSel) nameSel.addEventListener('change', function(){ bal.name = this.value; renderBalance(); });
+  var colorSel = document.getElementById('erpColor');
+  if (colorSel) colorSel.addEventListener('change', function(){ bal.color = this.value; renderBalance(); });
+  var levelSel = document.getElementById('erpLevel');
+  if (levelSel) levelSel.addEventListener('change', function(){
+    bal.level = this.value;
+    bal.mode = (this.value === 'color') ? 'color' : 'detail';
+    renderBalance();
+  });
+  var qSel = document.getElementById('erpQuality');
+  if (qSel) qSel.addEventListener('change', function(){ bal.quality = this.value; renderBalance(); });
+  var rateIn = document.getElementById('erpRate');
+  if (rateIn) rateIn.addEventListener('input', function(){ bal.rate = Number(this.value) || 0; renderBalance(); });
+  var back = document.getElementById('erpBtnBack');
+  if (back) back.addEventListener('click', function(){ setView('board'); });
+  var back2 = document.getElementById('erpFloatBack');
+  if (back2) back2.addEventListener('click', function(){ setView('board'); });
+  var copy = document.getElementById('erpBtnCopy');
+  if (copy) copy.addEventListener('click', copyQuery);
+  var setting = document.getElementById('erpBtnSetting');
+  if (setting) setting.addEventListener('click', function(){
+    toast('「设置」为演示占位：当前全部查询条件已列于上方条件区');
+  });
+  var tabClose = document.getElementById('erpTabClose');
+  if (tabClose) tabClose.addEventListener('click', function(){ setView('board'); });
+  var fSearch = document.getElementById('erpFloatSearch');
+  if (fSearch) fSearch.addEventListener('click', function(){
+    toast('搜索：可用上方「品名 / 颜色 / 仓库」下拉筛选结存数据');
+  });
+  var fSetting = document.getElementById('erpFloatSetting');
+  if (fSetting) fSetting.addEventListener('click', function(){
+    toast('「设置」为演示占位：当前全部查询条件已列于上方条件区');
+  });
+  var fHelp = document.getElementById('erpFloatHelp');
+  if (fHelp) fHelp.addEventListener('click', function(){
+    toast('库存结存表：每行 = 一个批次，数据由在仓库存确定性拆分，合计 = 全仓在仓库存 490,300 公斤');
+  });
+}
+
+/* ============================================================
+ * 交互绑定与初始化
+ * ============================================================ */
+function toast(msg){
+  var t = document.getElementById('toast');
+  t.textContent = msg;
+  t.classList.add('show');
+  clearTimeout(t._timer);
+  t._timer = setTimeout(function(){ t.classList.remove('show'); }, 2400);
+}
+
+function nowStamp(){
+  var d = new Date();
+  function p(n){ return (n < 10 ? '0' : '') + n; }
+  return d.getFullYear() + '-' + p(d.getMonth()+1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
+}
+
+/** 刷新同步：模拟从备货策略系统拉取需求表并重算（不发真实请求） */
+function refreshSync(){
+  var btn = document.getElementById('btnRefresh');
+  btn.classList.add('loading');
+  btn.textContent = '同步中…';
+  setTimeout(function(){
+    renderAll();                  // 重新派生 + 重算 + 重渲染 KPI 卡 / Tab / 区域看板 / 明细表
+    CONFIG.SYNC_TIME = nowStamp();
+    document.getElementById('syncTime').textContent = CONFIG.SYNC_TIME;
+    btn.classList.remove('loading');
+    btn.textContent = '刷新同步';
+    toast('已从「备货策略系统 · 需求表」同步（模拟），同步时间 ' + CONFIG.SYNC_TIME);
+  }, 420);
+}
+
+function bindEvents(){
+  // 搜索
+  var input = document.getElementById('searchInput');
+  input.addEventListener('input', function(){
+    state.search = input.value;
+    renderTable(currentRows());
+    renderSuggest();
+  });
+  input.addEventListener('focus', renderSuggest);
+  input.addEventListener('blur', function(){
+    setTimeout(function(){ document.getElementById('suggestBox').classList.remove('open'); }, 120);
+  });
+
+  // 筛选器
+  document.getElementById('fltArea').addEventListener('change', function(){
+    state.area = this.value; renderTable(currentRows());
+  });
+  document.getElementById('fltWarn').addEventListener('change', function(){
+    state.warn = this.value; renderTable(currentRows());
+  });
+  document.getElementById('btnReset').addEventListener('click', function(){
+    state.area = ''; state.warn = ''; state.search = '';
+    document.getElementById('fltArea').value = '';
+    document.getElementById('fltWarn').value = '';
+    document.getElementById('searchInput').value = '';
+    renderTable(currentRows());
+    document.getElementById('suggestBox').classList.remove('open');
+    toast('筛选条件已重置');
+  });
+
+  // 仓库筛选（全局口径，变更即保存）
+  document.getElementById('fltWarehouse').addEventListener('change', function(){
+    state.wh = this.value;
+    savePrefs();
+    renderAll();
+  });
+
+  // 统计区间（全局口径，变更即保存）
+  document.getElementById('dateFrom').addEventListener('change', function(){
+    state.dateFrom = this.value; savePrefs(); renderAll();
+  });
+  document.getElementById('dateTo').addEventListener('change', function(){
+    state.dateTo = this.value; savePrefs(); renderAll();
+  });
+
+  // 顶栏按钮
+  document.getElementById('btnSpec').addEventListener('click', openSpecModal);
+  document.getElementById('btnRefresh').addEventListener('click', refreshSync);
+  document.getElementById('btnBalance').addEventListener('click', function(){ setView('balance'); });
+
+  // 关闭：遮罩 / × / ESC
+  document.getElementById('modalMask').addEventListener('click', closeModal);
+  document.getElementById('modalClose').addEventListener('click', closeModal);
+  document.getElementById('drawerMask').addEventListener('click', closeDrawer);
+  document.getElementById('drawerClose').addEventListener('click', closeDrawer);
+  document.addEventListener('keydown', function(e){
+    if (e.key === 'Escape' || e.key === 'Esc'){
+      if (document.getElementById('modal').classList.contains('show')) closeModal();
+      else if (document.getElementById('drawer').classList.contains('open')) closeDrawer();
+    }
+  });
+}
+
+function init(){
+  buildModel();
+  // 仓库下拉
+  var wsel = document.getElementById('fltWarehouse');
+  WAREHOUSES.forEach(function(w){
+    var o = document.createElement('option');
+    o.value = w.id;
+    o.textContent = w.label;
+    wsel.appendChild(o);
+  });
+  // 库位下拉
+  var sel = document.getElementById('fltArea');
+  AREA_INFO.forEach(function(a){
+    var o = document.createElement('option');
+    o.value = a.code;
+    o.textContent = a.floorName + ' · ' + a.code + '（' + num(a.cap) + '）';
+    sel.appendChild(o);
+  });
+  // 读取上次保存的偏好（仓库 / 统计区间）并回填控件
+  loadPrefs();
+  wsel.value = state.wh;
+  var dFrom = document.getElementById('dateFrom'), dTo = document.getElementById('dateTo');
+  dFrom.min = CONFIG.DATE_MIN; dFrom.max = CONFIG.DATE_MAX;
+  dTo.min = CONFIG.DATE_MIN;   dTo.max = CONFIG.DATE_MAX;
+  dFrom.value = state.dateFrom; dTo.value = state.dateTo;
+  document.getElementById('syncTime').textContent = CONFIG.SYNC_TIME;
+  // 表头单位随 CONFIG.UNIT 联动（单位下沉到表尾合计说明，避免表头过宽）
+  document.getElementById('thStock').textContent = '在仓';
+  document.getElementById('thTransit').textContent = '在途';
+  document.getElementById('thInflow').textContent = '流入';
+  document.getElementById('thOutflow').textContent = '流出';
+  populateBalanceSelects();     // 库存结存表视图的查询条件下拉
+  bindBalanceEvents();          // 库存结存表视图的事件
+  setView('board');             // 默认显示看板视图
+  renderAll();
+  bindEvents();
+}
+
+if (document.readyState === 'loading'){
+  document.addEventListener('DOMContentLoaded', init);
+} else {
+  init();
+}
+
+/* ============================================================
+ * 测试钩子（自动化断言用）
+ * ============================================================ */
+window.SLOT_BOARD = {
+  CONFIG: CONFIG,
+  FLOORS: FLOORS,
+  MOCK_DATA: MOCK_DATA,
+  WAREHOUSES: WAREHOUSES,
+  ROWS: ROWS,
+  state: state,                     // 含 view 字段（'board' | 'balance'）
+  bal: bal,                         // 结存表视图的独立筛选状态
+  balanceRows: balanceRows,         // 全量批次行（不受 Tab / 仓库 / 区间影响）
+  displayMode: '明细',               // 结存表当前显示方式
+  setTab: setTab,
+  setWarehouse: function(wh){ state.wh = wh || ''; savePrefs(); renderAll(); },
+  setDateRange: function(from, to){ state.dateFrom = from; state.dateTo = to; savePrefs(); renderAll(); },
+  renderAll: renderAll,
+  setView: setView,
+  openItemModal: openItemModal,
+  openColorModal: openColorModal,
+  openSpecModal: openSpecModal,   // 口径说明弹窗（含批次派生规则 / 库存结存表口径两节）
+  buildBatches: buildBatches,       // 批次派生函数：(row, rowIndex) => 批次数组
+  getBalanceRows: function(){ return balanceRows; },
+  renderBalance: renderBalance,
+  setBalanceFilter: function(o){
+    if (!o) return;
+    if (o.name !== undefined) bal.name = o.name;
+    if (o.color !== undefined) bal.color = o.color;
+    if (o.wh !== undefined) bal.wh = o.wh;
+    if (o.quality !== undefined) bal.quality = o.quality;
+    if (o.rate !== undefined) bal.rate = o.rate;
+    if (o.mode !== undefined){
+      bal.mode = o.mode;
+      bal.level = (o.mode === 'color' || o.mode === 'name') ? 'color' : 'batch';
+    }
+    renderBalance();
+    syncDisplayMode();
+  }
+};
+// 同步最新派生结果到测试钩子（init 早于本行执行时仍能取到真实数据）
+window.SLOT_BOARD.ROWS = ROWS;
+window.SLOT_BOARD.balanceRows = balanceRows;
+syncDisplayMode();
+</script>
+</body>
+</html>

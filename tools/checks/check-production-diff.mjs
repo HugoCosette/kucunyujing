@@ -345,6 +345,18 @@ function kinds(diff) {
   near('排期明细 · 重量', productionRows[1].weightKg, 800)
 }
 
+// 12. 排期里出现、库存总表里没有的 SKU：名称与颜色从唯一标识还原
+{
+  const diff = buildImportDiff(
+    { items: new Map([['A', item('A')]]), productionRows: [row('A', 'C1', 1000)] },
+    [item('A')],
+    { productionRows: [row('新外单|1#黑色', 'C9', 1200)] },
+  )
+  const added = diff.rows.find((entry) => entry.kind === 'added' && entry.skuId === '新外单|1#黑色')
+  check('新增未知 SKU · 品名从唯一标识还原', added?.product, '新外单')
+  check('新增未知 SKU · 颜色从唯一标识还原', added?.color, '1#黑色')
+}
+
 if (failures.length) {
   console.error(`✗ 生产中按行比对未通过（${failures.length} 项）：`)
   for (const failure of failures) console.error(`  · ${failure}`)

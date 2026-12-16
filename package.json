@@ -6,7 +6,8 @@
   "author": "kucunyujing",
   "type": "module",
   "scripts": {
-    "dev": "vite --open",
+    "dev": "node scripts/dev-all.mjs",
+    "dev:local": "vite --open",
     "dev:web": "vite --mode server",
     "dev:server": "npm --prefix server run dev",
     "server": "npm --prefix server start",

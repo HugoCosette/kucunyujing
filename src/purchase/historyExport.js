@@ -1,96 +1,59 @@
 // 下单导出的 Excel：
-// - 下单历史子面板仍用「批次汇总 + 分订单明细」两张表（buildHistoryExportSheets）；
+// - 下单历史子面板导出单张「分订单」表，列与面板一致（buildHistoryExportSheets）；
 // - 采购下单页统一用单张「下单明细」（buildOrderListSheet）。
 // 两者都从订单流水取数，导出的都是「筛选后屏幕上看得到的那些行」。
 import { saveWorkbook } from '../utils/xlsxWrite.js'
-import { formatHistoryMoment, percentText, vatTextOf } from './history.js'
 import { quantityModeOf } from './validate.js'
 
-const BATCH_HEADERS = [
-  '批次号',
-  '确认时间',
-  '月份',
-  'SKU 数',
-  '分订单',
-  '作废单',
-  '下单（kg）',
-  '已到货（kg）',
-  '待收（kg）',
-  '到货进度',
-  '状态',
-]
-
 const ORDER_HEADERS = [
-  '批次号',
-  '确认时间',
   '品名',
   '颜色',
-  '唯一标识',
   '染厂',
   '分单人员',
-  '下单方式 / 缸型',
+  '下单方式',
+  '缸型',
   '下单（kg）',
-  '已到货（kg）',
-  '待收（kg）',
-  '状态',
-  '到货记录',
-  '撤回记录',
-  '改单次数',
   '备注',
 ]
+
+function orderModeText(row) {
+  if (row.quantityMode === 'kg') return '按公斤'
+  if (row.quantityMode === 'vat') return '按缸'
+  if (row.vatCount && row.kgPerVat) return '按缸'
+  return ''
+}
+
+function orderVatText(row) {
+  if (row.quantityMode === 'kg') return ''
+  if (!row.vatCount || !row.kgPerVat) return ''
+  return `${row.vatCount} 缸 × ${row.kgPerVat} 公斤/缸`
+}
 
 /** batches: filterHistory() 返回的批次数组。数量字段保持数字，方便在 Excel 里再算。 */
 export function buildHistoryExportSheets(batches) {
   const list = Array.isArray(batches) ? batches : []
-  const batchRows = [BATCH_HEADERS]
   const orderRows = [ORDER_HEADERS]
 
   for (const batch of list) {
-    batchRows.push([
-      batch.code,
-      formatHistoryMoment(batch.submittedAt),
-      batch.month,
-      batch.skuCount,
-      batch.orderCount,
-      batch.cancelledCount,
-      batch.quantity,
-      batch.received,
-      batch.pending,
-      percentText(batch.progress),
-      batch.stateLabel,
-    ])
     for (const row of batch.orders ?? []) {
       orderRows.push([
-        batch.code,
-        formatHistoryMoment(row.submittedAt),
-        row.product,
-        row.color,
-        row.skuId,
-        row.factoryName,
-        row.assignee,
-        vatTextOf(row),
-        row.quantity,
-        row.received,
-        row.pending,
-        row.stateLabel,
-        row.receiptCount,
-        row.voidedReceiptCount,
-        row.revisionCount,
-        row.note,
+        String(row.product || row.skuId || '').trim(),
+        String(row.color ?? '').trim(),
+        String(row.factoryName ?? '').trim(),
+        String(row.assignee ?? '').trim(),
+        orderModeText(row),
+        orderVatText(row),
+        Number(row.quantity) || 0,
+        String(row.note ?? '').trim(),
       ])
     }
   }
 
   return [
     {
-      name: '批次汇总',
-      rows: batchRows,
-      widths: [18, 18, 10, 8, 9, 9, 12, 12, 12, 10, 16],
-    },
-    {
-      name: '分订单明细',
+      name: '分订单',
       rows: orderRows,
-      widths: [18, 18, 22, 16, 20, 16, 12, 20, 12, 12, 12, 14, 10, 10, 10, 24],
+      widths: [22, 16, 16, 12, 10, 20, 12, 24],
     },
   ]
 }

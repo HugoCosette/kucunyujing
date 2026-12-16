@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { ElButton, ElDialog, ElInput } from 'element-plus'
 import { saveWorkbook } from '@/utils/xlsxWrite'
+import { parseProductColorSkuId } from '@/utils/inventory'
 
 // 「SKU 数据变动」：每次导入后跟上一份比出来的「生产中」迁移，回答「这批货从哪挪到了哪」。
 // 全表只看生产排期快照：生产中 ↓ = 进仓，生产中 ↑ = 生产（今日已下单 / 外部）；在仓不参与核对。
@@ -11,13 +12,10 @@ const props = defineProps({
 })
 const emit = defineEmits(['update:modelValue'])
 
-// 明细先渲染这么多行，再多就靠筛选 / 导出 —— 20 万行 SKU 直接铺进弹窗会把主线程卡住。
-const ROW_LIMIT = 200
-
 const FILTERS = [
   { key: 'all', label: '全部' },
   { key: 'toProducing', label: '→生产中' },
-  { key: 'toStock', label: '→进仓' },
+  { key: 'toStock', label: '→回货' },
   { key: 'voided', label: '→作废' },
   { key: 'io', label: '新增 / 消失' },
 ]
@@ -26,8 +24,8 @@ const FILTERS = [
 const STATE_LABELS = {
   producing: '生产中',
   pendingOrder: '昨日已下单',
-  external: '外部',
-  stock: '进仓',
+  external: '额外单',
+  stock: '回货',
   voided: '未进排期，整单作废',
   new: '—',
   gone: '—',
@@ -37,9 +35,12 @@ const KIND_LABELS = {
   added: '新增',
   removed: '消失',
   toProducing: '→生产中',
-  toStock: '→进仓',
+  toStock: '→回货',
   voided: '→作废',
 }
+
+// 父行分项标签与同 SKU 子行的排列顺序：异常/待处理在前，回货在后。
+const KIND_SUMMARY_ORDER = ['voided', 'toProducing', 'toStock', 'added', 'removed']
 
 // 「外部」只有一个来源：本系统昨天没登记这张单，今天排期里却出现了这个 SKU 的量。
 const EXTERNAL_HINT = '该单未在本系统昨日下单登记，今天新增进排期表，来源未知'
@@ -52,6 +53,7 @@ const visible = computed({
 const index = ref(0)
 const filter = ref('all')
 const keyword = ref('')
+const collapsedProducts = ref(new Set())
 
 watch(
   () => props.modelValue,
@@ -60,44 +62,41 @@ watch(
     index.value = 0
     filter.value = 'all'
     keyword.value = ''
+    collapsedProducts.value = new Set()
   },
 )
 
 const current = computed(() => props.entries[index.value] ?? null)
 const summary = computed(() => current.value?.summary ?? null)
-const rows = computed(() => current.value?.rows ?? [])
+// 老报表里的「新增」行可能只存了唯一标识（排期有、库存总表没有的 SKU），
+// 名称与颜色从「品名|颜色」还原，避免界面上只剩一个「—」。
+const rows = computed(() =>
+  (current.value?.rows ?? []).map((row) => {
+    const product = String(row?.product ?? '').trim()
+    const color = String(row?.color ?? '').trim()
+    if (product && color) return row
+    const parts = parseProductColorSkuId(row?.skuId)
+    return { ...row, product: product || parts.product, color: color || parts.color }
+  }),
+)
 
-// 页头只留两段：业务日 20261026 · 数据日 20261025，日期一律 YYYYMMDD。
+// 页头只留两段：数据日 20261025 · 业务日 20261026，日期一律 YYYYMMDD。
 const headMeta = computed(() => {
   const entry = current.value
   if (!entry) return ''
   const parts = []
-  if (entry.businessDate) parts.push(`业务日 ${digitsOf(entry.businessDate)}`)
   const to = entry.dataDate
   if (to) {
     parts.push(`数据日 ${digitsOf(to)}`)
   } else {
     parts.push(formatFullMoment(entry.at))
   }
-  // 漏导过：这次把中间几天的待排期订单一起补结算，报表上要说清楚
-  if (Number(entry.settlement?.skippedDays) > 0) {
-    parts.push(
-      `补结算 ${monthDayOf(entry.settlement.from)}~${monthDayOf(
-        entry.settlement.to,
-      )}（跳过 ${entry.settlement.skippedDays} 天）`,
-    )
-  }
+  if (entry.businessDate) parts.push(`业务日 ${digitsOf(entry.businessDate)}`)
   return parts.join(' · ')
 })
 
 function digitsOf(dateKey) {
   return String(dateKey ?? '').replace(/\D/g, '')
-}
-
-function monthDayOf(dateKey) {
-  const text = String(dateKey ?? '')
-  const match = text.match(/(\d{4})-(\d{2})-(\d{2})/)
-  return match ? `${match[2]}${match[3]}` : text
 }
 
 function entryLabel(entry) {
@@ -132,8 +131,80 @@ const filteredRows = computed(() => {
   })
 })
 
-const visibleRows = computed(() => filteredRows.value.slice(0, ROW_LIMIT))
-const hiddenRowCount = computed(() => Math.max(0, filteredRows.value.length - ROW_LIMIT))
+function compareNatural(a, b) {
+  return String(a ?? '').localeCompare(String(b ?? ''), 'zh-CN', { numeric: true })
+}
+
+function kindOrder(kind) {
+  const order = KIND_SUMMARY_ORDER.indexOf(kind)
+  return order < 0 ? KIND_SUMMARY_ORDER.length : order
+}
+
+// 按品名归组；组内先按颜色自然序，同一 SKU 的多条变化再按类型排序。
+const productGroups = computed(() => {
+  const groupsByProduct = new Map()
+  for (const row of filteredRows.value) {
+    const product = String(row.product ?? '').trim() || '—'
+    let group = groupsByProduct.get(product)
+    if (!group) {
+      group = {
+        id: `product:${product}`,
+        product,
+        rows: [],
+        colors: new Set(),
+        amount: 0,
+        kindCounts: new Map(),
+      }
+      groupsByProduct.set(product, group)
+    }
+    group.rows.push(row)
+    group.colors.add(String(row.color ?? '').trim() || '—')
+    group.amount += Number(row.amount) || 0
+    group.kindCounts.set(row.kind, (group.kindCounts.get(row.kind) ?? 0) + 1)
+  }
+  const groups = [...groupsByProduct.values()]
+  for (const group of groups) {
+    group.rows.sort((a, b) => {
+      const colorOrder = compareNatural(a.color, b.color)
+      if (colorOrder !== 0) return colorOrder
+      const order = kindOrder(a.kind) - kindOrder(b.kind)
+      if (order !== 0) return order
+      return (Number(b.amount) || 0) - (Number(a.amount) || 0)
+    })
+    group.kindSummary = KIND_SUMMARY_ORDER.map((kind) => ({
+      kind,
+      label: KIND_LABELS[kind],
+      count: group.kindCounts.get(kind) ?? 0,
+    })).filter((entry) => entry.count > 0)
+  }
+  groups.sort((a, b) => compareNatural(a.product, b.product))
+  return groups
+})
+
+const orderedRows = computed(() => productGroups.value.flatMap((group) => group.rows))
+
+const allExpanded = computed(
+  () =>
+    productGroups.value.length > 0 &&
+    productGroups.value.every((group) => !collapsedProducts.value.has(group.id)),
+)
+
+function toggleProduct(productId) {
+  const next = new Set(collapsedProducts.value)
+  if (next.has(productId)) next.delete(productId)
+  else next.add(productId)
+  collapsedProducts.value = next
+}
+
+function toggleAllProducts() {
+  collapsedProducts.value = allExpanded.value
+    ? new Set(productGroups.value.map((group) => group.id))
+    : new Set()
+}
+
+function groupAmountTitle(group) {
+  return `当前筛选下 ${group.rows.length} 条变化的公斤合计（回货与进入生产不抵消）`
+}
 
 const emptyText = computed(() => {
   const active = FILTERS.find((item) => item.key === filter.value)
@@ -142,12 +213,7 @@ const emptyText = computed(() => {
     : `${active?.label ?? ''}：这次没有变动`
 })
 
-const footText = computed(() => {
-  const total = filteredRows.value.length
-  return hiddenRowCount.value > 0
-    ? `共 ${formatValue(total)} 行 · 显示前 ${ROW_LIMIT} 行`
-    : `共 ${formatValue(total)} 行`
-})
+const footText = computed(() => `共 ${formatValue(filteredRows.value.length)} 行`)
 
 const entryOptions = computed(() =>
   props.entries.map((entry, position) => ({
@@ -206,7 +272,7 @@ function exportRows() {
   if (!filteredRows.value.length) return
   const header = ['唯一标识', '品名', '颜色', '变化', '原状态', '新状态', '变化数量（公斤）', '备注']
   const lines = [header]
-  for (const row of filteredRows.value) {
+  for (const row of orderedRows.value) {
     lines.push([
       row.skuId,
       row.product,
@@ -298,78 +364,140 @@ function exportRows() {
         <div class="diff-table-wrap">
           <table class="diff-table">
             <colgroup>
-              <col style="width: 1%" />
-              <col style="width: 1%" />
-              <col style="width: 1%" />
-              <col style="width: 1%" />
-              <col />
+              <col style="width: 25%" />
+              <col style="width: 17%" />
+              <col style="width: 13%" />
+              <col style="width: 19%" />
+              <col style="width: 26%" />
             </colgroup>
             <thead>
               <tr>
-                <th scope="col">商品</th>
+                <th scope="col" class="diff-cell-center">品名</th>
+                <th scope="col" class="diff-cell-center">颜色</th>
                 <th scope="col">原状态</th>
                 <th scope="col">新状态</th>
                 <th scope="col">变化数量（公斤）</th>
-                <th></th>
               </tr>
             </thead>
             <tbody>
-              <tr
-                v-for="row in visibleRows"
-                :key="`${row.kind}:${row.from}:${row.skuId}`"
-                :title="row.skuId"
-              >
-                <td>
-                  <span class="diff-sku">
-                    <b>{{ row.product || '—' }}</b>
-                    <span class="diff-sku__color">{{ row.color || '—' }}</span>
-                    <span v-if="row.kind === 'added'" class="diff-badge diff-badge--new">新增</span>
-                    <span v-else-if="row.kind === 'removed'" class="diff-badge diff-badge--gone">消失</span>
+              <template v-for="group in productGroups" :key="group.id">
+                <tr
+                  class="diff-row-group"
+                  :aria-expanded="!collapsedProducts.has(group.id)"
+                  @click="toggleProduct(group.id)"
+                >
+                  <td class="diff-cell-center">
+                    <span class="diff-product">
+                      <span
+                        class="diff-caret"
+                        :class="{ 'diff-caret--expanded': !collapsedProducts.has(group.id) }"
+                        aria-hidden="true"
+                      >
+                        <svg viewBox="0 0 12 12">
+                          <path
+                            d="M4 2.5 8 6l-4 3.5"
+                            fill="none"
+                            stroke="currentColor"
+                            stroke-linecap="round"
+                            stroke-linejoin="round"
+                            stroke-width="1.4"
+                          />
+                        </svg>
+                      </span>
+                      <span class="diff-product-text" :title="group.product">{{ group.product }}</span>
+                    </span>
+                  </td>
+                  <td class="diff-cell-center diff-group-color">{{ group.colors.size }} 色</td>
+                  <td colspan="2" class="diff-summary">
                     <span
-                      v-else-if="row.review"
-                      class="diff-badge diff-badge--review"
-                      title="排期行无法唯一匹配（重复行，或上一份快照还没有排期明细），未自动作废，请手工核对"
-                    >待核实</span>
-                  </span>
-                </td>
-                <td
-                  class="diff-from"
-                  :class="{ 'is-external': row.from === 'external' }"
-                  :title="row.from === 'external' ? EXTERNAL_HINT : ''"
-                >{{ stateLabel(row.from) }}</td>
-                <td class="diff-to" :class="toClass(row)">{{ rowLabel(row) }}</td>
-                <td class="diff-amount">
-                  {{ formatValue(row.amount) }}
-                  <span
-                    v-if="row.shortKg > 0"
-                    class="diff-short"
-                    :title="flowHint(row)"
-                    >少下 {{ formatValue(row.shortKg) }}</span
+                      v-for="item in group.kindSummary"
+                      :key="item.kind"
+                      class="diff-summary-tag"
+                      :class="`diff-summary-tag--${item.kind}`"
+                      >{{ item.label }} {{ item.count }}</span
+                    >
+                  </td>
+                  <td class="diff-amount" :title="groupAmountTitle(group)">
+                    {{ formatValue(group.amount) }}
+                  </td>
+                </tr>
+                <template v-if="!collapsedProducts.has(group.id)">
+                  <tr
+                    v-for="(row, rowIndex) in group.rows"
+                    :key="`${group.id}:${row.skuId}:${row.kind}:${row.from}:${rowIndex}`"
+                    class="diff-row-child"
+                    :title="row.skuId"
                   >
-                  <span
-                    v-if="row.extraKg > 0"
-                    class="diff-over"
-                    :title="flowHint(row)"
-                    >多下 {{ formatValue(row.extraKg) }}</span
-                  >
-                  <span
-                    v-if="row.manualKg > 0"
-                    class="diff-manual"
-                    :title="`未匹配整单 ${formatValue(row.manualKg)} 公斤，请到采购订单里人工核对`"
-                    >⚠</span
-                  >
-                </td>
-                <td></td>
-              </tr>
-              <tr v-if="!visibleRows.length">
-                <td colspan="4" class="diff-empty">{{ emptyText }}</td>
+                    <td class="diff-cell-center">
+                      <span class="diff-product">
+                        <span class="diff-product-text" :title="row.product || '—'">{{
+                          row.product || '—'
+                        }}</span>
+                      </span>
+                    </td>
+                    <td class="diff-cell-center">
+                      <span class="diff-color-text" :title="row.color || '—'">{{
+                        row.color || '—'
+                      }}</span>
+                    </td>
+                    <td
+                      class="diff-from"
+                      :class="{ 'is-external': row.from === 'external' }"
+                      :title="row.from === 'external' ? EXTERNAL_HINT : ''"
+                    >{{ stateLabel(row.from) }}</td>
+                    <td class="diff-to" :class="toClass(row)" :title="rowLabel(row)">
+                      <span class="diff-state-text">{{ rowLabel(row) }}</span>
+                      <span v-if="row.kind === 'added'" class="diff-badge diff-badge--new">新增</span>
+                      <span v-else-if="row.kind === 'removed'" class="diff-badge diff-badge--gone">消失</span>
+                      <span
+                        v-else-if="row.review && row.to !== 'voided'"
+                        class="diff-badge diff-badge--review"
+                        title="排期行无法唯一匹配（重复行，或上一份快照还没有排期明细），未自动作废，请手工核对"
+                      >待核实</span>
+                    </td>
+                    <td class="diff-amount">
+                      {{ formatValue(row.amount) }}
+                      <span
+                        v-if="row.shortKg > 0"
+                        class="diff-short"
+                        :title="flowHint(row)"
+                        >少下 {{ formatValue(row.shortKg) }}</span
+                      >
+                      <span
+                        v-if="row.extraKg > 0"
+                        class="diff-over"
+                        :title="flowHint(row)"
+                        >多下 {{ formatValue(row.extraKg) }}</span
+                      >
+                      <span
+                        v-if="row.manualKg > 0"
+                        class="diff-manual"
+                        :title="`未匹配整单 ${formatValue(row.manualKg)} 公斤，请到采购订单里人工核对`"
+                        >⚠</span
+                      >
+                    </td>
+                  </tr>
+                </template>
+              </template>
+              <tr v-if="!productGroups.length">
+                <td colspan="5" class="diff-empty">{{ emptyText }}</td>
               </tr>
             </tbody>
           </table>
         </div>
 
         <div class="diff-foot">
-          <span>{{ footText }}</span>
+          <span class="diff-foot__meta">
+            <span>{{ footText }}</span>
+            <button
+              v-if="productGroups.length"
+              type="button"
+              class="diff-foot__toggle"
+              @click="toggleAllProducts"
+            >
+              {{ allExpanded ? '全部收起' : '全部展开' }}
+            </button>
+          </span>
           <ElButton size="small" :disabled="!filteredRows.length" @click="exportRows">
             导出 Excel
           </ElButton>
@@ -528,22 +656,25 @@ function exportRows() {
   overflow: auto;
 }
 
-/* 真表格：列宽按内容收缩，列间距统一 28px，文字一律左对齐 */
+/* 固定列宽：品名、颜色两列单独对齐，同品名父行与颜色子行一一对应 */
 .diff-table {
   width: 100%;
   border-collapse: collapse;
+  table-layout: fixed;
 }
 
 .diff-table th,
 .diff-table td {
-  padding: 0 28px 0 0;
+  padding: 0 12px;
+  overflow: hidden;
   text-align: left;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.diff-table th:first-child,
-.diff-table td:first-child {
-  padding-left: 12px;
+.diff-table th.diff-cell-center,
+.diff-table td.diff-cell-center {
+  text-align: center;
 }
 
 .diff-table thead th {
@@ -568,21 +699,106 @@ function exportRows() {
   background: #eaf1f4;
 }
 
-.diff-sku {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 6px;
-  min-width: 0;
-}
-
-.diff-sku b {
-  overflow: hidden;
+.diff-row-group td {
+  background: #f8fafb;
+  cursor: pointer;
   font-weight: 600;
-  text-overflow: ellipsis;
 }
 
-.diff-sku__color {
-  flex: 0 0 auto;
+.diff-row-group .diff-product {
+  color: var(--industrial-text);
+}
+
+.diff-product {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  max-width: 100%;
+  min-width: 0;
+  vertical-align: middle;
+}
+
+.diff-product-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.diff-row-child .diff-product-text {
+  color: var(--industrial-muted);
+  font-weight: 400;
+}
+
+.diff-color-text {
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: middle;
+  white-space: nowrap;
+}
+
+.diff-caret {
+  display: inline-flex;
+  flex: 0 0 12px;
+  align-items: center;
+  justify-content: center;
+  width: 12px;
+  height: 12px;
+  color: var(--industrial-muted);
+  transition: transform 0.12s ease;
+}
+
+.diff-caret svg {
+  width: 10px;
+  height: 10px;
+}
+
+.diff-caret--expanded {
+  transform: rotate(90deg);
+}
+
+.diff-table td.diff-group-color {
+  color: var(--industrial-muted);
+  font-weight: 400;
+}
+
+/* 父行状态列的分项条数标签；多条时允许换行，不挤压数值列 */
+.diff-table td.diff-summary {
+  padding-top: 4px;
+  padding-bottom: 4px;
+  font-weight: 400;
+  white-space: normal;
+}
+
+.diff-summary-tag {
+  display: inline-flex;
+  align-items: center;
+  margin: 1px 4px 1px 0;
+  padding: 0 5px;
+  border-radius: 2px;
+  background: rgba(63, 113, 141, 0.1);
+  color: #315e77;
+  font-size: 10px;
+  line-height: 16px;
+}
+
+.diff-summary-tag--voided {
+  background: rgba(184, 79, 72, 0.1);
+  color: var(--industrial-danger);
+}
+
+.diff-summary-tag--toStock {
+  background: rgba(85, 112, 91, 0.12);
+  color: #55705b;
+}
+
+.diff-summary-tag--added,
+.diff-summary-tag--removed {
+  background: rgba(142, 122, 145, 0.14);
+  color: #7a5f7f;
 }
 
 .diff-from {
@@ -724,5 +940,24 @@ function exportRows() {
   background: #f8fafb;
   color: var(--industrial-muted);
   font-size: 10.5px;
+}
+
+.diff-foot__meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.diff-foot__toggle {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--industrial-primary);
+  font: inherit;
+  cursor: pointer;
+}
+
+.diff-foot__toggle:hover {
+  text-decoration: underline;
 }
 </style>

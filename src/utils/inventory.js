@@ -7,6 +7,17 @@ export function composeProductColorSkuId(product, color) {
   return `${String(product ?? '').trim()}|${String(color ?? '').trim()}`
 }
 
+// 反向拆「品名|颜色」：排期里出现、但库存总表里没有的 SKU 只能靠唯一标识还原名称。
+export function parseProductColorSkuId(skuId) {
+  const text = String(skuId ?? '').trim()
+  const separator = text.indexOf('|')
+  if (separator < 0) return { product: text, color: '' }
+  return {
+    product: text.slice(0, separator).trim(),
+    color: text.slice(separator + 1).trim(),
+  }
+}
+
 function resolveIssue(item, kgFactor) {
   if (item.excluded) {
     // 订单货只是「不做预测」，数量和预警都不算，但照常进采购下单面板。
