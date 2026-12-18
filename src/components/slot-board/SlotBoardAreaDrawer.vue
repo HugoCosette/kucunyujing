@@ -164,15 +164,28 @@ function warningClass(row) {
       <template v-else>
         <div class="sb-table-wrap area-drawer__table">
           <table class="sb-table">
+            <colgroup>
+              <col style="width: 124px" />
+              <col style="width: 156px" />
+              <col style="width: 44px" />
+              <col style="width: 70px" />
+              <col style="width: 46px" />
+              <col style="width: 50px" />
+              <col style="width: 68px" />
+              <col style="width: 50px" />
+              <col style="width: 44px" />
+            </colgroup>
             <thead>
               <tr>
-                <th>品名 / 颜色</th>
-                <th class="sb-center">模式</th>
+                <th>品名</th>
+                <th>颜色</th>
+                <th class="sb-center">分级</th>
                 <th class="sb-num">在仓<small>公斤</small></th>
                 <th class="sb-num">条数</th>
                 <th class="sb-num">已占坑</th>
                 <th class="sb-num">在途<small>公斤</small></th>
                 <th class="sb-num">预计占</th>
+                <th class="sb-center area-drawer__detail-col">详情</th>
               </tr>
             </thead>
             <tbody>
@@ -188,21 +201,25 @@ function warningClass(row) {
                 @keydown.space.prevent="openSku(row)"
               >
                 <td>
-                  <div class="area-drawer__sku">
-                    <strong>{{ row.product }}</strong>
-                    <div class="area-drawer__sku-meta">
-                      <span>{{ row.color }}</span>
-                      <span
-                        v-if="warningLabel(row)"
-                        class="sb-badge"
-                        :class="warningClass(row)"
-                      >
-                        {{ warningLabel(row) }}
-                      </span>
-                      <span v-if="row.negativeStock" class="sb-badge sb-badge--warn">
-                        负库存
-                      </span>
-                    </div>
+                  <strong class="area-drawer__product" :title="row.product">
+                    {{ row.product }}
+                  </strong>
+                </td>
+                <td>
+                  <div class="area-drawer__color-cell">
+                    <span class="area-drawer__color" :title="row.color">
+                      {{ row.color }}
+                    </span>
+                    <span
+                      v-if="warningLabel(row)"
+                      class="sb-badge"
+                      :class="warningClass(row)"
+                    >
+                      {{ warningLabel(row) }}
+                    </span>
+                    <span v-if="row.negativeStock" class="sb-badge sb-badge--warn">
+                      负库存
+                    </span>
                   </div>
                 </td>
                 <td class="sb-center">
@@ -211,10 +228,23 @@ function warningClass(row) {
                   </span>
                 </td>
                 <td class="sb-num">{{ formatQty(row.stockKg) }}</td>
-                <td class="sb-num">{{ formatInt(row.inRolls) }}</td>
+                <td
+                  class="sb-num"
+                  :class="{ 'sb-neg': row.stockRollsAnomaly }"
+                  :title="
+                    row.stockRollsAnomaly
+                      ? '库存条数小于 0 或为 0 但仍有库存，占坑按 0 折算'
+                      : '来自库存结存表的库存条数'
+                  "
+                >
+                  {{ formatInt(row.inRolls) }}
+                </td>
                 <td class="sb-num">{{ formatSlot(row.usedSlots) }}</td>
                 <td class="sb-num">{{ formatQty(row.transitKg) }}</td>
                 <td class="sb-num">{{ formatSlot(row.needSlots) }}</td>
+                <td class="sb-center area-drawer__detail-col">
+                  <span class="sb-row-link">查看</span>
+                </td>
               </tr>
             </tbody>
           </table>
@@ -257,6 +287,11 @@ function warningClass(row) {
   border-bottom-right-radius: 0;
 }
 
+.area-drawer__table .sb-table {
+  min-width: 652px;
+  table-layout: fixed;
+}
+
 .area-drawer__table .sb-table th,
 .area-drawer__table .sb-table td {
   padding: 0 7px;
@@ -268,23 +303,26 @@ function warningClass(row) {
   font-size: 10.5px;
 }
 
+.area-drawer__table .sb-table tbody tr.is-clickable:hover td:first-child {
+  box-shadow: inset 2px 0 0 var(--sb-primary);
+}
+
+.area-drawer__table .sb-table .area-drawer__detail-col {
+  width: 44px;
+  padding-right: 4px;
+  padding-left: 2px;
+}
+
 .area-drawer__pager {
   border: 1px solid var(--sb-line);
   border-top: 0;
   border-radius: 0 0 5px 5px;
 }
 
-.area-drawer__sku {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 2px;
+.area-drawer__product {
+  display: block;
+  max-width: 100%;
   min-width: 0;
-  max-width: 200px;
-}
-
-.area-drawer__sku strong {
-  max-width: 200px;
   overflow: hidden;
   color: #2e3f49;
   font-size: 12px;
@@ -293,16 +331,18 @@ function warningClass(row) {
   white-space: nowrap;
 }
 
-.area-drawer__sku-meta {
+.area-drawer__color-cell {
   display: flex;
   align-items: center;
   gap: 4px;
   min-width: 0;
-  max-width: 200px;
+  overflow: hidden;
 }
 
-.area-drawer__sku-meta > span:first-child {
-  max-width: 110px;
+.area-drawer__color {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 90px;
   padding: 1px 5px;
   overflow: hidden;
   border-radius: 3px;
@@ -312,6 +352,10 @@ function warningClass(row) {
   font-weight: 500;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.area-drawer__color-cell .sb-badge {
+  flex: 0 0 auto;
 }
 
 @media (max-width: 640px) {

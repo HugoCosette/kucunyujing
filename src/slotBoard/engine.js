@@ -22,8 +22,7 @@ export function statusFor(utilization) {
   return { key: 'ok', label: '正常' }
 }
 
-// 预警沿用现有系统的红 / 黄两档（紧急补货、常规补货）。
-// 缺口量只表示「正常库存 − 预计库存」，为正不一定需要预警（绿区里也可能低于正常库存）。
+// 预警沿用现有系统；页面底部红色预警只看 urgencyTone = red（紧急补货）。
 export function isReplenishWarning(row) {
   return row?.urgencyTone === 'red' || row?.urgencyTone === 'yellow'
 }
@@ -135,7 +134,7 @@ export function summarizeRows(rows, totalCapacity = PREVIEW_TOTAL_CAPACITY) {
   return summary
 }
 
-export function computeModeTabs(rows, gradeTiers = [], warehouse = '') {
+export function computeGradeTabs(rows, gradeTiers = [], warehouse = '') {
   const scoped = warehouse
     ? (rows ?? []).filter((row) => row.warehouseId === warehouse)
     : (rows ?? [])
@@ -158,10 +157,10 @@ export function computeModeTabs(rows, gradeTiers = [], warehouse = '') {
   return tabs
 }
 
-export function selectScopeRows(rows, { mode = 'ALL', warehouse = '' } = {}) {
+export function selectScopeRows(rows, { grade = 'ALL', warehouse = '' } = {}) {
   return (rows ?? []).filter((row) => {
     if (warehouse && row.warehouseId !== warehouse) return false
-    if (mode !== 'ALL' && (row.gradeKey || 'ungraded') !== mode) return false
+    if (grade !== 'ALL' && (row.gradeKey || 'ungraded') !== grade) return false
     return true
   })
 }
@@ -260,7 +259,7 @@ export function collectBalanceOptions(rows) {
 
 /**
  * 库存结存（全仓台账口径）的筛选、分组和批次展开。
- * 不读取库位总览的模式 / 库存仓 / 流量日期，只使用传入的平衡视图筛选。
+ * 不读取库位总览的分级 / 库存仓 / 流量日期，只使用传入的平衡视图筛选。
  */
 export function buildBalanceView(allRows, filters = {}, options = {}) {
   const sourceRows = Array.isArray(allRows) ? allRows : []

@@ -22,6 +22,8 @@ const props = defineProps({
   dataDate: { type: String, default: '' },
   rollsPerSlot: { type: Number, default: 5 },
   batchDetail: { type: Boolean, default: false },
+  stockRollsSource: { type: String, default: 'simulated' },
+  outboundFlowSource: { type: String, default: 'simulated' },
 })
 
 const emit = defineEmits(['open-area'])
@@ -96,6 +98,18 @@ const flowRangeText = computed(() => formatDateRange(props.dateFrom, props.dateT
 const dataDayText = computed(
   () => formatShortDate(props.dataDate) || props.dataDate || '—',
 )
+const stockRollsReal = computed(() =>
+  ['imported', 'reference', 'mixed'].includes(props.stockRollsSource),
+)
+const rowStockRollsReal = computed(() => props.row?.inRollsSource === 'actual')
+const outboundFlowReal = computed(() => props.outboundFlowSource === 'ledger')
+const sourceNote = computed(() => {
+  const parts = ['库存、在途和备货结果来自现有系统']
+  parts.push(stockRollsReal.value ? '在仓条数来自库存结存表' : '在仓条数按公斤估算')
+  parts.push(outboundFlowReal.value ? '流出来自销售明细湖' : '流出为预览模拟')
+  parts.push('流入、库位分配和批次仍为模拟')
+  return parts.join('；')
+})
 
 const batchSummary = computed(() => {
   let qtyKg = 0
@@ -153,10 +167,17 @@ function openArea() {
         源库存为负
       </span>
       <span
-        class="sku-tags__meta"
-        title="库存、在途和备货结果来自现有系统；库位、条数、流量和批次为模拟"
+        v-if="row.stockRollsAnomaly"
+        class="sb-badge sb-badge--warn"
+        title="库存条数小于 0 或为 0 但仍有库存，占坑按 0 折算"
       >
-        数据日 {{ dataDayText }} · 模拟
+        条数异常
+      </span>
+      <span
+        class="sku-tags__meta"
+        :title="sourceNote"
+      >
+        数据日 {{ dataDayText }} · 含模拟
       </span>
     </div>
 
@@ -180,7 +201,8 @@ function openArea() {
             {{ formatQty(row.stockKg) }} <small>公斤</small>
           </strong>
           <span class="sku-stat__sub">
-            {{ formatInt(row.inRolls) }} 条 · 占 {{ formatSlot(row.usedSlots) }} 坑
+            {{ formatInt(row.inRolls) }} 条{{ rowStockRollsReal ? '' : '（估算）' }} · 占
+            {{ formatSlot(row.usedSlots) }} 坑
           </span>
         </div>
         <div class="sku-stat">
@@ -188,7 +210,7 @@ function openArea() {
           <strong class="sku-stat__value">
             {{ formatQty(row.transitKg) }} <small>公斤</small>
           </strong>
-          <span class="sku-stat__sub">
+          <span class="sku-stat__sub" title="在途公斤来自现有系统，条数按每条公斤数估算">
             {{ formatInt(row.trRolls) }} 条 · 预计 {{ formatSlot(row.needSlots) }} 坑
           </span>
         </div>
@@ -197,7 +219,7 @@ function openArea() {
           <strong class="sku-stat__value">
             {{ formatSlot(totalSlots) }} <small>坑</small>
           </strong>
-          <span class="sku-stat__sub">{{ rollsPerSlot }} 条 / 坑</span>
+          <span class="sku-stat__sub">{{ rollsPerSlot }} 条 / 坑（模拟）</span>
         </div>
         <div class="sku-stat">
           <span class="sku-stat__label">区域余量</span>
@@ -238,14 +260,20 @@ function openArea() {
         </div>
         <div class="sku-triple">
           <div class="sku-triple__item">
-            <span>流入</span>
+            <span>流入（模拟）</span>
             <strong>{{ formatInt(row.inflowKg) }} <small>公斤</small></strong>
           </div>
-          <div class="sku-triple__item">
-            <span>流出</span>
+          <div
+            class="sku-triple__item"
+            :title="outboundFlowReal ? '来自销售明细湖的实际出库' : '预览模拟出库'"
+          >
+            <span>流出（{{ outboundFlowReal ? '实际' : '模拟' }}）</span>
             <strong>{{ formatInt(row.outflowKg) }} <small>公斤</small></strong>
           </div>
-          <div class="sku-triple__item">
+          <div
+            class="sku-triple__item"
+            :title="outboundFlowReal ? '模拟流入 − 实际流出' : '模拟流入 − 模拟流出'"
+          >
             <span>净变动</span>
             <strong
               :class="row.netKg > 0 ? 'sb-pos' : row.netKg < 0 ? 'sb-neg' : ''"
@@ -287,7 +315,7 @@ function openArea() {
 
     <section v-if="batchDetail" class="sku-section">
       <div class="sku-section__head">
-        <h3>批次明细</h3>
+        <h3>批次明细（模拟）</h3>
         <span v-if="batches.length" class="sku-section__meta">
           共 {{ batchSummary.count }} 批 · {{ formatQty(batchSummary.qtyKg) }} 公斤 /
           {{ formatInt(batchSummary.rolls) }} 条

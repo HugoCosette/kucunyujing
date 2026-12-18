@@ -17,6 +17,14 @@ import { buildOrderHistory, filterHistory } from '../../src/purchase/history.js'
 import { computeGrowthRate, isGrowthZeroHit, evaluateScoring } from '../../src/stocking/scoring.js'
 import { createEvaluator, summarizeEvaluation } from '../../src/stocking/engine.js'
 import { createDefaultConfig } from '../../src/stocking/defaults.js'
+import {
+  buildLedgerOutboundFlows,
+  buildStockRollMap,
+  mergeFlowMaps,
+} from '../../src/slotBoard/realData.js'
+import { simulateSlotBoardRows } from '../../src/slotBoard/simulation.js'
+import { computeGradeTabs, selectScopeRows } from '../../src/slotBoard/engine.js'
+import { PREVIEW_END_DATE } from '../../src/slotBoard/config.js'
 
 let passed = 0, failed = 0
 const failures = []
@@ -312,6 +320,104 @@ ok('TC-G06', '专属品显式切「自动」→ 按普通模式备货', () => {
   eq(result.exclusiveEligible, true, '数据上仍是专属品（弹窗据此保留哨兵）')
   eq(result.strategy, 'auto', '策略')
   eq(Boolean(result.coefficients), true, '取到流通品系数')
+})
+
+// ===== H. 库位看板相接真实库存条数 / 销售明细湖 =====
+ok('TC-H01', '库位看板截止日与 12-09 库存对齐', () => {
+  eq(PREVIEW_END_DATE, '2026-12-09')
+})
+
+ok('TC-H02', '库存条数按 SKU 汇总，未匹配行不混入', () => {
+  const result = buildStockRollMap(
+    [
+      ['品名A', '1#黑', 3],
+      ['品名A', '1#黑', 2],
+      ['品名B', '2#红', -1],
+      ['外部品', '3#白', 5],
+    ],
+    ['品名A|1#黑', '品名B|2#红'],
+  )
+  eq(result.bySku.get('品名A|1#黑'), 5)
+  eq(result.bySku.get('品名B|2#红'), -1)
+  eq(result.stats.matchedRows, 3)
+  eq(result.stats.unmatchedRows, 1)
+  eq(result.stats.negativeRows, 1)
+})
+
+ok('TC-H03', '真实在仓条数直接参与坑位折算，负条数按 0 标异常', () => {
+  const rows = simulateSlotBoardRows(
+    [
+      { skuId: 'A|黑', stockKg: 50, transitKg: 0, treeCategory: '' },
+      { skuId: 'B|红', stockKg: 50, transitKg: 0, treeCategory: '' },
+    ],
+    { stockRollsBySku: new Map([['A|黑', 7], ['B|红', -2]]) },
+  )
+  eq(rows[0].inRolls, 7, '真实条数')
+  eq(rows[0].inRollsSource, 'actual', '实际来源')
+  eq(rows[0].usedSlots, 1.4, '7 条 / 5 条一坑')
+  eq(rows[1].inRolls, 0, '负条数按 0')
+  eq(rows[1].stockRollsAnomaly, true, '异常标记')
+})
+
+ok('TC-H07', '未给现场每坑条数时按总量自动模拟估算每坑条数', () => {
+  const rows = simulateSlotBoardRows(
+    [{ skuId: 'A|黑', stockKg: 15000, transitKg: 0, treeCategory: '' }],
+    {
+      stockRollsBySku: new Map([['A|黑', 150]]),
+      totalCapacity: 100,
+      autoRollsPerSlot: true,
+      targetUtilization: 0.95,
+    },
+  )
+  eq(rows[0].inRolls, 150, '在仓条数')
+  eq(rows[0].rollsPerSlot, 2, '150 条 /（100 坑 × 95%）向上取整为 2 条一坑')
+  eq(rows[0].usedSlots, 75, '折合坑位')
+})
+
+ok('TC-H04', '销售明细湖逐日出库按 SKU / 日期汇总并换公斤', () => {
+  const baseRows = [{ skuId: '品名A|1#黑', kgFactor: 0.02 }]
+  const result = buildLedgerOutboundFlows(
+    [
+      ['品名A', '1#黑', '码', 50, '2026-07-01'],
+      ['品名A', '1#黑', '码', 25, '2026-07-01'],
+      ['品名A', '1#黑', '公斤', 2, '2026-07-02'],
+      ['品名A', '1#黑', '码', 10, '2026-12-10'],
+      ['未知品', '1#黑', '公斤', 3, '2026-07-01'],
+      ['品名A', '1#黑', '码', 0, '2026-07-01'],
+    ],
+    baseRows,
+    { dateFrom: '2026-07-01', dateTo: '2026-12-09' },
+  )
+  const events = result.flowsBySku.get('品名A|1#黑') ?? []
+  eq(events.length, 2)
+  eq(events[0].date, '2026-07-01')
+  eq(events[0].qtyKg, 1.5)
+  eq(events[1].qtyKg, 2)
+  eq(events[0].simulated, false)
+  eq(events[0].source, 'sales-ledger')
+})
+
+ok('TC-H05', '模拟流入与真实出库可合并，互不覆盖', () => {
+  const inflow = new Map([
+    ['A', [{ id: 'sim-in', skuId: 'A', date: '2026-07-03', direction: 'in', qtyKg: 9, simulated: true }]],
+  ])
+  const outflow = new Map([
+    ['A', [{ id: 'ledger-out', skuId: 'A', date: '2026-07-02', direction: 'out', qtyKg: 4, simulated: false }]],
+  ])
+  const events = mergeFlowMaps(inflow, outflow).get('A')
+  eq(events.map((event) => event.direction), ['out', 'in'])
+  eq(events[0].simulated, false)
+  eq(events[1].simulated, true)
+})
+
+ok('TC-H06', '分级 Tab 与筛选按 grade 参数工作', () => {
+  const tiers = [{ key: 's', label: 'S' }, { key: 'a', label: 'A' }]
+  const rows = [
+    { gradeKey: 's', warehouseId: 'GZ' },
+    { gradeKey: 'a', warehouseId: 'GZ' },
+  ]
+  eq(computeGradeTabs(rows, tiers).map((tab) => tab.label), ['总览', 'S', 'A'])
+  eq(selectScopeRows(rows, { grade: 's' }).length, 1)
 })
 
 console.log('\n================ TEST SUMMARY ================')

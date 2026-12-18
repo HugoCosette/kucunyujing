@@ -9,7 +9,8 @@
     "rolling": "node simulate-rolling.mjs",
     "real-rolling": "node --max-old-space-size=6144 simulate-real-rolling.mjs --skus 20000 --days 7",
     "daily": "node --max-old-space-size=6144 simulate-daily.mjs --days 10",
-    "real-november": "node --max-old-space-size=6144 build-real-rolling-demo.mjs"
+    "real-november": "node --max-old-space-size=6144 build-real-rolling-demo.mjs",
+    "slot-stock-cache": "node build-slot-board-stock-cache.mjs"
   },
   "dependencies": {
     "fflate": "^0.8.3",

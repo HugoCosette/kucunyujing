@@ -14,6 +14,7 @@
 | [`simulate-real-rolling.mjs`](./simulate-real-rolling.mjs) | 在真实分表上裁 2 万 SKU × 7 天，**压性能**用（约 419 MB） | `docs/测试数据/滚动导入演示-2w/` | 是，`data/` |
 | [`simulate-daily.mjs`](./simulate-daily.mjs) | 每天只放**当天一天**的流水（不是累计快照），验销售明细湖的累积 / 回放 / 裁剪 | `demo-data/output/daily-NN/` | 是，`data/1203/` |
 | [`simulate-customers.cjs`](./simulate-customers.cjs) | 给明细表补一列 `客户`，让「累计客户 / 客户CR5率」有数可算 | 就地改写输入 xlsx | 自带 xlsx |
+| [`build-slot-board-stock-cache.mjs`](./build-slot-board-stock-cache.mjs) | 从 12-10 导出的库存结存表抽取库位看板所需的品名 / 颜色 / 条数只读缓存 | `src/data/slotBoardReferenceStock.json` | 是，`docs/需求文档/需求1217库位表/参考数据/` |
 
 名字相近但用途不同：
 
@@ -39,6 +40,7 @@ node simulate-rolling.mjs --skus 1000 --days 7
 node --max-old-space-size=6144 simulate-real-rolling.mjs --skus 20000 --days 7
 node --max-old-space-size=6144 simulate-daily.mjs --days 10
 node simulate-customers.cjs --dry-run
+node build-slot-board-stock-cache.mjs
 ```
 
 ## 模拟「客户」列

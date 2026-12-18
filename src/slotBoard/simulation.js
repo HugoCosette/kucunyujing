@@ -5,6 +5,7 @@ import {
   PREVIEW_ROLLS_PER_SLOT,
   PREVIEW_SIMULATION,
   PREVIEW_START_DATE,
+  PREVIEW_TARGET_UTILIZATION,
   PREVIEW_TOTAL_CAPACITY,
 } from './config.js'
 
@@ -98,7 +99,28 @@ export function simulatedShelfFor(areaCode, skuId, index = 0) {
 }
 
 /**
- * 给已有 SKU 行补上“模拟的库位分布与条数 / 坑位”。
+ * 没有现场每坑条数规则时，按当前总条数把预览折算到约 targetUtilization，
+ * 让区域利用率落在可读区间；它只是模拟估算，不代表真实每坑容量。
+ */
+export function estimateRollsPerSlot(
+  rows,
+  totalCapacity = PREVIEW_TOTAL_CAPACITY,
+  targetUtilization = PREVIEW_TARGET_UTILIZATION,
+) {
+  const totalRolls = (rows ?? []).reduce(
+    (sum, row) => sum + (Number(row.inRolls) || 0) + (Number(row.trRolls) || 0),
+    0,
+  )
+  const capacity = Number(totalCapacity) || 0
+  const target = Number(targetUtilization) || 0
+  if (!(totalRolls > 0) || !(capacity > 0) || !(target > 0)) {
+    return PREVIEW_ROLLS_PER_SLOT
+  }
+  return Math.max(1, Math.ceil(totalRolls / (capacity * target)))
+}
+
+/**
+ * 给已有 SKU 行补上“模拟的库位分布、在途条数与折合坑位”。
  * 输入行必须已经有 skuId、stockKg、transitKg 等现有系统结果。
  */
 export function simulateSlotBoardRows(
@@ -107,21 +129,27 @@ export function simulateSlotBoardRows(
     areaPlan = PREVIEW_AREA_PLAN,
     totalCapacity = PREVIEW_TOTAL_CAPACITY,
     rollsPerSlot = PREVIEW_ROLLS_PER_SLOT,
+    stockRollsBySku = null,
+    autoRollsPerSlot = false,
+    targetUtilization = PREVIEW_TARGET_UTILIZATION,
   } = {},
 ) {
-  const slotDivisor = Number(rollsPerSlot) > 0 ? Number(rollsPerSlot) : 1
-  return (baseRows ?? []).map((row) => {
+  const preparedRows = (baseRows ?? []).map((row) => {
     const area = assignAreaByCapacity(row.skuId, { areaPlan, totalCapacity })
     const unitKg = unitKgForRow(row)
     const stockKg = Math.max(0, Number(row.stockKg) || 0)
     const transitKg = Math.max(0, Number(row.transitKg) || 0)
-    const inRolls = stockKg > 0 ? Math.max(1, Math.floor(stockKg / unitKg)) : 0
+    const rawStockRolls =
+      stockRollsBySku instanceof Map && stockRollsBySku.has(row.skuId)
+        ? Number(stockRollsBySku.get(row.skuId))
+        : null
+    const hasStockRolls = Number.isFinite(rawStockRolls)
+    const estimatedInRolls = stockKg > 0 ? Math.max(1, Math.floor(stockKg / unitKg)) : 0
+    const inRolls =
+      stockKg > 0
+        ? Math.max(0, Math.trunc(hasStockRolls ? rawStockRolls : estimatedInRolls))
+        : 0
     const trRolls = transitKg > 0 ? Math.max(1, Math.floor(transitKg / unitKg)) : 0
-    // 条数按「每坑位可放条数」折算为折合坑位。
-    // 不在每个 SKU 上分别向上取整，否则大量小库存 SKU 会各占满一整坑，
-    // 把区域利用率放大到 150% 以上；坑位在区域层按总条数结算。
-    const usedSlots = Number((inRolls / slotDivisor).toFixed(4))
-    const needSlots = Number((trRolls / slotDivisor).toFixed(4))
     const areaCode = area?.areaCode ?? ''
     return {
       ...row,
@@ -137,19 +165,36 @@ export function simulateSlotBoardRows(
       groupKey: area?.groupKey ?? '',
       areaCapacitySlots: Number(area?.capacitySlots) || 0,
       inRolls,
+      inRollsSource: hasStockRolls ? 'actual' : 'estimated',
+      rawStockRolls: hasStockRolls ? rawStockRolls : null,
+      stockRollsAnomaly:
+        hasStockRolls &&
+        (rawStockRolls < 0 || (stockKg > 0 && rawStockRolls === 0)),
       trRolls,
-      usedSlots,
-      needSlots,
-      totalSlots: usedSlots + needSlots,
       simulatedLocation: true,
       simulatedSlots: true,
       defaultShelf: simulatedShelfFor(areaCode, row.skuId, 0),
     }
   })
+  const resolvedRollsPerSlot = autoRollsPerSlot
+    ? estimateRollsPerSlot(preparedRows, totalCapacity, targetUtilization)
+    : Math.max(1, Number(rollsPerSlot) || PREVIEW_ROLLS_PER_SLOT)
+  return preparedRows.map((row) => {
+    // 条数按「每坑位可放条数」折算为折合坑位；行级保留小数，坑位在区域层汇总。
+    const usedSlots = Number((row.inRolls / resolvedRollsPerSlot).toFixed(4))
+    const needSlots = Number((row.trRolls / resolvedRollsPerSlot).toFixed(4))
+    return {
+      ...row,
+      rollsPerSlot: resolvedRollsPerSlot,
+      usedSlots,
+      needSlots,
+      totalSlots: usedSlots + needSlots,
+    }
+  })
 }
 
 /**
- * 生成 2026-07-01 ~ 2026-12-17 的预览流量。
+ * 生成 2026-07-01 ~ 2026-12-09 的预览流量。
  * 每个活跃 SKU 生成 2~4 条入库、2~4 条出库事件；日期和数量均由 skuId 稳定散列得到。
  * 返回 Map<skuId, [{ direction, date, qtyKg, rolls }]>。
  */
@@ -165,6 +210,8 @@ export function generateSimulatedFlows(
     outflowCountMax = PREVIEW_SIMULATION.outflowCountMax,
     inboundRollsMax = PREVIEW_SIMULATION.inboundRollsMax,
     outflowRollsMax = PREVIEW_SIMULATION.outflowRollsMax,
+    includeInbound = true,
+    includeOutbound = true,
   } = {},
 ) {
   const flows = new Map()
@@ -184,35 +231,39 @@ export function generateSimulatedFlows(
     const outflowCount = outflowCountMin
       + (hash32(`${row.skuId}|out-count`) % (outflowCountMax - outflowCountMin + 1))
 
-    for (let index = 0; index < inboundCount; index += 1) {
-      const dayOffset = hash32(`${row.skuId}|in-date|${index}`) % totalDays
-      const rolls = 1 + (hash32(`${row.skuId}|in-rolls|${index}`) % inboundRollsMax)
-      const date = addDays(startDate, dayOffset)
-      events.push({
-        id: `sim:${row.skuId}:in:${index}:${date}`,
-        skuId: row.skuId,
-        date,
-        direction: 'in',
-        qtyKg: rolls * unitKg,
-        rolls,
-        source: 'simulation',
-        simulated: true,
-      })
+    if (includeInbound) {
+      for (let index = 0; index < inboundCount; index += 1) {
+        const dayOffset = hash32(`${row.skuId}|in-date|${index}`) % totalDays
+        const rolls = 1 + (hash32(`${row.skuId}|in-rolls|${index}`) % inboundRollsMax)
+        const date = addDays(startDate, dayOffset)
+        events.push({
+          id: `sim:${row.skuId}:in:${index}:${date}`,
+          skuId: row.skuId,
+          date,
+          direction: 'in',
+          qtyKg: rolls * unitKg,
+          rolls,
+          source: 'simulation',
+          simulated: true,
+        })
+      }
     }
-    for (let index = 0; index < outflowCount; index += 1) {
-      const dayOffset = hash32(`${row.skuId}|out-date|${index}`) % totalDays
-      const rolls = 1 + (hash32(`${row.skuId}|out-rolls|${index}`) % outflowRollsMax)
-      const date = addDays(startDate, dayOffset)
-      events.push({
-        id: `sim:${row.skuId}:out:${index}:${date}`,
-        skuId: row.skuId,
-        date,
-        direction: 'out',
-        qtyKg: rolls * unitKg,
-        rolls,
-        source: 'simulation',
-        simulated: true,
-      })
+    if (includeOutbound) {
+      for (let index = 0; index < outflowCount; index += 1) {
+        const dayOffset = hash32(`${row.skuId}|out-date|${index}`) % totalDays
+        const rolls = 1 + (hash32(`${row.skuId}|out-rolls|${index}`) % outflowRollsMax)
+        const date = addDays(startDate, dayOffset)
+        events.push({
+          id: `sim:${row.skuId}:out:${index}:${date}`,
+          skuId: row.skuId,
+          date,
+          direction: 'out',
+          qtyKg: rolls * unitKg,
+          rolls,
+          source: 'simulation',
+          simulated: true,
+        })
+      }
     }
     events.sort((a, b) => a.date.localeCompare(b.date) || a.direction.localeCompare(b.direction))
     flows.set(row.skuId, events)

@@ -3,8 +3,10 @@
 // 接入真实库位规划 / 流水后，先替换 areaPlan 与数据来源，计算规则保持不变。
 
 export const PREVIEW_START_DATE = '2026-07-01'
-export const PREVIEW_END_DATE = '2026-12-17'
+export const PREVIEW_END_DATE = '2026-12-09'
+// 仅在没有条数 / 没有容量时兜底；正常预览会按目标利用率自动估算一个临时的每坑条数。
 export const PREVIEW_ROLLS_PER_SLOT = 5
+export const PREVIEW_TARGET_UTILIZATION = 0.95
 export const PREVIEW_WARN_LINE = 0.9
 export const PREVIEW_OVER_LINE = 1
 
@@ -93,8 +95,8 @@ export const PREVIEW_TOTAL_CAPACITY = PREVIEW_AREA_PLAN.reduce(
 )
 
 export const PREVIEW_SIMULATION = {
-  // 为了让 7 月到现在的历史流量在任意工作区都能预览，首版出入库流水都模拟。
-  // 接入真实明细后，把对应的 flows 来源换成明细湖 / 入库明细即可。
+  // 流入暂无真实数据，继续按确定性规则模拟。
+  // 出库在有完整销售明细湖时使用真实逐日出库；没有时退回模拟。
   flowStartDate: PREVIEW_START_DATE,
   flowEndDate: PREVIEW_END_DATE,
   activeSkuPercent: 35,

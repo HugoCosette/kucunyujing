@@ -218,7 +218,12 @@ const JOINS = [
     label: '库存结存表',
     // 导出名可能写成「库存结存表20261203」或「库存结余表」，只要含「库存」就认领
     keywords: ['库存'],
-    columns: [{ field: '数量', as: '在仓库存' }],
+    columns: [
+      { field: '数量', as: '在仓库存' },
+      // 供库位看板读取真实库存条数；老导出缺这两列时不影响主表口径
+      { field: '条数', as: '在仓条数', optional: true },
+      { field: '仓库', as: '库存仓库', optional: true, agg: 'concat' },
+    ],
   },
   {
     label: '欠货',
@@ -628,6 +633,41 @@ function findLooseMatch(key, base) {
   return best && !ambiguous ? best.key : null
 }
 
+/** 建立一批规范 SKU 键的匹配器：先归一化精确匹配，再按引擎同一规则处理颜色尾部装饰别名 */
+export function createDataKeyResolver(keys = [], { mergeSimilarKeys = true } = {}) {
+  const uniqueKeys = [
+    ...new Set(
+      (keys ?? [])
+        .map((key) => String(key ?? '').trim())
+        .filter(Boolean),
+    ),
+  ]
+  const lookup = new Map()
+  const looseIndex = new Map()
+  for (const key of uniqueKeys) {
+    const normalized = normalizeKeyText(key)
+    if (!lookup.has(normalized)) lookup.set(normalized, key)
+    const parts = key.split('|')
+    if (parts.length < 2) continue
+    const prefix = normalizeKeyText(parts.slice(0, -1).join('|'))
+    if (!looseIndex.has(prefix)) looseIndex.set(prefix, [])
+    looseIndex.get(prefix).push({ key, tail: parts[parts.length - 1] })
+  }
+  const base = { lookup, looseIndex }
+  const cache = new Map()
+
+  return (rawKey) => {
+    const key = String(rawKey ?? '').trim()
+    if (!key) return ''
+    if (cache.has(key)) return cache.get(key)
+    let resolved = base.lookup.get(normalizeKeyText(key)) ?? null
+    if (!resolved && mergeSimilarKeys) resolved = findLooseMatch(key, base)
+    const result = resolved || ''
+    cache.set(key, result)
+    return result
+  }
+}
+
 /** 分表主键解析：先按归一化精确匹配基准，再（mergeSimilarKeys 时）尝试宽松匹配 */
 function createKeyResolver(base, source) {
   const cache = new Map()
@@ -706,18 +746,28 @@ function unitOfValue(text) {
   return matched ? matched[1].toLowerCase() : ''
 }
 
+/** 数量按单位换算成公斤。kgFactor 是每 1 个库存单位对应的公斤数（码 → 1 / 出码率）。 */
+export function kilogramForQuantity(value, unit, kgFactor = 0) {
+  const amount = toNumber(value)
+  if (!amount) return 0
+  const rawUnit = textValue(unit)
+  const normalizedUnit = rawUnit.toLowerCase()
+  if (!rawUnit || rawUnit === '公斤' || normalizedUnit === 'kg') return amount
+  if (YARD_UNITS.has(rawUnit) || YARD_UNITS.has(normalizedUnit)) {
+    const factor = Number(kgFactor)
+    return factor > 0 ? amount * factor : 0
+  }
+  return 0
+}
+
 /** 把一行数量换算成公斤：码 / Y ÷ 出码率；公斤（或没有单位）取原值；其他单位记 0 */
 function toKilogram(row, column) {
   const raw = readFieldValue(row, column)
   const amount = toNumber(raw)
   if (!amount) return 0
   const unit = textValue(row['单位']) || (column.unitInValue ? unitOfValue(raw) : '')
-  if (!unit || unit === '公斤' || unit === 'kg') return amount
-  if (YARD_UNITS.has(unit)) {
-    const rate = toNumber(row['出码率'])
-    return rate > 0 ? amount / rate : 0
-  }
-  return 0
+  const rate = toNumber(row['出码率'])
+  return kilogramForQuantity(amount, unit, rate > 0 ? 1 / rate : 0)
 }
 
 function initState(column) {  switch (column.agg || 'sum') {

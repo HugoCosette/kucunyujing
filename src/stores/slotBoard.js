@@ -4,6 +4,7 @@ import { useInventoryStore } from './inventory'
 import { usePurchaseStore } from './purchase'
 import { useStockingConfigStore } from './stocking'
 import { buildSlotBoardData } from '@/data/slotBoard'
+import { loadSlotBoardSources } from '@/data/slotBoardSources'
 import {
   PREVIEW_END_DATE,
   PREVIEW_ROLLS_PER_SLOT,
@@ -16,7 +17,7 @@ import {
   buildBalanceView,
   collectBalanceOptions,
   computeAreaStats,
-  computeModeTabs,
+  computeGradeTabs,
   filterDetailRows,
   selectScopeRows,
   summarizeRows,
@@ -33,18 +34,19 @@ export const useSlotBoardStore = defineStore('slot-board', () => {
   const loaded = ref(false)
   const error = ref('')
   const view = ref('board')
+  const areaCollapsed = ref(false)
+  let latestSources = null
 
   const board = reactive({
-    mode: 'ALL',
+    grade: 'ALL',
     warehouse: '',
     dateFrom: PREVIEW_START_DATE,
     dateTo: PREVIEW_END_DATE,
     search: '',
     area: '',
-    warn: '',
   })
 
-  // 库存结存视图独立筛选，不受库位总览的模式 / 仓库 / 流量区间影响。
+  // 库存结存视图独立筛选，不受库位总览的分级 / 仓库 / 流量区间影响。
   const balance = reactive({
     warehouse: '',
     name: '',
@@ -54,6 +56,9 @@ export const useSlotBoardStore = defineStore('slot-board', () => {
   })
 
   function rebuild() {
+    const previousRangeEnd = dataset.value?.meta?.rangeEnd || ''
+    const followedFullRange =
+      !board.dateTo || !previousRangeEnd || board.dateTo === previousRangeEnd
     const next = buildSlotBoardData({
       items: inventoryStore.inventoryItems,
       salesSheet: inventoryStore.salesSheet,
@@ -65,6 +70,7 @@ export const useSlotBoardStore = defineStore('slot-board', () => {
       hiddenSkuKeys: stockingStore.hiddenSkuKeys,
       sourceDataDate: inventoryStore.dataDate,
       businessDate: businessDateRef.value,
+      sources: latestSources,
     })
     dataset.value = next
 
@@ -81,16 +87,16 @@ export const useSlotBoardStore = defineStore('slot-board', () => {
       balance.warehouse = ''
     }
     if (
-      board.mode !== 'ALL' &&
-      board.mode !== 'ungraded' &&
-      !next.gradeTiers.some((tier) => tier.key === board.mode)
+      board.grade !== 'ALL' &&
+      board.grade !== 'ungraded' &&
+      !next.gradeTiers.some((tier) => tier.key === board.grade)
     ) {
-      board.mode = 'ALL'
+      board.grade = 'ALL'
     }
     if (!board.dateFrom || board.dateFrom < next.meta.rangeStart) {
       board.dateFrom = next.meta.rangeStart
     }
-    if (!board.dateTo || board.dateTo > next.meta.rangeEnd) {
+    if (!board.dateTo || board.dateTo > next.meta.rangeEnd || followedFullRange) {
       board.dateTo = next.meta.rangeEnd
     }
     if (board.dateFrom > board.dateTo) {
@@ -121,6 +127,11 @@ export const useSlotBoardStore = defineStore('slot-board', () => {
     try {
       // 给页面一个渲染 loading 的机会，再同步构建 2 万级 SKU 的预览行。
       await new Promise((resolve) => setTimeout(resolve, 0))
+      latestSources = await loadSlotBoardSources({
+        sourceDataDate: inventoryStore.dataDate,
+        dateFrom: PREVIEW_START_DATE,
+        dateTo: inventoryStore.dataDate || PREVIEW_END_DATE,
+      })
       rebuild()
       loaded.value = true
       return true
@@ -139,6 +150,11 @@ export const useSlotBoardStore = defineStore('slot-board', () => {
     error.value = ''
     try {
       await new Promise((resolve) => setTimeout(resolve, 240))
+      latestSources = await loadSlotBoardSources({
+        sourceDataDate: inventoryStore.dataDate,
+        dateFrom: PREVIEW_START_DATE,
+        dateTo: inventoryStore.dataDate || PREVIEW_END_DATE,
+      })
       rebuild()
       loaded.value = true
       return true
@@ -165,11 +181,13 @@ export const useSlotBoardStore = defineStore('slot-board', () => {
     if (!start || !end) return false
     const low = start <= end ? start : end
     const high = start <= end ? end : start
-    board.dateFrom = low < PREVIEW_START_DATE ? PREVIEW_START_DATE : low
-    board.dateTo = high > PREVIEW_END_DATE ? PREVIEW_END_DATE : high
+    const rangeStart = meta.value?.rangeStart || PREVIEW_START_DATE
+    const rangeEnd = meta.value?.rangeEnd || PREVIEW_END_DATE
+    board.dateFrom = low < rangeStart ? rangeStart : low
+    board.dateTo = high > rangeEnd ? rangeEnd : high
     if (board.dateFrom > board.dateTo) {
-      board.dateFrom = PREVIEW_START_DATE
-      board.dateTo = PREVIEW_END_DATE
+      board.dateFrom = rangeStart
+      board.dateTo = rangeEnd
     }
     return low !== start
   }
@@ -177,7 +195,6 @@ export const useSlotBoardStore = defineStore('slot-board', () => {
   function resetDetailFilters() {
     board.search = ''
     board.area = ''
-    board.warn = ''
   }
 
   function resetBalanceFilters() {
@@ -194,6 +211,7 @@ export const useSlotBoardStore = defineStore('slot-board', () => {
       dataset.value?.capabilities ?? {
         areaPlan: '',
         stockLocations: '',
+        stockRolls: '',
         inboundFlows: '',
         outboundFlows: '',
         batchDetail: false,
@@ -222,8 +240,8 @@ export const useSlotBoardStore = defineStore('slot-board', () => {
     warehouseHasPlan.value ? fullAreaPlan.value : [],
   )
 
-  const modeTabs = computed(() =>
-    computeModeTabs(allRows.value, gradeTiers.value, board.warehouse),
+  const gradeTabs = computed(() =>
+    computeGradeTabs(allRows.value, gradeTiers.value, board.warehouse),
   )
 
   const periodRows = computed(() =>
@@ -238,7 +256,7 @@ export const useSlotBoardStore = defineStore('slot-board', () => {
 
   const scopeRows = computed(() =>
     selectScopeRows(periodRows.value, {
-      mode: board.mode,
+      grade: board.grade,
       warehouse: board.warehouse,
     }),
   )
@@ -255,11 +273,14 @@ export const useSlotBoardStore = defineStore('slot-board', () => {
     () => new Map(areaStats.value.map((stat) => [stat.areaCode, stat])),
   )
 
+  const redWarningRows = computed(() =>
+    scopeRows.value.filter((row) => row.urgencyTone === 'red'),
+  )
+
   const detailRows = computed(() =>
-    filterDetailRows(scopeRows.value, {
+    filterDetailRows(redWarningRows.value, {
       search: board.search,
       area: board.area,
-      warn: board.warn,
     }),
   )
 
@@ -325,6 +346,7 @@ export const useSlotBoardStore = defineStore('slot-board', () => {
     loaded,
     error,
     view,
+    areaCollapsed,
     board,
     balance,
     load,
@@ -347,12 +369,13 @@ export const useSlotBoardStore = defineStore('slot-board', () => {
     fullAreaPlan,
     warehouseHasPlan,
     activeAreaPlan,
-    modeTabs,
+    gradeTabs,
     periodRows,
     scopeRows,
     summary,
     areaStats,
     areaStatByCode,
+    redWarningRows,
     detailRows,
     detailSummary,
     detailAreaSummary,

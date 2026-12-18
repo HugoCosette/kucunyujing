@@ -25,11 +25,23 @@ import {
   generateSimulatedFlows,
   simulateSlotBoardRows,
 } from '../slotBoard/simulation.js'
+import {
+  buildLedgerOutboundFlows,
+  buildStockRollMap,
+  mergeFlowMaps,
+} from '../slotBoard/realData.js'
 
 // 库位看板数据入口。
-// 当前版本：现有工作区的 SKU / 在仓 / 在途 / 模式 / 缺货 / 评分作为底，
-// 库位区域、条数坑位、7 月到现在的流量、批次字段由预览模拟层补齐。
+// 当前版本：现有工作区的 SKU / 在仓 / 在途 / 分级 / 预警 / 评分作为底；
+// 有真实库存条数和销售明细湖时，分别替换条数和出库；区域分配、坑位折算、流入、批次仍模拟。
 // 后续接入真实库位规划、库位库存明细、出入库明细或 API 时，只替换这份数据入口。
+
+function normalizeDay(value) {
+  const text = String(value ?? '').trim()
+  const matched = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/.exec(text)
+  if (!matched) return ''
+  return `${matched[1]}-${String(matched[2]).padStart(2, '0')}-${String(matched[3]).padStart(2, '0')}`
+}
 
 function isHidden(item, hiddenProductKeys, hiddenSkuKeys) {
   const product = String(item?.product ?? '')
@@ -74,6 +86,7 @@ export function buildSlotBoardData({
   hiddenSkuKeys = new Set(),
   sourceDataDate = '',
   businessDate = '',
+  sources = null,
 } = {}) {
   const sourceItems = Array.isArray(items) ? items : []
   const visibleItems = sourceItems.filter(
@@ -93,6 +106,11 @@ export function buildSlotBoardData({
   const salesBySku = salesSheet?.bySku
   const monthKeys = Array.isArray(salesSheet?.monthKeys) ? salesSheet.monthKeys : []
   const atKey = businessTodayKey()
+  const normalizedSourceDate = normalizeDay(sourceDataDate)
+  const rangeEnd =
+    normalizedSourceDate && normalizedSourceDate >= PREVIEW_START_DATE
+      ? normalizedSourceDate
+      : PREVIEW_END_DATE
 
   const baseRows = []
   let skippedRows = 0
@@ -154,6 +172,7 @@ export function buildSlotBoardData({
       stockKg,
       rawStockKg,
       transitKg,
+      kgFactor: Number(item?.kgFactor) || 0,
       negativeStock: rawStockKg < 0,
       monthlyAvgCount: Number.isFinite(evaluated.monthlyAvgCount)
         ? evaluated.monthlyAvgCount
@@ -196,24 +215,60 @@ export function buildSlotBoardData({
     row.gradeLabel = grade?.label ?? '未分级'
   }
 
+  const stockRollSource = sources?.stockRolls ?? { rows: [], source: 'none' }
+  const stockRollResult = buildStockRollMap(
+    stockRollSource.rows ?? [],
+    baseRows.map((row) => row.skuId),
+  )
   const rows = simulateSlotBoardRows(baseRows, {
     areaPlan: PREVIEW_AREA_PLAN,
     totalCapacity: PREVIEW_TOTAL_CAPACITY,
-    rollsPerSlot: PREVIEW_ROLLS_PER_SLOT,
+    stockRollsBySku: stockRollResult.bySku,
+    autoRollsPerSlot: true,
   })
-  const flowsBySku = generateSimulatedFlows(rows, {
-    startDate: PREVIEW_SIMULATION.flowStartDate || PREVIEW_START_DATE,
-    endDate: PREVIEW_SIMULATION.flowEndDate || PREVIEW_END_DATE,
+  const resolvedRollsPerSlot =
+    Number(rows[0]?.rollsPerSlot) || PREVIEW_ROLLS_PER_SLOT
+  const positiveStockRows = rows.filter((row) => Number(row.stockKg) > 0)
+  const matchedPositiveStockRows = positiveStockRows.filter((row) =>
+    stockRollResult.bySku.has(row.skuId),
+  ).length
+  let stockRollCapability = 'simulated'
+  if (stockRollResult.stats.matchedRows > 0 && stockRollSource.source !== 'none') {
+    stockRollCapability =
+      positiveStockRows.length === 0 || matchedPositiveStockRows === positiveStockRows.length
+        ? stockRollSource.source === 'snapshot'
+          ? 'imported'
+          : 'reference'
+        : 'mixed'
+  }
+
+  const ledgerOutboundAvailable =
+    sources?.outbound?.source === 'ledger' && sources?.outbound?.available !== false
+  const simulatedFlows = generateSimulatedFlows(rows, {
+    startDate: PREVIEW_START_DATE,
+    endDate: rangeEnd,
+    includeInbound: true,
+    includeOutbound: !ledgerOutboundAvailable,
   })
+  let flowsBySku = simulatedFlows
+  let outboundStats = null
+  if (ledgerOutboundAvailable) {
+    const outboundResult = buildLedgerOutboundFlows(sources.outbound.rows, rows, {
+      dateFrom: PREVIEW_START_DATE,
+      dateTo: rangeEnd,
+    })
+    flowsBySku = mergeFlowMaps(simulatedFlows, outboundResult.flowsBySku)
+    outboundStats = outboundResult.stats
+  }
   const rowsBySku = new Map(rows.map((row) => [row.skuId, row]))
 
   return {
     meta: {
-      dataDate: PREVIEW_END_DATE,
+      dataDate: rangeEnd,
       sourceDataDate: String(sourceDataDate ?? ''),
       businessDate: String(businessDate ?? ''),
       rangeStart: PREVIEW_START_DATE,
-      rangeEnd: PREVIEW_END_DATE,
+      rangeEnd,
       thresholds: {
         warn: PREVIEW_WARN_LINE,
         over: PREVIEW_OVER_LINE,
@@ -224,18 +279,28 @@ export function buildSlotBoardData({
       visibleRowCount: rows.length,
       skippedRows,
       negativeStockRows,
+      stockRollSource: stockRollCapability,
+      stockRollOrigin: stockRollSource.source || 'none',
+      stockRollStats: {
+        ...stockRollResult.stats,
+        positiveStockSkus: positiveStockRows.length,
+        matchedPositiveStockSkus: matchedPositiveStockRows,
+      },
+      outboundFlowSource: ledgerOutboundAvailable ? 'ledger' : 'simulated',
+      outboundStats,
     },
     capabilities: {
-      areaPlan: 'simulated',
+      areaPlan: 'configured',
       stockLocations: 'simulated',
+      stockRolls: stockRollCapability,
       inboundFlows: 'simulated',
-      outboundFlows: 'simulated',
+      outboundFlows: ledgerOutboundAvailable ? 'ledger' : 'simulated',
       batchDetail: Boolean(PREVIEW_SIMULATION.batchDetail),
     },
     warehouses: PREVIEW_WAREHOUSES,
     areaPlan: PREVIEW_AREA_PLAN,
     totalCapacity: PREVIEW_TOTAL_CAPACITY,
-    rollsPerSlot: PREVIEW_ROLLS_PER_SLOT,
+    rollsPerSlot: resolvedRollsPerSlot,
     rollKgRules: PREVIEW_ROLL_KG_RULES,
     gradeTiers: spuGrades.tiers.map(({ key, label }) => ({ key, label })),
     rows,

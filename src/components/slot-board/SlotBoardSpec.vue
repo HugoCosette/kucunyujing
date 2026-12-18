@@ -17,7 +17,7 @@ const SECTIONS = [
   { id: 'spec-sim', title: '2. 现有与模拟' },
   { id: 'spec-formula', title: '3. 仓容与条数公式' },
   { id: 'spec-flow', title: '4. 流量与日期区间' },
-  { id: 'spec-stock', title: '5. 模式 / 预警 / 评分' },
+  { id: 'spec-stock', title: '5. 分级 / 预警 / 评分' },
   { id: 'spec-batch', title: '6. 批次扩展' },
   { id: 'spec-scope', title: '7. 筛选范围' },
   { id: 'spec-capacity', title: '8. 区域容量表' },
@@ -47,6 +47,16 @@ const rangeText = computed(() =>
 )
 
 const simulation = computed(() => props.meta?.simulation ?? {})
+const stockRollsReal = computed(() =>
+  ['imported', 'reference', 'mixed'].includes(props.capabilities?.stockRolls),
+)
+const stockRollsSourceText = computed(() => {
+  if (props.capabilities?.stockRolls === 'imported') return '库存结存表（工作区）'
+  if (props.capabilities?.stockRolls === 'reference') return '库存结存表（12-09）'
+  if (props.capabilities?.stockRolls === 'mixed') return '实际条数 + 部分估算'
+  return '模拟估算'
+})
+const outboundFlowReal = computed(() => props.capabilities?.outboundFlows === 'ledger')
 
 const ruleSummary = computed(() => {
   if (!props.rollKgRules.length) return '未配置每条公斤数规则'
@@ -120,7 +130,7 @@ function handleScroll() {
       <section id="spec-source" class="spec-section">
         <h4>1. 数据来源与日期</h4>
         <div class="spec-facts">
-          <div><span>预览数据日</span><strong>{{ meta?.dataDate || '—' }}</strong></div>
+          <div><span>库存数据日</span><strong>{{ meta?.dataDate || '—' }}</strong></div>
           <div><span>现有系统源数据日</span><strong>{{ meta?.sourceDataDate || '未导入' }}</strong></div>
           <div><span>业务日</span><strong>{{ meta?.businessDate || '—' }}</strong></div>
           <div><span>可见 SKU</span><strong>{{ formatInt(meta?.visibleRowCount) }} 行</strong></div>
@@ -128,12 +138,14 @@ function handleScroll() {
           <div><span>源库存为负</span><strong>{{ formatInt(meta?.negativeStockRows) }} 行</strong></div>
         </div>
         <p>
-          本页基于现有工作区里的产品、库存、生产排期、销售表、订单和备货配置生成。
-          当前预览的数据日固定为 <b>{{ meta?.dataDate || '—' }}</b>，源表数据日为
-          <b>{{ meta?.sourceDataDate || '未导入' }}</b>；库位规划、条数坑位、流量流水和批次扩展由预览模拟层补齐。
+          本页基于现有工作区里的产品、库存、生产排期、销售表、订单和备货配置生成，截止到
+          <b>{{ meta?.dataDate || '—' }}</b>，与现有系统的库存快照日对齐。
+          库存公斤、在途、分级、预警、建议需安排和评分来自现有系统；库存条数优先取库存结存表，
+          出库优先取销售明细湖。没有真实入库数据时，流入继续使用预览模拟值。
         </p>
         <p class="spec-callout">
-          模拟结果只用于页面预览，不写回现有库存快照、在途、订单、配置或操作历史。
+          广州仓区域容量为临时配置，SKU 所属区域、货架、坑位折算、模拟流入和批次用于页面预览；
+          这些模拟结果不写回现有库存快照、在途、订单、配置或操作历史。
         </p>
       </section>
 
@@ -164,13 +176,13 @@ function handleScroll() {
               <td>沿用现有「生产中 + 今日已下单」口径。</td>
             </tr>
             <tr>
-              <td>SPU 分级、预警状态、缺口、建议需安排、评分</td>
+              <td>SPU 分级、预警状态、建议需安排、评分</td>
               <td><span class="sb-badge sb-badge--real">现有系统</span></td>
-              <td>沿用当前备货方案、销售表和业务日；页面不另写一套模式 / 评分。</td>
+              <td>沿用当前备货方案、销售表和业务日；页面不另写一套分级 / 评分。</td>
             </tr>
             <tr>
               <td>广州仓 1 / 2 / 3 号仓、11 个区域与容量</td>
-              <td><span class="sb-badge sb-badge--sim">模拟配置</span></td>
+              <td><span class="sb-badge sb-badge--sim">临时配置</span></td>
               <td>容量合计 {{ formatInt(totalCapacity) }} 坑位，由启用的区域自动相加。</td>
             </tr>
             <tr>
@@ -179,14 +191,44 @@ function handleScroll() {
               <td>每个 SKU 固定分配 1 个区域；按容量加权 + skuId 稳定散列，刷新不变。</td>
             </tr>
             <tr>
-              <td>库存条数、已占坑 / 预计占</td>
-              <td><span class="sb-badge sb-badge--sim">模拟</span></td>
-              <td>{{ ruleSummary }}；每坑位约 {{ rollsPerSlot }} 条。</td>
+              <td>在仓库存条数</td>
+              <td>
+                <span
+                  class="sb-badge"
+                  :class="stockRollsReal ? 'sb-badge--real' : 'sb-badge--sim'"
+                >
+                  {{ stockRollsReal ? '库存结存表' : '模拟' }}
+                </span>
+              </td>
+              <td>{{ stockRollsSourceText }}。负条数按 0 折算并标记异常；当前按模拟估算 {{ rollsPerSlot }} 条 / 坑折算。</td>
             </tr>
             <tr>
-              <td>入库流水 / 出库流水</td>
+              <td>在途条数、已占坑 / 预计占</td>
               <td><span class="sb-badge sb-badge--sim">模拟</span></td>
-              <td>覆盖 {{ rangeText }}；首版入库和出库均模拟，后续分别接真实入库 / 出库来源。</td>
+              <td>{{ ruleSummary }}；在途条数按每条公斤数估算，再按模拟估算 {{ rollsPerSlot }} 条 / 坑折算。</td>
+            </tr>
+            <tr>
+              <td>流入流水</td>
+              <td><span class="sb-badge sb-badge--sim">模拟</span></td>
+              <td>当前没有真实入库数据，覆盖 {{ rangeText }} 的流入继续按确定性规则模拟。</td>
+            </tr>
+            <tr>
+              <td>流出流水</td>
+              <td>
+                <span
+                  class="sb-badge"
+                  :class="outboundFlowReal ? 'sb-badge--real' : 'sb-badge--sim'"
+                >
+                  {{ outboundFlowReal ? '销售明细湖' : '模拟' }}
+                </span>
+              </td>
+              <td>
+                {{
+                  outboundFlowReal
+                    ? '取销售明细湖的逐日出库，销售单、销售出库、加工出库都计入，退货不计。'
+                    : '当前工作区的销售明细湖未覆盖所选截止日，出库暂用模拟值。'
+                }}
+              </td>
             </tr>
             <tr>
               <td>批号、状态、货架 / 仓位、首次入库时间、盘盈号、卷号</td>
@@ -195,8 +237,8 @@ function handleScroll() {
             </tr>
             <tr>
               <td>福建仓、杭州仓</td>
-              <td><span class="sb-badge">空配置</span></td>
-              <td>保留库存仓筛选项；当前没有模拟规划，切换后显示空态。</td>
+              <td><span class="sb-badge">无库位规划</span></td>
+              <td>保留库存仓筛选项；当前只有广州仓的区域容量配置，福建、杭州切换后显示空态。</td>
             </tr>
           </tbody>
         </table>
@@ -205,16 +247,32 @@ function handleScroll() {
       <section id="spec-formula" class="spec-section">
         <h4>3. 仓容与条数公式</h4>
         <ul class="spec-list">
-          <li><b>每条公斤数：</b>{{ ruleSummary }}。</li>
-          <li><b>每坑位条数：</b>{{ rollsPerSlot }} 条 / 坑（预览参数）。</li>
-          <li><b>在仓条数：</b>库存公斤大于 0 时按 <code>max(1, floor(库存公斤 ÷ 每条公斤数))</code> 估算，否则为 0。</li>
+          <li><b>每条公斤数：</b>{{ ruleSummary }}；用于在途条数、模拟流入及缺少实际条数时的估算。</li>
+          <li>
+            <b>每坑位条数：</b>当前按总条数自动模拟估算为 {{ rollsPerSlot }} 条 / 坑，用于把总览利用率控制在可读区间。
+          </li>
+          <li>
+            <b>自动估算规则：</b>
+            <code>max(1, ceil((在仓条数 + 在途条数) ÷ (全仓容量 × 95%)))</code>；
+            这是临时估算，不是现场每坑容量结论。
+          </li>
+          <li v-if="stockRollsReal">
+            <b>在仓条数：</b>取库存结存表的“条数”；负条数按 0 参与折算并标记异常，0 条但有数量时不自动估算。
+          </li>
+          <li v-else>
+            <b>在仓条数：</b>库存公斤大于 0 时按
+            <code>max(1, floor(库存公斤 ÷ 每条公斤数))</code> 估算，否则为 0。
+          </li>
           <li><b>在途条数：</b>在途公斤大于 0 时按同一规则估算。</li>
           <li><b>折合坑位：</b>已占坑 = 在仓条数 ÷ 每坑位条数；预计占 = 在途条数 ÷ 每坑位条数；行级允许小数。</li>
           <li><b>区域总占：</b>区域内所有 SKU 的已占坑 + 预计占；剩余 = 区域容量 − 总占。</li>
-          <li><b>利用率与状态：</b>利用率 = 总占 ÷ 区域容量；{{ thresholdText }}。</li>
+          <li>
+            <b>利用率与状态：</b>选“总览”时是已占 ÷ 全仓容量；选某个分级时是该分级占全仓容量。
+            区域列表始终是该分级在本区域已占 ÷ 本区域容量；{{ thresholdText }}。
+          </li>
         </ul>
         <p class="spec-callout">
-          坑位按区域总条数折算，不在每个 SKU 上分别向上取整。大量只有 1～2 条库存的 SKU 如果各占一整坑，会把区域利用率放大到 150% 以上，失去预警意义。
+          坑位按条数折算成小数并在区域层汇总，不在每个 SKU 上分别向上取整；现场提供每坑条数或 kg/坑 换算规则后，替换当前的自动模拟估算。
         </p>
       </section>
 
@@ -222,22 +280,27 @@ function handleScroll() {
         <h4>4. 流量与日期区间</h4>
         <ul class="spec-list">
           <li><b>可查询区间：</b>{{ rangeText }}（默认全区间）。</li>
-          <li><b>预览模拟规则：</b>约 {{ simulation.activeSkuPercent ?? 35 }}% 的在库 / 在途 SKU 参与流量；每个参与 SKU 生成 {{ simulation.inboundCountMin ?? 2 }}～{{ simulation.inboundCountMax ?? 4 }} 条模拟入库、{{ simulation.outflowCountMin ?? 2 }}～{{ simulation.outflowCountMax ?? 4 }} 条模拟出库。</li>
-          <li><b>流入：</b>所选日期区间内模拟入库事件的公斤数合计。</li>
-          <li><b>流出：</b>所选日期区间内模拟出库事件的公斤数合计。</li>
-          <li><b>净变动：</b>流入 − 流出，表示区间内流量差，不替代库存快照期末余额。</li>
-          <li><b>区间条数与坑位：</b>流入 / 流出公斤按每条公斤数取整为条数，再按每坑位条数折算折合坑位。</li>
+          <li><b>流入：</b>当前没有真实入库数据；约 {{ simulation.activeSkuPercent ?? 35 }}% 的在库 / 在途 SKU 参与模拟，每个 SKU 生成 {{ simulation.inboundCountMin ?? 2 }}～{{ simulation.inboundCountMax ?? 4 }} 条模拟入库。</li>
+          <li>
+            <b>流出：</b>
+            {{
+              outboundFlowReal
+                ? '取销售明细湖的逐日实际出库（销售单、销售出库、加工出库），按品名、颜色和日期汇总。'
+                : '当前工作区的销售明细湖未覆盖所选截止日，继续使用模拟出库。'
+            }}
+          </li>
+          <li><b>净变动：</b>{{ outboundFlowReal ? '模拟流入 − 实际流出' : '模拟流入 − 模拟流出' }}，表示区间内流量差，不替代库存快照期末余额。</li>
         </ul>
         <p class="spec-callout">
-          切换流量区间只改变流入、流出和净变动；库存快照、条数、已占 / 预计坑位、区域容量、SPU 分级、缺口和评分都不随区间变化。
+          切换流量区间只改变流入、流出和净变动；库存快照、条数、已占 / 预计坑位、区域容量、SPU 分级、预警和评分都不随区间变化。
         </p>
       </section>
 
       <section id="spec-stock" class="spec-section">
-        <h4>5. 模式 Tab、预警与评分</h4>
+        <h4>5. 分级 Tab、预警与评分</h4>
         <ul class="spec-list">
-          <li><b>模式 Tab：</b>顶部 Tab 展示的是现有 SPU 分级（{{ gradeSummary }}），按整个品名的月均条数合计判定；它与备货模式是两个维度，备货模式在 SKU 抽屉里展示。</li>
-          <li><b>预警与缺口：</b>预警沿用现有系统的红 / 黄 / 绿 / 紫灯（紧急补货 / 常规补货 / 无需补货 / 降低库存）；「需补货」只统计红、黄两档。缺口量仍为正常库存 − 预计库存，为正不一定需要补货（绿区里也可能低于正常库存）。</li>
+          <li><b>分级 Tab：</b>顶部 Tab 展示现有 SPU 分级（{{ gradeSummary }}），按整个品名的月均条数合计判定；备货模式在 SKU 抽屉里单独展示。</li>
+          <li><b>红色预警 SKU：</b>下方备货明细只列主面板红色预警（紧急补货）的 SKU，常规补货不列入；上方仓容和区域列表仍按当前分级的全部 SKU 统计。</li>
           <li><b>建议需安排：</b>沿用现有补到正常库存差额的口径，不按演示原型另算 <code>plan − (库存 + 在途)</code>。</li>
           <li><b>评分：</b>沿用现有健康度评分与按量模式的 2 项判定；专属品、订单货、不参与模式按现有显示规则保留。</li>
         </ul>
@@ -247,19 +310,20 @@ function handleScroll() {
         <h4>6. 批次扩展（首版模拟）</h4>
         <ul class="spec-list">
           <li>仅为在仓库存大于 0 的 SKU 生成批次，每个 SKU 生成 1～4 个批次（随在仓条数收窄）。</li>
-          <li>批次数量合计等于该 SKU 在仓库存公斤；批次条数合计等于估算在仓条数。</li>
+          <li>批次数量合计等于该 SKU 在仓库存公斤；批次条数合计等于在仓条数（无实际条数时为估算）。</li>
           <li>状态包含「在库 / 锁定 / 残次」，用于预览状态展示；模拟批号以 <code>SIM-</code> 开头。</li>
           <li>货架 / 仓位、首次入库时间、盘盈号、卷号、规格 / 包装和行备注均为确定性模拟字段，不参与主看板坑位重复相加。</li>
+          <li>批次状态只用于展示，不会从库存或已占坑中扣减。</li>
         </ul>
       </section>
 
       <section id="spec-scope" class="spec-section">
         <h4>7. 筛选范围</h4>
         <ul class="spec-list">
-          <li><b>模式 Tab、库存仓、流量区间</b>作用于整个库位总览：KPI、区域卡和备货明细同步重算。</li>
-          <li><b>搜索、库位、需补货筛选</b>只过滤下方备货明细，不改变上方 KPI 和区域卡。</li>
+          <li><b>分级 Tab、库存仓、流量区间</b>作用于整个库位总览：KPI、区域表和分级范围内的红色预警 SKU 同步重算。</li>
+          <li><b>搜索、库位筛选</b>只过滤下方红色预警 SKU，不改变上方 KPI 和区域表。</li>
           <li><b>库存结存</b>是第二个视图，有自己的库存仓、品名、颜色、显示方式与搜索条件，切换视图互不影响。</li>
-          <li><b>库位余量</b>在明细行按区域口径重复展示；合计行按涉及区域去重汇总。</li>
+          <li><b>库位余量</b>在红色预警 SKU 中按当前全仓区域口径重复展示；合计行按涉及区域去重汇总。</li>
         </ul>
       </section>
 
@@ -267,7 +331,7 @@ function handleScroll() {
         <h4>8. 区域容量表</h4>
         <p>
           当前启用 {{ areaPlan.length }} 个区域，总容量
-          <b>{{ formatInt(totalCapacity) }}</b> 坑位。下面的容量来自预览配置，后续替换为真实库位规划即可，页面不另外写死总数。
+          <b>{{ formatInt(totalCapacity) }}</b> 坑位。下面的容量来自广州仓临时配置，后续替换为正式库位规划即可，页面不另外写死总数。
         </p>
         <p class="spec-subtotals">
           <span v-for="group in subWarehouseTotals" :key="group.key">
@@ -303,11 +367,12 @@ function handleScroll() {
       <section id="spec-after" class="spec-section">
         <h4>9. 正式接入后的变化</h4>
         <p>
-          正式接入真实库位规划、库存明细、出入库流水和批次数据后，上表中标注为「模拟」的项目会替换为真实来源；
-          现有系统的库存公斤、在途、SPU 分级、缺口、建议需安排和评分口径保持不变，页面的公式、筛选和抽屉结构也不需要改。
+          当前库存条数和出库已优先读取工作区真实数据，没有真实入库时流入继续使用模拟值。
+          后续接入正式库位规划、入库明细和库位批次数据后，再替换区域容量、模拟流入、区域分配和批次；
+          现有系统的库存公斤、在途、SPU 分级、预警、建议需安排和评分口径保持不变。
         </p>
         <p class="spec-callout">
-          首版尚未接入每日库存快照，因此日期区间只反映流入、流出和净变动；如果后续要看历史某天的库存结存，需要再补按日库存数据。
+          当前没有每日库存快照，日期区间只反映流入、流出和净变动；如果要查看历史某天的库存结存和库位占用，需要再接入按日库存快照。
         </p>
       </section>
     </div>
