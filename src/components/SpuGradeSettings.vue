@@ -22,6 +22,11 @@ const props = defineProps({
     type: Array,
     default: () => [],
   },
+  // 嵌入到「评分与筛选」分组面板时，不渲染自己的面板外壳与标题。
+  embedded: {
+    type: Boolean,
+    default: false,
+  },
 })
 
 const emit = defineEmits(['apply'])
@@ -90,12 +95,12 @@ function confirm() {
 </script>
 
 <template>
-  <section class="panel">
-    <div class="panel__head">
+  <section :class="{ panel: !embedded }">
+    <div v-if="!embedded" class="panel__head">
       <h2 class="panel__title">SPU 分级</h2>
     </div>
 
-    <div class="panel__body">
+    <div :class="{ panel__body: !embedded }">
       <div class="tbl-block">
         <table class="score-table">
           <thead>

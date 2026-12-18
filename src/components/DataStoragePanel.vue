@@ -241,7 +241,7 @@ async function handleClear() {
 <template>
   <section class="panel">
     <div class="panel__head">
-      <h2 class="panel__title">数据存储与备份</h2>
+      <h2 class="panel__title">存储与备份</h2>
       <div class="panel__head-actions">
         <button type="button" class="btn btn--sm" @click="refresh">刷新</button>
       </div>

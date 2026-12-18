@@ -443,7 +443,7 @@ async function handleReset() {
 <template>
   <section class="panel">
     <div class="panel__head">
-      <h2 class="panel__title">SKU 字典与出码率</h2>
+      <h2 class="panel__title">字典与出码率</h2>
       <div class="panel__head-actions">
         <button type="button" class="btn btn--sm" :disabled="loading || busy" @click="refresh()">
           刷新

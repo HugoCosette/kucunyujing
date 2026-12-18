@@ -1,0 +1,245 @@
+import { createEvaluator, evaluateItem } from '../stocking/engine.js'
+import { normalizeSpuGrades, resolveSpuGrade } from '../stocking/spuGrades.js'
+import { getAutoModes } from '../stocking/validate.js'
+import {
+  calculateInventoryRow,
+  composeProductColorSkuId,
+  getSuggestedPlanned,
+} from '../utils/inventory.js'
+import { evaluateRowHealth } from '../utils/skuHealth.js'
+import { orderSummaryOf } from '../purchase/resolve.js'
+import { businessTodayKey } from '../utils/businessClock.js'
+import {
+  PREVIEW_AREA_PLAN,
+  PREVIEW_END_DATE,
+  PREVIEW_ROLL_KG_RULES,
+  PREVIEW_ROLLS_PER_SLOT,
+  PREVIEW_SIMULATION,
+  PREVIEW_START_DATE,
+  PREVIEW_TOTAL_CAPACITY,
+  PREVIEW_OVER_LINE,
+  PREVIEW_WARN_LINE,
+  PREVIEW_WAREHOUSES,
+} from '../slotBoard/config.js'
+import {
+  generateSimulatedFlows,
+  simulateSlotBoardRows,
+} from '../slotBoard/simulation.js'
+
+// 库位看板数据入口。
+// 当前版本：现有工作区的 SKU / 在仓 / 在途 / 模式 / 缺货 / 评分作为底，
+// 库位区域、条数坑位、7 月到现在的流量、批次字段由预览模拟层补齐。
+// 后续接入真实库位规划、库位库存明细、出入库明细或 API 时，只替换这份数据入口。
+
+function isHidden(item, hiddenProductKeys, hiddenSkuKeys) {
+  const product = String(item?.product ?? '')
+  if (product && hiddenProductKeys?.has(product)) return true
+  const skuId = String(item?.skuId ?? '').trim()
+  return Boolean(skuId) && Boolean(hiddenSkuKeys?.has(skuId))
+}
+
+function scoreDisplayOf(health) {
+  if (!health) {
+    return { scoreText: '—', scoreTone: 'unavailable', scoreLabel: '' }
+  }
+  if (!health.participates) {
+    return {
+      scoreText: '不参与',
+      scoreTone: 'unavailable',
+      scoreLabel: health.toneLabel || '不参与备货计算',
+    }
+  }
+  if (health.mode === 'bulk') {
+    return {
+      scoreText: '—',
+      scoreTone: 'unavailable',
+      scoreLabel: health.toneLabel || '按量模式只做 2 项判定',
+    }
+  }
+  return {
+    scoreText: health.totalText ?? '--',
+    scoreTone: health.tone || 'unavailable',
+    scoreLabel: health.toneLabel || '',
+  }
+}
+
+export function buildSlotBoardData({
+  items = [],
+  salesSheet = null,
+  orderIndex = new Map(),
+  inTransitIndex = new Map(),
+  config = {},
+  manualOverrides = new Map(),
+  hiddenProductKeys = new Set(),
+  hiddenSkuKeys = new Set(),
+  sourceDataDate = '',
+  businessDate = '',
+} = {}) {
+  const sourceItems = Array.isArray(items) ? items : []
+  const visibleItems = sourceItems.filter(
+    (item) => !isHidden(item, hiddenProductKeys, hiddenSkuKeys),
+  )
+  const baseIndex =
+    Number.isFinite(salesSheet?.baseIndex) && salesSheet.baseIndex >= 0
+      ? salesSheet.baseIndex
+      : null
+  const evaluator = createEvaluator(config || {}, {
+    manualOverrides,
+    baseIndex,
+  })
+  const spuGrades = normalizeSpuGrades(config?.spuGrades)
+  const bulkHealthScoring =
+    getAutoModes(config || {}).find((mode) => mode.key === 'bulk')?.healthScoring ?? null
+  const salesBySku = salesSheet?.bySku
+  const monthKeys = Array.isArray(salesSheet?.monthKeys) ? salesSheet.monthKeys : []
+  const atKey = businessTodayKey()
+
+  const baseRows = []
+  let skippedRows = 0
+  let negativeStockRows = 0
+
+  for (const item of visibleItems) {
+    const product = String(item?.product ?? '').trim()
+    const color = String(item?.color ?? '').trim()
+    if (!product || !color) {
+      skippedRows += 1
+      continue
+    }
+    const skuId = String(
+      item?.skuId || composeProductColorSkuId(product, color),
+    ).trim()
+    const evaluated = evaluateItem({ ...item, skuId, product, color }, evaluator)
+    const orders = orderSummaryOf(orderIndex, skuId)
+    const inTransit = inTransitIndex instanceof Map ? inTransitIndex.get(skuId) : null
+    const calculated = calculateInventoryRow({
+      ...evaluated,
+      ordered: orders.ordered,
+      received: orders.received,
+      ...(inTransit || {}),
+    })
+    if (!Number.isFinite(calculated.warehouseKg)) {
+      skippedRows += 1
+      continue
+    }
+
+    const rawStockKg = Number(calculated.warehouseKg) || 0
+    if (rawStockKg < 0) negativeStockRows += 1
+    const stockKg = Math.max(0, rawStockKg)
+    const transitKg = Math.max(0, Number(calculated.inTransitKg) || 0)
+    const salesEntry = salesBySku?.get(skuId) ?? null
+    const health = evaluateRowHealth({
+      row: calculated,
+      salesEntry,
+      config: config?.scoring,
+      bulkHealthScoring,
+      monthKeys,
+      atKey,
+    })
+    const score = scoreDisplayOf(health)
+    const shortage = Number.isFinite(calculated.shortage)
+      ? Number(calculated.shortage)
+      : 0
+    const shortageRate = Number.isFinite(calculated.shortageRate)
+      ? Number(calculated.shortageRate)
+      : 0
+
+    baseRows.push({
+      skuId,
+      product,
+      color,
+      category: String(item?.category ?? '').trim(),
+      treeCategory: String(item?.treeCategory ?? '').trim(),
+      modeKey: evaluated.modeKey || '',
+      modeLabel: evaluated.modeLabel || (evaluated.excluded ? '不参与' : ''),
+      stockKg,
+      rawStockKg,
+      transitKg,
+      negativeStock: rawStockKg < 0,
+      monthlyAvgCount: Number.isFinite(evaluated.monthlyAvgCount)
+        ? evaluated.monthlyAvgCount
+        : null,
+      normalStock: Number.isFinite(calculated.normalStock)
+        ? Number(calculated.normalStock)
+        : null,
+      shortage,
+      gapKg: Math.max(0, shortage),
+      gapRate: shortageRate > 0 ? shortageRate / 100 : 0,
+      plannedKg: Number.isFinite(calculated.planned) ? Number(calculated.planned) : 0,
+      suggestedPlannedKg: getSuggestedPlanned(calculated),
+      urgencyText: calculated.urgencyText || '',
+      urgencyTone: calculated.urgencyTone || '',
+      scoreText: score.scoreText,
+      scoreTone: score.scoreTone,
+      scoreLabel: score.scoreLabel,
+      healthMode: health?.mode || '',
+      participates: Boolean(health?.participates),
+      strategyAvailable: Boolean(calculated.strategyAvailable),
+    })
+  }
+
+  // SPU 分级：保持与主面板同一规则，按品名汇总该品名可见 SKU 的月均条数合计。
+  const monthlyTotals = new Map()
+  for (const row of baseRows) {
+    if (Number.isFinite(row.monthlyAvgCount)) {
+      monthlyTotals.set(
+        row.product,
+        (monthlyTotals.get(row.product) ?? 0) + row.monthlyAvgCount,
+      )
+    } else if (!monthlyTotals.has(row.product)) {
+      monthlyTotals.set(row.product, null)
+    }
+  }
+  for (const row of baseRows) {
+    const total = monthlyTotals.get(row.product)
+    const grade = Number.isFinite(total) ? resolveSpuGrade(total, spuGrades) : null
+    row.gradeKey = grade?.key ?? 'ungraded'
+    row.gradeLabel = grade?.label ?? '未分级'
+  }
+
+  const rows = simulateSlotBoardRows(baseRows, {
+    areaPlan: PREVIEW_AREA_PLAN,
+    totalCapacity: PREVIEW_TOTAL_CAPACITY,
+    rollsPerSlot: PREVIEW_ROLLS_PER_SLOT,
+  })
+  const flowsBySku = generateSimulatedFlows(rows, {
+    startDate: PREVIEW_SIMULATION.flowStartDate || PREVIEW_START_DATE,
+    endDate: PREVIEW_SIMULATION.flowEndDate || PREVIEW_END_DATE,
+  })
+  const rowsBySku = new Map(rows.map((row) => [row.skuId, row]))
+
+  return {
+    meta: {
+      dataDate: PREVIEW_END_DATE,
+      sourceDataDate: String(sourceDataDate ?? ''),
+      businessDate: String(businessDate ?? ''),
+      rangeStart: PREVIEW_START_DATE,
+      rangeEnd: PREVIEW_END_DATE,
+      thresholds: {
+        warn: PREVIEW_WARN_LINE,
+        over: PREVIEW_OVER_LINE,
+      },
+      simulation: { ...PREVIEW_SIMULATION },
+      simulated: true,
+      sourceItemCount: sourceItems.length,
+      visibleRowCount: rows.length,
+      skippedRows,
+      negativeStockRows,
+    },
+    capabilities: {
+      areaPlan: 'simulated',
+      stockLocations: 'simulated',
+      inboundFlows: 'simulated',
+      outboundFlows: 'simulated',
+      batchDetail: Boolean(PREVIEW_SIMULATION.batchDetail),
+    },
+    warehouses: PREVIEW_WAREHOUSES,
+    areaPlan: PREVIEW_AREA_PLAN,
+    totalCapacity: PREVIEW_TOTAL_CAPACITY,
+    rollsPerSlot: PREVIEW_ROLLS_PER_SLOT,
+    rollKgRules: PREVIEW_ROLL_KG_RULES,
+    gradeTiers: spuGrades.tiers.map(({ key, label }) => ({ key, label })),
+    rows,
+    rowsBySku,
+    flowsBySku,
+  }
+}

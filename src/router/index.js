@@ -9,6 +9,7 @@ import HiddenSkusView from '../views/HiddenSkusView.vue'
 import LoginView from '../views/LoginView.vue'
 import AuditLogView from '../views/AuditLogView.vue'
 import UsersView from '../views/UsersView.vue'
+import SlotBoardView from '../views/SlotBoardView.vue'
 import { isServerMode } from '@/data/repo'
 import { isLoggedIn } from '@/data/session'
 import { MAIN_PANEL } from '@/data/panels'
@@ -89,6 +90,12 @@ const router = createRouter({
       name: MAIN_PANEL.usersRouteName,
       component: UsersView,
       meta: { serverOnly: true },
+    },
+    {
+      // 库位看板预览：暂不加入主导航，验收后再挂一级入口。
+      path: '/slot-board-preview',
+      name: 'slotBoardPreview',
+      component: SlotBoardView,
     },
   ],
 })

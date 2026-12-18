@@ -4,7 +4,7 @@ import { applyDictionaryPatch } from '@/utils/dictionaryPatch'
 import { readSplitSourceSnapshot } from '@/data/splitSourceSnapshot'
 import { useSalesLedgerBackfill } from '@/composables/useSalesLedgerBackfill'
 
-// 出码率写入 + 重算的唯一实现：销售表 → 缺出码率、配置板块 → SKU 字典与出码率 共用。
+// 出码率写入 + 重算的唯一实现：销售表 → 缺出码率、配置板块 → 字典与出码率 共用。
 // 写入一律 merge（只补 / 改给定品名，不整表替换），随即按「明细湖回放 + 上次导入的分表快照」重算，
 // 让主面板与销售表的公斤销量立刻跟上新系数（没有分表快照时只能等下次正常导入）。
 export function useDictionaryRateWrite({ onApplied } = {}) {

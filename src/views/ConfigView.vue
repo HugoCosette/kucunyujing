@@ -50,7 +50,7 @@ import { useInventoryStore } from '@/stores/inventory'
 import { useStockingConfigStore } from '@/stores/stocking'
 
 // 备货配置只有一份（src/stocking/config.json），改这里即全局生效。
-// 销量加权是「近 N 个月的月均 × 权重」的列表，档位可增删，月数可填 1–12。
+// 销量权重是「近 N 个月的月均 × 权重」的列表，档位可增删，月数可填 1–12。
 function weightLabel(months) {
   const value = Number(months)
   return value === 1 ? '近 1 个月' : `近 ${value} 个月月均`
@@ -698,6 +698,21 @@ const activePanel = ref('strategy')
 // 设置页一个壳：左侧分区决定顶部工具条用哪一套（备货 / 下单 / 数据）。
 const STOCKING_PANELS = ['strategy', 'weights', 'scoring', 'spu', 'display']
 const isStockingPanel = computed(() => STOCKING_PANELS.includes(activePanel.value))
+// 左栏合并后的分组：评分与筛选 = 健康度评分 / SPU 分级 / 筛选显示规则；
+// 染厂与人员分类 = 染厂管理 / 分类与分单。子项仍沿用原来的 activePanel 值，深链与草稿边界不变。
+const GRADING_PANELS = ['scoring', 'spu', 'display']
+const PURCHASE_GROUP_PANELS = ['factories', 'sku-factories', 'people', 'categories']
+const isGradingPanel = computed(() => GRADING_PANELS.includes(activePanel.value))
+const isPurchaseGroupPanel = computed(() => PURCHASE_GROUP_PANELS.includes(activePanel.value))
+const purchaseGroupTab = computed(() =>
+  ['people', 'categories'].includes(activePanel.value) ? 'people' : 'factories',
+)
+function openGradingPanel() {
+  if (!isGradingPanel.value) activePanel.value = 'scoring'
+}
+function openPurchaseGroup() {
+  if (!isPurchaseGroupPanel.value) activePanel.value = 'factories'
+}
 // 数据域（字典 + 本机存储）不编辑配置草稿：工具条不显示保存 / 放弃。
 const isDictionaryPanel = computed(() => activePanel.value === 'dictionary')
 const isStoragePanel = computed(() => activePanel.value === 'data')
@@ -732,7 +747,7 @@ onMounted(() => {
 // 分区脏点：与 configDirty 同一口径，只是按分区拆分，纯展示。
 const savedConfig = computed(() => normalizeConfig(stockingStore.config))
 const dirtySections = computed(() => ({
-  // 专属品阈值与策略同属「策略与模式」面板。
+  // 专属品阈值与策略同属「模式与系数」面板。
   strategy:
     JSON.stringify([configDraft.value.strategies, configDraft.value.exclusiveCustomerLimit]) !==
     JSON.stringify([savedConfig.value.strategies, savedConfig.value.exclusiveCustomerLimit]),
@@ -745,8 +760,6 @@ const dirtySections = computed(() => ({
     JSON.stringify(configDraft.value.displayFilters) !==
     JSON.stringify(savedConfig.value.displayFilters),
 }))
-
-const scoringDimensionCount = computed(() => Object.keys(scoring.value.dimensions ?? {}).length)
 
 const allManualSelected = computed(
   () => manualRows.value.length > 0 && manualSelection.value.length === manualRows.value.length,
@@ -889,7 +902,7 @@ function saveModeDraft() {
   modeDialogVisible.value = false
 }
 
-// —— 销量加权弹窗 ——
+// —— 销量权重弹窗 ——
 // 草稿用「百分比整数」编辑（50 而不是 0.5），保存时再除以 100 写回配置。
 const weightsDialogVisible = ref(false)
 const weightsDraft = ref([])
@@ -1238,7 +1251,7 @@ function handleProfileMenu(command) {
             :class="{ 'is-active': activePanel === 'strategy', 'is-dirty': dirtySections.strategy }"
             @click="activePanel = 'strategy'"
           >
-            <span class="rail__title">策略与模式</span>
+            <span class="rail__title">模式与系数</span>
             <span class="rail__meta">{{ autoModes.length }} 个模式 · {{ manualRows.length }} 个手动 SKU</span>
           </button>
           <button
@@ -1247,41 +1260,20 @@ function handleProfileMenu(command) {
             :class="{ 'is-active': activePanel === 'weights', 'is-dirty': dirtySections.weights }"
             @click="activePanel = 'weights'"
           >
-            <span class="rail__title">销量加权</span>
+            <span class="rail__title">销量权重</span>
             <span class="rail__meta">{{ weightsDigest }}</span>
           </button>
           <button
             type="button"
             class="rail__item"
-            :class="{ 'is-active': activePanel === 'scoring', 'is-dirty': dirtySections.scoring }"
-            @click="activePanel = 'scoring'"
+            :class="{
+              'is-active': isGradingPanel,
+              'is-dirty': dirtySections.scoring || dirtySections.spu || dirtySections.display,
+            }"
+            @click="openGradingPanel"
           >
-            <span class="rail__title">健康度评分</span>
-            <span class="rail__meta">{{ scoringDimensionCount }} 个维度</span>
-          </button>
-          <button
-            type="button"
-            class="rail__item"
-            :class="{ 'is-active': activePanel === 'spu', 'is-dirty': dirtySections.spu }"
-            @click="activePanel = 'spu'"
-          >
-            <span class="rail__title">SPU 分级</span>
-            <span class="rail__meta">{{ spuGrades.tiers.length }} 档</span>
-          </button>
-          <button
-            type="button"
-            class="rail__item"
-            :class="{ 'is-active': activePanel === 'display', 'is-dirty': dirtySections.display }"
-            @click="activePanel = 'display'"
-          >
-            <span class="rail__title">筛选显示规则</span>
-            <span class="rail__meta">
-              {{
-                displayFilters.lowPlanned.enabled
-                  ? `≥ ${displayFilters.lowPlanned.minKg} 公斤`
-                  : '小额门槛已关闭'
-              }}
-            </span>
+            <span class="rail__title">评分与筛选</span>
+            <span class="rail__meta">评分 · 分级 · 筛选规则</span>
           </button>
         </div>
 
@@ -1293,29 +1285,19 @@ function handleProfileMenu(command) {
             :class="{ 'is-active': activePanel === 'vat' }"
             @click="activePanel = 'vat'"
           >
-            <span class="rail__title">缸规则</span>
+            <span class="rail__title">缸型规则</span>
             <span class="rail__meta">{{ purchaseMeta.vatRules }} 条规则</span>
           </button>
           <button
             type="button"
             class="rail__item"
-            :class="{ 'is-active': ['factories', 'sku-factories'].includes(activePanel) }"
-            @click="activePanel = 'factories'"
+            :class="{ 'is-active': isPurchaseGroupPanel }"
+            @click="openPurchaseGroup"
           >
-            <span class="rail__title">染厂管理</span>
+            <span class="rail__title">染厂与人员分类</span>
             <span class="rail__meta">
-              {{ purchaseMeta.factories }} 家 · {{ purchaseMeta.enabledFactories }} 家启用
-            </span>
-          </button>
-          <button
-            type="button"
-            class="rail__item"
-            :class="{ 'is-active': ['people', 'categories'].includes(activePanel) }"
-            @click="activePanel = 'people'"
-          >
-            <span class="rail__title">分类与分单</span>
-            <span class="rail__meta">
-              {{ purchaseMeta.people }} 人 · {{ purchaseMeta.categories }} 个分类
+              {{ purchaseMeta.factories }} 家 · {{ purchaseMeta.people }} 人 ·
+              {{ purchaseMeta.categories }} 个分类
             </span>
           </button>
         </div>
@@ -1328,7 +1310,7 @@ function handleProfileMenu(command) {
             :class="{ 'is-active': isDictionaryPanel }"
             @click="activePanel = 'dictionary'"
           >
-            <span class="rail__title">SKU 字典与出码率</span>
+            <span class="rail__title">字典与出码率</span>
             <span class="rail__meta">产品资料 + 出码率</span>
           </button>
           <button
@@ -1337,7 +1319,7 @@ function handleProfileMenu(command) {
             :class="{ 'is-active': isStoragePanel }"
             @click="activePanel = 'data'"
           >
-            <span class="rail__title">数据存储与备份</span>
+            <span class="rail__title">存储与备份</span>
             <span class="rail__meta">{{ inventoryItems.length }} 行</span>
           </button>
         </div>
@@ -1345,10 +1327,10 @@ function handleProfileMenu(command) {
 
       <div class="config-panels">
         <div class="config-panels__inner">
-          <!-- 策略与模式 -->
+          <!-- 模式与系数 -->
           <section v-show="activePanel === 'strategy'" class="panel">
             <div class="panel__head">
-              <h2 class="panel__title">策略与模式</h2>
+              <h2 class="panel__title">模式与系数</h2>
               <div class="segmented" role="tablist" aria-label="策略">
                 <button
                   type="button"
@@ -1751,10 +1733,10 @@ function handleProfileMenu(command) {
             </div>
           </section>
 
-          <!-- 销量加权 -->
+          <!-- 销量权重 -->
           <section v-show="activePanel === 'weights'" class="panel">
             <div class="panel__head">
-              <h2 class="panel__title">销量加权</h2>
+              <h2 class="panel__title">销量权重</h2>
             </div>
             <div class="panel__body">
               <div class="tbl-block">
@@ -1794,25 +1776,96 @@ function handleProfileMenu(command) {
             </div>
           </section>
 
-          <!-- 健康度评分 -->
-          <ScoringSettings v-show="activePanel === 'scoring'" :scoring="scoring" @apply="applyScoring" />
+          <!-- 评分与筛选：健康度评分 / SPU 分级 / 筛选显示规则，独立页签表头放在面板上方 -->
+          <nav
+            v-show="isGradingPanel"
+            class="config-tabs"
+            role="tablist"
+            aria-label="评分与筛选"
+          >
+            <button
+              type="button"
+              role="tab"
+              class="config-tabs__item"
+              :class="{ 'is-active': activePanel === 'scoring' }"
+              :aria-selected="activePanel === 'scoring'"
+              @click="activePanel = 'scoring'"
+            >
+              健康度评分
+            </button>
+            <button
+              type="button"
+              role="tab"
+              class="config-tabs__item"
+              :class="{ 'is-active': activePanel === 'spu' }"
+              :aria-selected="activePanel === 'spu'"
+              @click="activePanel = 'spu'"
+            >
+              SPU 分级
+            </button>
+            <button
+              type="button"
+              role="tab"
+              class="config-tabs__item"
+              :class="{ 'is-active': activePanel === 'display' }"
+              :aria-selected="activePanel === 'display'"
+              @click="activePanel = 'display'"
+            >
+              筛选显示规则
+            </button>
+          </nav>
+          <section v-show="isGradingPanel" class="panel">
+            <div class="panel__body">
+              <ScoringSettings
+                v-show="activePanel === 'scoring'"
+                embedded
+                :scoring="scoring"
+                @apply="applyScoring"
+              />
+              <SpuGradeSettings
+                v-show="activePanel === 'spu'"
+                embedded
+                :grades="spuGrades"
+                :totals="spuMonthlyTotals"
+                @apply="applySpuGrades"
+              />
+              <DisplayFilterSettings
+                v-show="activePanel === 'display'"
+                embedded
+                :filters="displayFilters"
+                @apply="applyDisplayFilters"
+              />
+            </div>
+          </section>
 
-          <!-- SPU 分级 -->
-          <SpuGradeSettings
-            v-show="activePanel === 'spu'"
-            :grades="spuGrades"
-            :totals="spuMonthlyTotals"
-            @apply="applySpuGrades"
-          />
-
-          <!-- 筛选显示规则：主面板小额补货门槛 -->
-          <DisplayFilterSettings
-            v-show="activePanel === 'display'"
-            :filters="displayFilters"
-            @apply="applyDisplayFilters"
-          />
-
-          <!-- 下单配置：内容与旧「下单设置」一致，只换了外壳 -->
+          <!-- 染厂与人员分类：染厂管理 / 分类与分单，独立页签表头放在面板上方 -->
+          <nav
+            v-show="isPurchaseGroupPanel"
+            class="config-tabs"
+            role="tablist"
+            aria-label="染厂与人员分类"
+          >
+            <button
+              type="button"
+              role="tab"
+              class="config-tabs__item"
+              :class="{ 'is-active': purchaseGroupTab === 'factories' }"
+              :aria-selected="purchaseGroupTab === 'factories'"
+              @click="activePanel = 'factories'"
+            >
+              染厂管理
+            </button>
+            <button
+              type="button"
+              role="tab"
+              class="config-tabs__item"
+              :class="{ 'is-active': purchaseGroupTab === 'people' }"
+              :aria-selected="purchaseGroupTab === 'people'"
+              @click="activePanel = 'people'"
+            >
+              分类与分单
+            </button>
+          </nav>
           <PurchaseSettingsPanel
             v-show="!isStockingPanel && !isDataPanel"
             ref="purchasePanelRef"
@@ -1956,14 +2009,14 @@ function handleProfileMenu(command) {
       </template>
     </ElDialog>
 
-    <!-- 销量加权编辑 -->
+    <!-- 销量权重编辑 -->
     <ElDialog
       v-model="weightsDialogVisible"
       class="ui-dialog"
       width="480px"
       append-to-body
       align-center
-      title="编辑销量加权"
+      title="编辑销量权重"
     >
       <p class="form__note">
         各档权重相加必须等于 100%；每档是「最近 N 个月的月均 × 权重」，月数可填 1–12。加权结果决定备货系数的基数。
@@ -2543,5 +2596,38 @@ function handleProfileMenu(command) {
   align-self: center;
   color: var(--industrial-muted);
   font-size: 11.5px;
+}
+
+.config-tabs {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 2px;
+  margin-bottom: 8px;
+  border-bottom: 1px solid var(--industrial-grid);
+}
+
+.config-tabs__item {
+  display: inline-flex;
+  align-items: center;
+  height: 28px;
+  padding: 0 14px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: none;
+  color: var(--industrial-muted);
+  font: inherit;
+  font-size: 13px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.config-tabs__item:hover {
+  color: var(--industrial-primary);
+}
+
+.config-tabs__item.is-active {
+  border-bottom-color: var(--industrial-primary);
+  color: var(--industrial-primary);
+  font-weight: 600;
 }
 </style>

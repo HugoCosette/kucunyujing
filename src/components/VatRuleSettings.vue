@@ -549,7 +549,7 @@ function saveRule() {
 <template>
   <section class="panel">
     <div class="panel__head">
-      <h2 class="panel__title">缸规则</h2>
+      <h2 class="panel__title">缸型规则</h2>
       <div class="panel__head-actions">
         <button type="button" class="btn btn--text btn--sm" @click="restoreDefaults">
           恢复默认

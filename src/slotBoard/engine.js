@@ -1,0 +1,436 @@
+import {
+  PREVIEW_END_DATE,
+  PREVIEW_OVER_LINE,
+  PREVIEW_ROLLS_PER_SLOT,
+  PREVIEW_TOTAL_CAPACITY,
+  PREVIEW_WARN_LINE,
+} from './config.js'
+import { simulateBatches } from './simulation.js'
+
+// 库位看板纯计算：范围筛选、条数折算、区域汇总、日期流量聚合、结存分组。
+// 页面组件和 Pinia store 只消费这里的结果，不再自行写一遍公式。
+
+const textCollator = new Intl.Collator('zh-CN', {
+  numeric: true,
+  sensitivity: 'base',
+})
+
+export function statusFor(utilization) {
+  const value = Number(utilization) || 0
+  if (value > PREVIEW_OVER_LINE) return { key: 'over', label: '超仓' }
+  if (value >= PREVIEW_WARN_LINE) return { key: 'tight', label: '紧张' }
+  return { key: 'ok', label: '正常' }
+}
+
+// 预警沿用现有系统的红 / 黄两档（紧急补货、常规补货）。
+// 缺口量只表示「正常库存 − 预计库存」，为正不一定需要预警（绿区里也可能低于正常库存）。
+export function isReplenishWarning(row) {
+  return row?.urgencyTone === 'red' || row?.urgencyTone === 'yellow'
+}
+
+function warningRank(row) {
+  if (row?.urgencyTone === 'red') return 2
+  if (row?.urgencyTone === 'yellow') return 1
+  return 0
+}
+
+function withinRange(date, from, to) {
+  if (!date) return false
+  if (from && date < from) return false
+  if (to && date > to) return false
+  return true
+}
+
+export function flowMetricsForRow(
+  row,
+  flowsBySku,
+  dateFrom,
+  dateTo,
+  { rollsPerSlot = PREVIEW_ROLLS_PER_SLOT } = {},
+) {
+  const events = flowsBySku?.get(row.skuId) ?? []
+  let inflowKg = 0
+  let outflowKg = 0
+  for (const event of events) {
+    if (!withinRange(event.date, dateFrom, dateTo)) continue
+    if (event.direction === 'in') inflowKg += Number(event.qtyKg) || 0
+    else if (event.direction === 'out') outflowKg += Number(event.qtyKg) || 0
+  }
+  const unitKg = Number(row.unitKg) > 0 ? Number(row.unitKg) : 100
+  const divisor = Number(rollsPerSlot) > 0 ? Number(rollsPerSlot) : 1
+  const inflowRolls = Math.floor(inflowKg / unitKg)
+  const outflowRolls = Math.floor(outflowKg / unitKg)
+  return {
+    inflowKg,
+    outflowKg,
+    netKg: inflowKg - outflowKg,
+    inflowRolls,
+    outflowRolls,
+    inflowSlots: Number((inflowRolls / divisor).toFixed(4)),
+    outflowSlots: Number((outflowRolls / divisor).toFixed(4)),
+  }
+}
+
+export function applyPeriodFlows(
+  rows,
+  flowsBySku,
+  dateFrom,
+  dateTo,
+  options = {},
+) {
+  return (rows ?? []).map((row) => ({
+    ...row,
+    ...flowMetricsForRow(row, flowsBySku, dateFrom, dateTo, options),
+  }))
+}
+
+export function summarizeRows(rows, totalCapacity = PREVIEW_TOTAL_CAPACITY) {
+  const summary = {
+    count: 0,
+    warningCount: 0,
+    stockKg: 0,
+    inRolls: 0,
+    usedSlots: 0,
+    transitKg: 0,
+    trRolls: 0,
+    needSlots: 0,
+    totalStockKg: 0,
+    totalRolls: 0,
+    totalSlots: 0,
+    inflowKg: 0,
+    outflowKg: 0,
+    netKg: 0,
+    inflowRolls: 0,
+    outflowRolls: 0,
+    inflowSlots: 0,
+    outflowSlots: 0,
+    remaining: 0,
+    utilization: 0,
+    status: statusFor(0),
+  }
+  for (const row of rows ?? []) {
+    summary.count += 1
+    if (isReplenishWarning(row)) summary.warningCount += 1
+    summary.stockKg += Number(row.stockKg) || 0
+    summary.inRolls += Number(row.inRolls) || 0
+    summary.usedSlots += Number(row.usedSlots) || 0
+    summary.transitKg += Number(row.transitKg) || 0
+    summary.trRolls += Number(row.trRolls) || 0
+    summary.needSlots += Number(row.needSlots) || 0
+    summary.inflowKg += Number(row.inflowKg) || 0
+    summary.outflowKg += Number(row.outflowKg) || 0
+    summary.inflowRolls += Number(row.inflowRolls) || 0
+    summary.outflowRolls += Number(row.outflowRolls) || 0
+    summary.inflowSlots += Number(row.inflowSlots) || 0
+    summary.outflowSlots += Number(row.outflowSlots) || 0
+  }
+  summary.totalStockKg = summary.stockKg + summary.transitKg
+  summary.totalRolls = summary.inRolls + summary.trRolls
+  summary.totalSlots = summary.usedSlots + summary.needSlots
+  summary.netKg = summary.inflowKg - summary.outflowKg
+  const capacity = Number(totalCapacity) > 0 ? Number(totalCapacity) : 0
+  summary.remaining = capacity - summary.totalSlots
+  summary.utilization = capacity > 0 ? summary.totalSlots / capacity : 0
+  summary.status = statusFor(summary.utilization)
+  return summary
+}
+
+export function computeModeTabs(rows, gradeTiers = [], warehouse = '') {
+  const scoped = warehouse
+    ? (rows ?? []).filter((row) => row.warehouseId === warehouse)
+    : (rows ?? [])
+  const counts = new Map()
+  for (const row of scoped) {
+    const key = row.gradeKey || 'ungraded'
+    counts.set(key, (counts.get(key) || 0) + 1)
+  }
+  const tabs = [{ key: 'ALL', label: '总览', count: scoped.length }]
+  for (const tier of gradeTiers ?? []) {
+    tabs.push({
+      key: tier.key,
+      label: tier.label,
+      count: counts.get(tier.key) || 0,
+    })
+  }
+  if ((counts.get('ungraded') || 0) > 0) {
+    tabs.push({ key: 'ungraded', label: '未分级', count: counts.get('ungraded') || 0 })
+  }
+  return tabs
+}
+
+export function selectScopeRows(rows, { mode = 'ALL', warehouse = '' } = {}) {
+  return (rows ?? []).filter((row) => {
+    if (warehouse && row.warehouseId !== warehouse) return false
+    if (mode !== 'ALL' && (row.gradeKey || 'ungraded') !== mode) return false
+    return true
+  })
+}
+
+export function computeAreaStats(
+  rows,
+  areaPlan,
+  totalCapacity = PREVIEW_TOTAL_CAPACITY,
+) {
+  const rowsByArea = new Map()
+  for (const row of rows ?? []) {
+    if (!rowsByArea.has(row.areaCode)) rowsByArea.set(row.areaCode, [])
+    rowsByArea.get(row.areaCode).push(row)
+  }
+  return (areaPlan ?? []).map((area) => {
+    const areaRows = rowsByArea.get(area.areaCode) ?? []
+    const summary = summarizeRows(areaRows, totalCapacity)
+    const capacity = Number(area.capacitySlots) || 0
+    const utilization = capacity > 0 ? summary.totalSlots / capacity : 0
+    return {
+      ...area,
+      rows: areaRows,
+      rowCount: areaRows.length,
+      stockKg: summary.stockKg,
+      inRolls: summary.inRolls,
+      usedSlots: summary.usedSlots,
+      transitKg: summary.transitKg,
+      trRolls: summary.trRolls,
+      needSlots: summary.needSlots,
+      totalStockKg: summary.totalStockKg,
+      totalRolls: summary.totalRolls,
+      totalSlots: summary.totalSlots,
+      remaining: capacity - summary.totalSlots,
+      utilization,
+      status: statusFor(utilization),
+      warningCount: summary.warningCount,
+      inflowKg: summary.inflowKg,
+      outflowKg: summary.outflowKg,
+      netKg: summary.netKg,
+    }
+  })
+}
+
+function rowSearchText(row) {
+  return [
+    row.product,
+    row.color,
+    row.areaCode,
+    row.floorName,
+    row.warehouseName,
+    row.treeCategory,
+    row.modeLabel,
+    row.gradeLabel,
+  ]
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase()
+}
+
+export function filterDetailRows(
+  rows,
+  { search = '', area = '', warn = '' } = {},
+) {
+  const query = String(search ?? '').trim().toLowerCase()
+  const filtered = (rows ?? []).filter((row) => {
+    if (area && row.areaCode !== area) return false
+    if (warn === 'warn' && !isReplenishWarning(row)) return false
+    if (query && !rowSearchText(row).includes(query)) return false
+    return true
+  })
+  return filtered.sort((first, second) => {
+    const warnDiff = warningRank(second) - warningRank(first)
+    if (warnDiff !== 0) return warnDiff
+    const stockDiff = (Number(second.stockKg) || 0) - (Number(first.stockKg) || 0)
+    if (stockDiff !== 0) return stockDiff
+    return (
+      textCollator.compare(first.product, second.product) ||
+      textCollator.compare(first.color, second.color) ||
+      String(first.skuId).localeCompare(String(second.skuId))
+    )
+  })
+}
+
+export function collectBalanceOptions(rows) {
+  const names = new Set()
+  const colors = new Set()
+  for (const row of rows ?? []) {
+    if (row.product) names.add(row.product)
+    if (row.color) colors.add(row.color)
+  }
+  return {
+    names: [...names].sort(textCollator.compare),
+    colors: [...colors].sort(textCollator.compare),
+  }
+}
+
+/**
+ * 库存结存（全仓台账口径）的筛选、分组和批次展开。
+ * 不读取库位总览的模式 / 库存仓 / 流量日期，只使用传入的平衡视图筛选。
+ */
+export function buildBalanceView(allRows, filters = {}, options = {}) {
+  const sourceRows = Array.isArray(allRows) ? allRows : []
+  const requestedMode = ['detail', 'name', 'batch'].includes(filters.mode)
+    ? filters.mode
+    : 'detail'
+  const mode =
+    requestedMode === 'batch' && options.batchDetail === false ? 'detail' : requestedMode
+  const warehouse = String(filters.warehouse ?? '')
+  const name = String(filters.name ?? '')
+  const color = String(filters.color ?? '').trim().toLowerCase()
+  const query = String(filters.search ?? '').trim().toLowerCase()
+
+  const baseRows = sourceRows.filter((row) => {
+    if (warehouse && row.warehouseId !== warehouse) return false
+    if (name && String(row.product ?? '').trim() !== name) return false
+    if (color && !String(row.color ?? '').toLowerCase().includes(color)) return false
+    return true
+  })
+
+  if (mode === 'batch') {
+    let batchRows = []
+    for (const row of baseRows) {
+      const batches = simulateBatches(row, {
+        dataDate: options.dataDate || PREVIEW_END_DATE,
+      })
+      for (const batch of batches) {
+        batchRows.push({
+          ...batch,
+          skuId: row.skuId,
+          modeKey: row.gradeKey,
+          modeLabel: row.gradeLabel,
+          warehouseId: row.warehouseId,
+          warehouseName: row.warehouseName,
+          areaRemaining: options.areaRemainingByCode?.get(row.areaCode) ?? 0,
+        })
+      }
+    }
+    if (query) {
+      batchRows = batchRows.filter((batch) =>
+        [
+          batch.product,
+          batch.color,
+          batch.areaCode,
+          batch.floorName,
+          batch.batchNo,
+          batch.status,
+          batch.slot,
+          batch.warehouseName,
+          batch.specPack,
+          batch.memo,
+        ]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase()
+          .includes(query),
+      )
+    }
+    batchRows.sort(
+      (first, second) =>
+        (Number(second.qtyKg) || 0) - (Number(first.qtyKg) || 0) ||
+        textCollator.compare(first.batchNo, second.batchNo),
+    )
+    const qtyKg = batchRows.reduce((sum, batch) => sum + (Number(batch.qtyKg) || 0), 0)
+    const rolls = batchRows.reduce((sum, batch) => sum + (Number(batch.rolls) || 0), 0)
+    return {
+      mode,
+      rows: batchRows,
+      totalCount: sourceRows.length,
+      sourceCount: baseRows.length,
+      summary: {
+        count: batchRows.length,
+        qtyKg,
+        rolls,
+        stockKg: qtyKg,
+        inRolls: rolls,
+        usedSlots: 0,
+        transitKg: 0,
+        trRolls: 0,
+        needSlots: 0,
+        totalSlots: 0,
+        inflowKg: 0,
+        outflowKg: 0,
+        netKg: 0,
+      },
+    }
+  }
+
+  const visibleRows = query
+    ? baseRows.filter((row) => rowSearchText(row).includes(query))
+    : baseRows
+
+  if (mode === 'name') {
+    const groups = new Map()
+    for (const row of visibleRows) {
+      if (!groups.has(row.product)) {
+        groups.set(row.product, {
+          isGroup: true,
+          product: row.product,
+          colors: new Set(),
+          modes: new Set(),
+          gradeMap: new Map(),
+          warehouses: new Set(),
+          areas: new Set(),
+          skuCount: 0,
+          stockKg: 0,
+          inRolls: 0,
+          usedSlots: 0,
+          transitKg: 0,
+          trRolls: 0,
+          needSlots: 0,
+          gapKg: 0,
+        })
+      }
+      const group = groups.get(row.product)
+      group.colors.add(row.color)
+      if (row.gradeLabel) group.modes.add(row.gradeLabel)
+      if (row.gradeKey) group.gradeMap.set(row.gradeKey, row.gradeLabel || row.gradeKey)
+      if (row.warehouseName) group.warehouses.add(row.warehouseName)
+      if (row.areaCode) group.areas.add(row.areaCode)
+      group.skuCount += 1
+      group.stockKg += Number(row.stockKg) || 0
+      group.inRolls += Number(row.inRolls) || 0
+      group.usedSlots += Number(row.usedSlots) || 0
+      group.transitKg += Number(row.transitKg) || 0
+      group.trRolls += Number(row.trRolls) || 0
+      group.needSlots += Number(row.needSlots) || 0
+      group.gapKg += Number(row.gapKg) || 0
+    }
+    const rows = [...groups.values()]
+      .map((group) => ({
+        ...group,
+        colors: [...group.colors],
+        modes: [...group.modes],
+        gradeList: [...group.gradeMap.entries()].map(([key, label]) => ({ key, label })),
+        warehouses: [...group.warehouses],
+        areas: [...group.areas],
+      }))
+      .sort(
+        (first, second) =>
+          second.stockKg - first.stockKg ||
+          textCollator.compare(first.product, second.product),
+      )
+    const summary = summarizeRows(visibleRows, options.totalCapacity)
+    return {
+      mode,
+      rows,
+      totalCount: sourceRows.length,
+      sourceCount: visibleRows.length,
+      summary: { ...summary, groupCount: rows.length },
+    }
+  }
+
+  const areaRemainingByCode = options.areaRemainingByCode
+  const rows = visibleRows
+    .map((row) => ({
+      ...row,
+      areaRemaining: areaRemainingByCode?.get(row.areaCode) ?? 0,
+    }))
+    .sort(
+      (first, second) =>
+        (Number(second.stockKg) || 0) - (Number(first.stockKg) || 0) ||
+        textCollator.compare(first.product, second.product) ||
+        textCollator.compare(first.color, second.color),
+    )
+  return {
+    mode,
+    rows,
+    totalCount: sourceRows.length,
+    sourceCount: visibleRows.length,
+    summary: summarizeRows(rows, options.totalCapacity),
+  }
+}

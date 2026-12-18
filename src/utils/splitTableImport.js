@@ -99,7 +99,7 @@ function toSheetRows(columns, rows) {
  *   ledger 是销售明细湖适配器：给了就由引擎负责「收本次文件 + 回放湖里其余天」。
  *   snapshot 是上次导入留下的分表原始行：补导时顶上缺的「库存结存 / 欠货 / 生产排单」。
  *
- * 这里只读字典，不写字典：产品资料 / 出码率的唯一写入口是「配置板块 → SKU 字典与出码率」。
+ * 这里只读字典，不写字典：产品资料 / 出码率的唯一写入口是「配置板块 → 字典与出码率」。
  */
 export async function runSplitTableImport(files, { onProgress, ledger, snapshot } = {}) {
   const {

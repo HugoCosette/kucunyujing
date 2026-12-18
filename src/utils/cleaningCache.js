@@ -5,7 +5,7 @@ import { readCleaningDictionaryOverride } from '@/data/cleaningDictionary'
 
 // 出码率 / 产品资料是清洗口径的「稳定字典」，分两层：
 //   ① 内置字典：跟着 tools/cleaning/cache/ 随代码发布（只读）；
-//   ② 本机覆盖：配置板块「SKU 字典与出码率」单独导入后写入 IndexedDB，刷新/重启都在。
+//   ② 本机覆盖：配置板块「字典与出码率」单独导入后写入 IndexedDB，刷新/重启都在。
 // 导入分表时没选这两个文件，就用「本机覆盖优先，否则内置」的生效字典。
 // ?url 让它们作为独立资源按需加载，不会内联进主 bundle。
 export const CLEANING_CACHE_ROLE_IDS = ['产品资料', 'rates']
