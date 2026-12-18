@@ -76,11 +76,11 @@ function go(page) {
   align-items: center;
   justify-content: space-between;
   gap: 8px 14px;
-  padding: 9px 12px;
-  border-top: 1px solid var(--sb-line, #dbe6f4);
-  background: var(--sb-soft, #f4f8fd);
-  color: var(--sb-muted, #617791);
-  font-size: 12px;
+  padding: 7px 11px;
+  border-top: 1px solid var(--sb-line, #aab6be);
+  background: var(--sb-soft, #f3f6f7);
+  color: var(--sb-muted, #65737c);
+  font-size: 11.5px;
 }
 
 .sb-pager__info,
@@ -95,20 +95,21 @@ function go(page) {
 }
 
 .sb-pager__btn {
-  height: 26px;
-  padding: 0 9px;
-  border: 1px solid var(--sb-line, #dbe6f4);
-  border-radius: 5px;
-  background: var(--sb-surface, #fff);
-  color: var(--sb-text, #102844);
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--sb-line, #aab6be);
+  border-radius: 3px;
+  background: var(--sb-surface, #fcfdfd);
+  color: var(--sb-text, #2f3b43);
   font: inherit;
-  font-size: 12px;
+  font-size: 11.5px;
   cursor: pointer;
 }
 
 .sb-pager__btn:hover:not(:disabled) {
-  border-color: var(--sb-primary, #2f6fed);
-  color: var(--sb-primary, #2f6fed);
+  border-color: var(--sb-primary, #3f718d);
+  background: #f8fbfc;
+  color: var(--sb-primary-dark, #315e77);
 }
 
 .sb-pager__btn:disabled {
@@ -119,7 +120,7 @@ function go(page) {
 .sb-pager__page {
   min-width: 86px;
   padding: 0 4px;
-  color: var(--sb-text, #102844);
+  color: var(--sb-text, #2f3b43);
   text-align: center;
 }
 </style>

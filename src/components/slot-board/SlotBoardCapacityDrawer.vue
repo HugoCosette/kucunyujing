@@ -211,11 +211,12 @@ function openArea(areaCode) {
 
 .capacity-drawer__table .sb-table th,
 .capacity-drawer__table .sb-table td {
-  padding: 7px 6px;
+  padding: 0 6px;
   font-size: 11px;
 }
 
 .capacity-drawer__table .sb-table th {
+  height: 29px;
   font-size: 10.5px;
 }
 
@@ -237,8 +238,8 @@ function openArea(areaCode) {
 .capacity-drawer__note {
   margin: 10px 0 0;
   color: var(--sb-muted);
-  font-size: 11.5px;
-  line-height: 1.65;
+  font-size: 10.5px;
+  line-height: 1.6;
 }
 
 @media (max-width: 640px) {

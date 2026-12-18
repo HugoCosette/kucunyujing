@@ -44,21 +44,6 @@ const emit = defineEmits(['close'])
 
 <style scoped>
 .sb-modal-layer {
-  --sb-primary: #2f6fed;
-  --sb-primary-dark: #1e58c9;
-  --sb-primary-soft: #eaf2ff;
-  --sb-text: #102844;
-  --sb-muted: #617791;
-  --sb-line: #dbe6f4;
-  --sb-line-strong: #bfd1e8;
-  --sb-soft: #f4f8fd;
-  --sb-surface: #ffffff;
-  --sb-ok: #2d8a64;
-  --sb-ok-bg: #eaf6f0;
-  --sb-warn: #b97514;
-  --sb-warn-bg: #fff5e3;
-  --sb-over: #c94a45;
-  --sb-over-bg: #fdeceb;
   position: fixed;
   inset: 0;
   z-index: 3200;
@@ -66,12 +51,12 @@ const emit = defineEmits(['close'])
 
 .sb-modal-layer.sb-modal-enter-active,
 .sb-modal-layer.sb-modal-leave-active {
-  transition: opacity 0.16s ease;
+  transition: opacity 0.18s ease;
 }
 
 .sb-modal-layer.sb-modal-enter-active .sb-modal,
 .sb-modal-layer.sb-modal-leave-active .sb-modal {
-  transition: transform 0.18s ease;
+  transition: transform 0.18s ease, opacity 0.18s ease;
 }
 
 .sb-modal-layer.sb-modal-enter-from,
@@ -81,14 +66,13 @@ const emit = defineEmits(['close'])
 
 .sb-modal-layer.sb-modal-enter-from .sb-modal,
 .sb-modal-layer.sb-modal-leave-to .sb-modal {
-  transform: translate(-50%, calc(-50% + 10px)) scale(0.99);
+  transform: translate(-50%, -48%);
 }
 
 .sb-modal-mask {
   position: absolute;
   inset: 0;
-  background: rgba(15, 37, 64, 0.36);
-  backdrop-filter: blur(2px);
+  background: rgba(34, 49, 58, 0.36);
 }
 
 .sb-modal {
@@ -97,40 +81,41 @@ const emit = defineEmits(['close'])
   left: 50%;
   display: flex;
   flex-direction: column;
-  width: min(1120px, calc(100vw - 40px));
-  height: min(88vh, 860px);
-  max-height: 88vh;
+  width: min(1040px, calc(100vw - 64px));
+  height: min(760px, calc(100vh - 70px));
+  max-height: calc(100vh - 70px);
   min-height: 440px;
   overflow: hidden;
-  border: 1px solid #cddff7;
-  border-radius: 14px;
-  background: #f4f8fd;
-  box-shadow: 0 22px 64px rgba(15, 43, 80, 0.28);
+  border: 1px solid #96a8b2;
+  border-radius: 8px;
+  background: #fff;
+  box-shadow: 0 26px 60px -24px rgba(28, 49, 61, 0.55);
   transform: translate(-50%, -50%);
 }
 
 .sb-modal-head {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 16px;
   flex: 0 0 auto;
-  padding: 16px 18px 14px;
-  border-bottom: 1px solid var(--sb-line, #dbe6f4);
-  background: #fff;
+  min-height: 60px;
+  padding: 10px 17px;
+  border-bottom: 1px solid var(--sb-line, #aab6be);
+  background: #edf3f5;
 }
 
 .sb-modal-head h3 {
   margin: 0;
-  color: var(--sb-text, #102844);
-  font-size: 18px;
-  font-weight: 700;
+  color: #2d4452;
+  font-size: 16px;
+  font-weight: 600;
 }
 
 .sb-modal-head p {
-  margin: 5px 0 0;
-  color: var(--sb-muted, #617791);
-  font-size: 12px;
+  margin: 3px 0 0;
+  color: var(--sb-muted, #65737c);
+  font-size: 11.5px;
 }
 
 .sb-icon-btn {
@@ -138,21 +123,22 @@ const emit = defineEmits(['close'])
   align-items: center;
   justify-content: center;
   flex: 0 0 auto;
-  width: 30px;
-  height: 30px;
+  width: 29px;
+  height: 29px;
   padding: 0;
-  border: 1px solid var(--sb-line, #dbe6f4);
-  border-radius: 8px;
+  border: 1px solid #bcc9d0;
+  border-radius: 5px;
   background: #fff;
-  color: var(--sb-muted, #617791);
-  font-size: 20px;
+  color: #49606d;
+  font-size: 18px;
   line-height: 1;
   cursor: pointer;
 }
 
 .sb-icon-btn:hover {
-  border-color: var(--sb-primary, #2f6fed);
-  color: var(--sb-primary, #2f6fed);
+  border-color: var(--sb-primary, #3f718d);
+  background: #f8fbfc;
+  color: var(--sb-primary-dark, #315e77);
 }
 
 .sb-modal-body {
@@ -160,5 +146,6 @@ const emit = defineEmits(['close'])
   flex: 1 1 auto;
   min-height: 0;
   overflow: hidden;
+  background: #fff;
 }
 </style>

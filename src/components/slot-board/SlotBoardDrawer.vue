@@ -44,21 +44,6 @@ const emit = defineEmits(['close'])
 
 <style scoped>
 .sb-drawer-layer {
-  --sb-primary: #2f6fed;
-  --sb-primary-dark: #1e58c9;
-  --sb-primary-soft: #eaf2ff;
-  --sb-text: #102844;
-  --sb-muted: #617791;
-  --sb-line: #dbe6f4;
-  --sb-line-strong: #bfd1e8;
-  --sb-soft: #f4f8fd;
-  --sb-surface: #ffffff;
-  --sb-ok: #2d8a64;
-  --sb-ok-bg: #eaf6f0;
-  --sb-warn: #b97514;
-  --sb-warn-bg: #fff5e3;
-  --sb-over: #c94a45;
-  --sb-over-bg: #fdeceb;
   position: fixed;
   inset: 0;
   z-index: 3000;
@@ -87,8 +72,7 @@ const emit = defineEmits(['close'])
 .sb-drawer-mask {
   position: absolute;
   inset: 0;
-  background: rgba(15, 37, 64, 0.32);
-  backdrop-filter: blur(2px);
+  background: rgba(34, 49, 58, 0.36);
 }
 
 .sb-drawer {
@@ -99,9 +83,9 @@ const emit = defineEmits(['close'])
   display: flex;
   flex-direction: column;
   width: min(720px, 96vw);
-  border-left: 1px solid var(--sb-line, #dbe6f4);
-  background: #f4f8fd;
-  box-shadow: -14px 0 36px rgba(15, 43, 80, 0.18);
+  border-left: 1px solid var(--sb-line, #aab6be);
+  background: #fff;
+  box-shadow: -18px 0 42px -24px rgba(35, 54, 65, 0.52);
 }
 
 .sb-drawer-head {
@@ -110,9 +94,10 @@ const emit = defineEmits(['close'])
   justify-content: space-between;
   gap: 14px;
   flex: 0 0 auto;
-  padding: 15px 18px 14px;
-  border-bottom: 1px solid var(--sb-line, #dbe6f4);
-  background: #fff;
+  min-height: 64px;
+  padding: 13px 16px 12px;
+  border-bottom: 1px solid var(--sb-line, #aab6be);
+  background: #edf3f5;
 }
 
 .sb-drawer-heading {
@@ -121,17 +106,17 @@ const emit = defineEmits(['close'])
 
 .sb-drawer-heading h3 {
   margin: 0;
-  color: var(--sb-text, #102844);
-  font-size: 18px;
-  font-weight: 700;
-  line-height: 1.35;
+  color: #2d4452;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.3;
 }
 
 .sb-drawer-heading p {
   margin: 5px 0 0;
-  color: var(--sb-muted, #617791);
-  font-size: 12px;
-  line-height: 1.5;
+  color: var(--sb-muted, #65737c);
+  font-size: 11.5px;
+  line-height: 1.55;
 }
 
 .sb-icon-btn {
@@ -139,21 +124,22 @@ const emit = defineEmits(['close'])
   align-items: center;
   justify-content: center;
   flex: 0 0 auto;
-  width: 30px;
-  height: 30px;
+  width: 29px;
+  height: 29px;
   padding: 0;
-  border: 1px solid var(--sb-line, #dbe6f4);
-  border-radius: 8px;
+  border: 1px solid #bcc9d0;
+  border-radius: 5px;
   background: #fff;
-  color: var(--sb-muted, #617791);
-  font-size: 20px;
+  color: #49606d;
+  font-size: 18px;
   line-height: 1;
   cursor: pointer;
 }
 
 .sb-icon-btn:hover {
-  border-color: var(--sb-primary, #2f6fed);
-  color: var(--sb-primary, #2f6fed);
+  border-color: var(--sb-primary, #3f718d);
+  background: #f8fbfc;
+  color: var(--sb-primary-dark, #315e77);
 }
 
 .sb-drawer-body {
@@ -161,6 +147,7 @@ const emit = defineEmits(['close'])
   min-height: 0;
   overflow: auto;
   overscroll-behavior: contain;
-  padding: 14px 16px 28px;
+  padding: 14px 16px 20px;
+  background: #fff;
 }
 </style>
