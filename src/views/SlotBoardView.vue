@@ -134,8 +134,14 @@ const summaryBar = computed(() =>
   barStyle(summary.value.usedSlots, summary.value.needSlots, totalCapacity.value),
 )
 
-function areaBar(area) {
-  return barStyle(area.usedSlots, area.needSlots, area.capacitySlots)
+function areaUtilWidth(area) {
+  const capacity = Number(area.capacitySlots) || 0
+  if (!(capacity > 0)) return '0%'
+  const utilization = Math.min(
+    1,
+    Math.max(0, (Number(area.totalSlots) || 0) / capacity),
+  )
+  return `${(utilization * 100).toFixed(2)}%`
 }
 
 const areaSummary = computed(() => {
@@ -143,6 +149,30 @@ const areaSummary = computed(() => {
   const tight = areaStats.value.filter((area) => area.status?.key === 'tight').length
   const over = areaStats.value.filter((area) => area.status?.key === 'over').length
   return { total, tight, over }
+})
+
+const areaListRows = computed(() => {
+  const groups = []
+  for (const area of areaStats.value) {
+    const label = area.floorName || area.subWarehouseName || '其他'
+    let group = groups[groups.length - 1]
+    if (!group || group.label !== label) {
+      group = { label, areas: [] }
+      groups.push(group)
+    }
+    group.areas.push(area)
+  }
+  const rows = []
+  for (const group of groups) {
+    group.areas.forEach((area, index) => {
+      rows.push({
+        area,
+        groupLabel: index === 0 ? group.label : '',
+        groupSpan: index === 0 ? group.areas.length : 0,
+      })
+    })
+  }
+  return rows
 })
 
 const capacityScopeText = computed(
@@ -800,16 +830,18 @@ onBeforeUnmount(() => {
               <div class="sb-area-table-wrap">
                 <table class="sb-table sb-area-table" aria-label="库位区域列表">
                   <colgroup>
-                    <col style="width: 15%" />
-                    <col style="width: 25%" />
-                    <col style="width: 12%" />
-                    <col style="width: 12%" />
                     <col style="width: 11%" />
+                    <col style="width: 9%" />
+                    <col style="width: 19%" />
                     <col style="width: 12%" />
+                    <col style="width: 12%" />
+                    <col style="width: 10%" />
                     <col style="width: 13%" />
+                    <col style="width: 14%" />
                   </colgroup>
                   <thead>
                     <tr>
+                      <th>分仓 / 楼层</th>
                       <th>区域</th>
                       <th title="总占 ÷ 区域容量；紧张 ≥ 90%，超仓 > 100%">利用率</th>
                       <th class="sb-num">在仓已占<small>坑</small></th>
@@ -821,51 +853,66 @@ onBeforeUnmount(() => {
                   </thead>
                   <tbody>
                     <tr
-                      v-for="area in areaStats"
-                      :key="area.areaKey || area.areaCode"
+                      v-for="row in areaListRows"
+                      :key="row.area.areaKey || row.area.areaCode"
                       class="is-clickable"
                       tabindex="0"
                       role="button"
-                      :aria-label="`查看区域 ${area.areaCode} 占用明细`"
-                      :title="`${area.areaCode} · ${area.floorName || area.subWarehouseName} · 利用率 ${formatPercent(area.utilization)}`"
-                      @click="openArea(area.areaCode)"
-                      @keydown.enter.prevent="openArea(area.areaCode)"
-                      @keydown.space.prevent="openArea(area.areaCode)"
+                      :aria-label="`查看区域 ${row.area.areaCode} 占用明细`"
+                      :title="`${row.area.areaCode} · ${row.area.floorName || row.area.subWarehouseName} · 利用率 ${formatPercent(row.area.utilization)}`"
+                      @click="openArea(row.area.areaCode)"
+                      @keydown.enter.prevent="openArea(row.area.areaCode)"
+                      @keydown.space.prevent="openArea(row.area.areaCode)"
                     >
+                      <td
+                        v-if="row.groupSpan"
+                        :rowspan="row.groupSpan"
+                        class="sb-area-group"
+                      >
+                        {{ row.groupLabel }}
+                      </td>
                       <td>
-                        <div class="sb-area-name">
-                          <strong>{{ area.areaCode }}</strong>
-                          <span>{{ area.floorName || area.subWarehouseName }}</span>
-                        </div>
+                        <strong class="sb-area-code">{{ row.area.areaCode }}</strong>
                       </td>
                       <td>
                         <div class="sb-area-usage">
-                          <div class="sb-bar" :class="`sb-bar--${statusClass(area.status)}`">
-                            <span class="sb-bar__used" :style="{ width: areaBar(area).used }" />
-                            <span class="sb-bar__need" :style="{ width: areaBar(area).need }" />
+                          <div
+                            class="sb-bar"
+                            :class="`sb-bar--${statusClass(row.area.status)}`"
+                          >
+                            <span
+                              class="sb-bar__used"
+                              :style="{ width: areaUtilWidth(row.area) }"
+                            />
                           </div>
                           <strong
                             class="sb-area-usage__text"
-                            :class="`sb-area-usage__text--${statusClass(area.status)}`"
+                            :class="`sb-area-usage__text--${statusClass(row.area.status)}`"
                           >
-                            {{ formatPercent(area.utilization) }}
+                            {{ formatPercent(row.area.utilization) }}
                           </strong>
                         </div>
                       </td>
-                      <td class="sb-num">{{ formatSlot(area.usedSlots) }}</td>
-                      <td class="sb-num">{{ formatSlot(area.needSlots) }}</td>
-                      <td class="sb-num">{{ formatInt(area.capacitySlots) }}</td>
-                      <td class="sb-num sb-area-remaining" :class="{ 'sb-neg': area.remaining < 0 }">
-                        <template v-if="area.remaining >= 0">
-                          {{ formatSlot(area.remaining) }}
+                      <td class="sb-num">{{ formatSlot(row.area.usedSlots) }}</td>
+                      <td class="sb-num">{{ formatSlot(row.area.needSlots) }}</td>
+                      <td class="sb-num">{{ formatInt(row.area.capacitySlots) }}</td>
+                      <td
+                        class="sb-num sb-area-remaining"
+                        :class="{ 'sb-neg': row.area.remaining < 0 }"
+                      >
+                        <template v-if="row.area.remaining >= 0">
+                          {{ formatSlot(row.area.remaining) }}
                         </template>
                         <template v-else>
-                          超出 {{ formatSlot(Math.abs(area.remaining)) }}
+                          超出 {{ formatSlot(Math.abs(row.area.remaining)) }}
                         </template>
                       </td>
                       <td class="sb-center">
-                        <span class="sb-pill" :class="`sb-pill--${statusClass(area.status)}`">
-                          {{ statusLabel(area.status) }}
+                        <span
+                          class="sb-pill"
+                          :class="`sb-pill--${statusClass(row.area.status)}`"
+                        >
+                          {{ statusLabel(row.area.status) }}
                         </span>
                       </td>
                     </tr>
@@ -2171,7 +2218,7 @@ onBeforeUnmount(() => {
 
 .sb-area-table {
   width: 100%;
-  min-width: 820px;
+  min-width: 900px;
   table-layout: fixed;
   font-size: 12px;
 }
@@ -2197,26 +2244,23 @@ onBeforeUnmount(() => {
   outline-offset: -2px;
 }
 
-.sb-area-name {
-  display: flex;
-  align-items: baseline;
-  gap: 6px;
-  min-width: 0;
-  white-space: nowrap;
+.sb-area-group {
+  color: #4e6782;
+  font-size: 11px;
+  font-weight: 600;
+  vertical-align: top;
+  background: #f8fbfe;
+  border-right: 1px solid var(--sb-line);
 }
 
-.sb-area-name strong {
+.sb-area-code {
   color: var(--sb-text);
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 700;
 }
 
-.sb-area-name span {
-  overflow: hidden;
-  color: var(--sb-muted);
-  font-size: 10.5px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.sb-area-table tbody tr:hover .sb-area-code {
+  color: var(--sb-primary);
 }
 
 .sb-area-usage {
@@ -2227,8 +2271,9 @@ onBeforeUnmount(() => {
 }
 
 .sb-area-usage .sb-bar {
-  flex: 1 1 auto;
-  min-width: 60px;
+  flex: 0 1 160px;
+  max-width: 160px;
+  min-width: 64px;
   height: 7px;
 }
 
