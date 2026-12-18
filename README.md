@@ -73,7 +73,7 @@ npm run build                             # 单机版构建
 npm run build:server                      # 服务端版构建
 ```
 
-CI（`.github/workflows/deploy-pages.yml`）在每次 push 到 `main` 时依次跑：`npm ci` → `npm test` → 三个口径自检 → `npm run build` → 部署 GitHub Pages（单机版）。服务端版按 [deploy/README.md](./deploy/README.md) 单独构建部署。
+CI（`.github/workflows/deploy-pages.yml`）在每次 push 到 `main` 或 `server` 时依次跑：`npm ci` → `npm test` → 三个口径自检 → `npm run build` → 部署 GitHub Pages。两个分支发布到同一个站点，最近一次成功部署会替换站点内容；`server` 分支在 Pages 上也只是本机模式静态前端，不会发布服务端 API、服务器数据库或你的浏览器 IndexedDB 工作区。服务端正式版仍按 [deploy/README.md](./deploy/README.md) 单独构建部署。
 
 ## 数据与隐私
 
@@ -85,6 +85,5 @@ CI（`.github/workflows/deploy-pages.yml`）在每次 push 到 `main` 时依次�
 ## 部署
 
 - **服务端模式（正式形态）**：Nginx 托管 `dist/` + 反代 `/api` 到 `127.0.0.1:3000`，Node 服务使用 SQLite + 数据文件；按 [deploy/README.md](./deploy/README.md) 打包、安装、建账号、升级回滚。
-- **单机模式**：GitHub Pages 项目站点（`base = /kucunyujing/`），由上面的 workflow 自动发布；也可本机 `npm run build` + `npm run preview`。
-
+- **单机模式 / 库位看板预览**：GitHub Pages 项目站点（`base = /kucunyujing/`），由上面的 workflow 自动发布；预览页路径为 `/slot-board-preview`，访客使用自己的浏览器数据。也可本机 `npm run build` + `npm run preview`。
 
