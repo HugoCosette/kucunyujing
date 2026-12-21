@@ -23,7 +23,7 @@ import {
   mergeFlowMaps,
 } from '../../src/slotBoard/realData.js'
 import { simulateSlotBoardRows } from '../../src/slotBoard/simulation.js'
-import { computeGradeTabs, selectScopeRows } from '../../src/slotBoard/engine.js'
+import { computeGradeTabs, filterDetailRows, selectScopeRows } from '../../src/slotBoard/engine.js'
 import { PREVIEW_END_DATE } from '../../src/slotBoard/config.js'
 
 let passed = 0, failed = 0
@@ -416,8 +416,19 @@ ok('TC-H06', '分级 Tab 与筛选按 grade 参数工作', () => {
     { gradeKey: 's', warehouseId: 'GZ' },
     { gradeKey: 'a', warehouseId: 'GZ' },
   ]
-  eq(computeGradeTabs(rows, tiers).map((tab) => tab.label), ['总览', 'S', 'A'])
+  const tabs = computeGradeTabs(rows, tiers)
+  eq(tabs.map((tab) => tab.label), ['总览', 'S', 'A'])
+  eq(tabs.map((tab) => tab.share), [1, 0.5, 0.5])
   eq(selectScopeRows(rows, { grade: 's' }).length, 1)
+})
+
+ok('TC-H08', '红色预警 SKU 搜索只按品名 / 颜色匹配', () => {
+  const rows = [
+    { skuId: 'a', product: '网A', color: '本白', areaCode: 'AB', stockKg: 10 },
+    { skuId: 'b', product: '网B', color: '黑色', areaCode: 'CE', stockKg: 20 },
+  ]
+  eq(filterDetailRows(rows, { search: 'AB' }).length, 0, '不按库位搜索')
+  eq(filterDetailRows(rows, { search: '黑色' }).map((row) => row.skuId), ['b'])
 })
 
 console.log('\n================ TEST SUMMARY ================')

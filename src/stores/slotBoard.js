@@ -76,13 +76,13 @@ export const useSlotBoardStore = defineStore('slot-board', () => {
 
     if (
       board.warehouse &&
-      !next.warehouses.some((item) => item.id === board.warehouse)
+      !next.warehouses.some((item) => item.id === board.warehouse && !item.disabled)
     ) {
       board.warehouse = ''
     }
     if (
       balance.warehouse &&
-      !next.warehouses.some((item) => item.id === balance.warehouse)
+      !next.warehouses.some((item) => item.id === balance.warehouse && !item.disabled)
     ) {
       balance.warehouse = ''
     }

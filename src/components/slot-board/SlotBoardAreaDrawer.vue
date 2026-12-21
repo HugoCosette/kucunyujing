@@ -5,6 +5,7 @@ import {
   formatInt,
   formatPercent,
   formatQty,
+  formatSignedQty,
   formatSlot,
   gradeToneClass,
   statusClass,
@@ -36,6 +37,37 @@ const sortedRows = computed(() => {
       String(first.skuId).localeCompare(String(second.skuId))
     )
   })
+})
+
+const flowRolls = computed(() => {
+  let inflowRolls = 0
+  let outflowRolls = 0
+  for (const row of props.area?.rows ?? []) {
+    inflowRolls += Number(row.inflowRolls) || 0
+    outflowRolls += Number(row.outflowRolls) || 0
+  }
+  return { inflowRolls, outflowRolls }
+})
+
+const uniqueProductCount = computed(() => {
+  const set = new Set()
+  for (const row of props.area?.rows ?? []) {
+    const product = String(row.product ?? '').trim()
+    if (product) set.add(product)
+  }
+  return set.size
+})
+
+const catStats = computed(() => {
+  const map = new Map()
+  for (const row of props.area?.rows ?? []) {
+    const key = String(row.treeCategory ?? '').trim() || '未分类'
+    if (!map.has(key)) map.set(key, { key, stockKg: 0, inRolls: 0 })
+    const item = map.get(key)
+    item.stockKg += Number(row.stockKg) || 0
+    item.inRolls += Number(row.inRolls) || 0
+  }
+  return [...map.values()].sort((first, second) => second.stockKg - first.stockKg)
 })
 
 const safePage = computed(() =>
@@ -88,40 +120,105 @@ function warningClass(row) {
       </span>
     </div>
 
-    <div class="sb-metric-grid sb-metric-grid--four area-drawer__metrics">
-      <div class="sb-metric">
-        <div class="sb-metric__label">区域容量</div>
-        <div class="sb-metric__value">
-          {{ formatInt(area.capacitySlots) }}<small>坑位</small>
+    <div class="area-drawer__metrics">
+      <div class="sb-metric-grid sb-metric-grid--four">
+        <div class="sb-metric">
+          <div class="sb-metric__label">区域容量</div>
+          <div class="sb-metric__value">
+            {{ formatInt(area.capacitySlots) }}<small>坑位</small>
+          </div>
+          <div class="sb-metric__sub">
+            {{ area.floorName || area.subWarehouseName || '—' }}
+          </div>
+        </div>
+        <div class="sb-metric">
+          <div class="sb-metric__label">在仓库存</div>
+          <div class="sb-metric__value">
+            {{ formatQty(area.stockKg) }}<small>公斤</small>
+          </div>
+          <div class="sb-metric__sub">在仓 {{ formatInt(area.inRolls) }} 条</div>
+        </div>
+        <div class="sb-metric">
+          <div class="sb-metric__label">在途库存</div>
+          <div class="sb-metric__value">
+            {{ formatQty(area.transitKg) }}<small>公斤</small>
+          </div>
+          <div class="sb-metric__sub">在途 {{ formatInt(area.trRolls) }} 条</div>
+        </div>
+        <div class="sb-metric">
+          <div class="sb-metric__label">明细行数</div>
+          <div class="sb-metric__value">
+            {{ formatInt(area.rows?.length ?? 0) }}<small>行</small>
+          </div>
+          <div class="sb-metric__sub">{{ formatInt(uniqueProductCount) }} 个品名</div>
         </div>
       </div>
-      <div class="sb-metric">
-        <div class="sb-metric__label">在仓已占</div>
-        <div class="sb-metric__value">
-          {{ formatSlot(area.usedSlots) }}<small>坑</small>
+
+      <div class="sb-metric-grid sb-metric-grid--four">
+        <div class="sb-metric">
+          <div class="sb-metric__label">已占坑位</div>
+          <div class="sb-metric__value">
+            {{ formatSlot(area.usedSlots) }}<small>个</small>
+          </div>
+          <div class="sb-metric__sub">
+            占容量
+            {{ formatPercent((area.usedSlots || 0) / Math.max(1, area.capacitySlots || 1)) }}
+          </div>
         </div>
-        <div class="sb-metric__sub">
-          {{ formatQty(area.stockKg) }} 公斤 · {{ formatInt(area.inRolls) }} 条
+        <div class="sb-metric">
+          <div class="sb-metric__label">预计占坑位</div>
+          <div class="sb-metric__value">
+            {{ formatSlot(area.needSlots) }}<small>个</small>
+          </div>
+          <div class="sb-metric__sub">在途入库后新增</div>
+        </div>
+        <div class="sb-metric">
+          <div class="sb-metric__label">总占坑位</div>
+          <div class="sb-metric__value">
+            {{ formatSlot(area.totalSlots) }}<small>个</small>
+          </div>
+          <div class="sb-metric__sub">占容量 {{ formatPercent(area.utilization) }}</div>
+        </div>
+        <div class="sb-metric">
+          <div class="sb-metric__label">剩余坑位</div>
+          <div class="sb-metric__value" :class="{ 'sb-neg': area.remaining < 0 }">
+            {{ formatSlot(area.remaining) }}<small>个</small>
+          </div>
+          <div class="sb-metric__sub">
+            {{ area.remaining >= 0 ? '可用余量' : '已超出' }}
+          </div>
         </div>
       </div>
-      <div class="sb-metric">
-        <div class="sb-metric__label">在途预计</div>
-        <div class="sb-metric__value">
-          {{ formatSlot(area.needSlots) }}<small>坑</small>
+
+      <div class="sb-metric-grid sb-metric-grid--four">
+        <div class="sb-metric">
+          <div class="sb-metric__label">利用率</div>
+          <div class="sb-metric__value">{{ formatPercent(area.utilization) }}</div>
+          <div class="sb-metric__sub">{{ statusLabel(area.status) }}</div>
         </div>
-        <div class="sb-metric__sub">
-          {{ formatQty(area.transitKg) }} 公斤 · {{ formatInt(area.trRolls) }} 条
+        <div class="sb-metric">
+          <div class="sb-metric__label">流入库存</div>
+          <div class="sb-metric__value">
+            {{ formatInt(area.inflowKg) }}<small>公斤</small>
+          </div>
+          <div class="sb-metric__sub">流入 {{ formatInt(flowRolls.inflowRolls) }} 条</div>
         </div>
-      </div>
-      <div class="sb-metric">
-        <div class="sb-metric__label">区域利用率</div>
-        <div class="sb-metric__value">
-          {{ formatPercent(area.utilization) }}
+        <div class="sb-metric">
+          <div class="sb-metric__label">流出库存</div>
+          <div class="sb-metric__value">
+            {{ formatInt(area.outflowKg) }}<small>公斤</small>
+          </div>
+          <div class="sb-metric__sub">流出 {{ formatInt(flowRolls.outflowRolls) }} 条</div>
         </div>
-        <div class="sb-metric__sub" :class="{ 'sb-neg': area.remaining < 0 }">
-          总占 {{ formatSlot(area.totalSlots) }} 坑 ·
-          {{ area.remaining >= 0 ? '剩余' : '超出' }}
-          {{ formatSlot(Math.abs(area.remaining)) }} 坑
+        <div class="sb-metric">
+          <div class="sb-metric__label">库存变动</div>
+          <div
+            class="sb-metric__value"
+            :class="area.netKg > 0 ? 'sb-pos' : area.netKg < 0 ? 'sb-neg' : ''"
+          >
+            {{ formatSignedQty(area.netKg) }}<small>公斤</small>
+          </div>
+          <div class="sb-metric__sub">流入 − 流出</div>
         </div>
       </div>
     </div>
@@ -148,6 +245,19 @@ function warningClass(row) {
       />
     </div>
 
+    <section v-if="catStats.length" class="sb-drawer-section">
+      <div class="sb-drawer-section__head">
+        <h4 class="sb-drawer-section__title">品类分布</h4>
+        <span class="sb-drawer-section__sub">按树形分类</span>
+      </div>
+      <div class="area-drawer__cats">
+        <span v-for="cat in catStats" :key="cat.key" class="area-drawer__cat">
+          {{ cat.key }} · 在仓 <b>{{ formatQty(cat.stockKg) }}</b> 公斤 /
+          <b>{{ formatInt(cat.inRolls) }}</b> 条
+        </span>
+      </div>
+    </section>
+
     <section class="sb-drawer-section">
       <div class="sb-drawer-section__head">
         <h4 class="sb-drawer-section__title">区域内 SKU</h4>
@@ -165,15 +275,18 @@ function warningClass(row) {
         <div class="sb-table-wrap area-drawer__table">
           <table class="sb-table">
             <colgroup>
-              <col style="width: 124px" />
-              <col style="width: 156px" />
+              <col style="width: 112px" />
+              <col style="width: 128px" />
+              <col style="width: 42px" />
+              <col style="width: 64px" />
               <col style="width: 44px" />
-              <col style="width: 70px" />
               <col style="width: 46px" />
-              <col style="width: 50px" />
-              <col style="width: 68px" />
-              <col style="width: 50px" />
+              <col style="width: 64px" />
               <col style="width: 44px" />
+              <col style="width: 54px" />
+              <col style="width: 54px" />
+              <col style="width: 58px" />
+              <col style="width: 40px" />
             </colgroup>
             <thead>
               <tr>
@@ -182,9 +295,12 @@ function warningClass(row) {
                 <th class="sb-center">分级</th>
                 <th class="sb-num">在仓<small>公斤</small></th>
                 <th class="sb-num">条数</th>
-                <th class="sb-num">已占坑</th>
+                <th class="sb-num">已占</th>
                 <th class="sb-num">在途<small>公斤</small></th>
                 <th class="sb-num">预计占</th>
+                <th class="sb-num">流入</th>
+                <th class="sb-num">流出</th>
+                <th class="sb-num">变动</th>
                 <th class="sb-center area-drawer__detail-col">详情</th>
               </tr>
             </thead>
@@ -242,6 +358,14 @@ function warningClass(row) {
                 <td class="sb-num">{{ formatSlot(row.usedSlots) }}</td>
                 <td class="sb-num">{{ formatQty(row.transitKg) }}</td>
                 <td class="sb-num">{{ formatSlot(row.needSlots) }}</td>
+                <td class="sb-num">{{ formatQty(row.inflowKg) }}</td>
+                <td class="sb-num">{{ formatQty(row.outflowKg) }}</td>
+                <td
+                  class="sb-num"
+                  :class="row.netKg > 0 ? 'sb-pos' : row.netKg < 0 ? 'sb-neg' : ''"
+                >
+                  {{ formatSignedQty(row.netKg) }}
+                </td>
                 <td class="sb-center area-drawer__detail-col">
                   <span class="sb-row-link">查看</span>
                 </td>
@@ -274,7 +398,31 @@ function warningClass(row) {
 }
 
 .area-drawer__metrics {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
   margin-bottom: 10px;
+}
+
+.area-drawer__cats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.area-drawer__cat {
+  padding: 3px 9px;
+  border: 1px solid var(--sb-line-soft);
+  border-radius: 999px;
+  background: #f3f6f7;
+  color: var(--sb-text-2);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.area-drawer__cat b {
+  color: var(--sb-text);
+  font-weight: 600;
 }
 
 .area-drawer__bar {
@@ -288,7 +436,7 @@ function warningClass(row) {
 }
 
 .area-drawer__table .sb-table {
-  min-width: 652px;
+  min-width: 780px;
   table-layout: fixed;
 }
 

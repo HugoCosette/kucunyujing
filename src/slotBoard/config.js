@@ -19,8 +19,9 @@ export const PREVIEW_ROLL_KG_RULES = [
 export const PREVIEW_WAREHOUSES = [
   { id: '', label: '全部库存仓' },
   { id: 'GZ', label: '广州仓' },
-  { id: 'FJ', label: '福建仓' },
-  { id: 'HZ', label: '杭州仓' },
+  // 当前只有广州仓有库位规划与容量数据；福建 / 杭州保留选项但置灰不可选。
+  { id: 'FJ', label: '福建仓', disabled: true },
+  { id: 'HZ', label: '杭州仓', disabled: true },
 ]
 
 const AREA_GROUPS = [

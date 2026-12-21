@@ -343,7 +343,7 @@ function openArea() {
               <th class="num">数量 / 条数</th>
               <th>货架 / 仓位</th>
               <th>首次入库</th>
-              <th>标记</th>
+              <th>盘盈号 / 卷号 / 备注</th>
             </tr>
           </thead>
           <tbody>

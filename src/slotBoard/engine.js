@@ -103,6 +103,8 @@ export function summarizeRows(rows, totalCapacity = PREVIEW_TOTAL_CAPACITY) {
     outflowRolls: 0,
     inflowSlots: 0,
     outflowSlots: 0,
+    deltaRolls: 0,
+    deltaSlots: 0,
     remaining: 0,
     utilization: 0,
     status: statusFor(0),
@@ -127,6 +129,8 @@ export function summarizeRows(rows, totalCapacity = PREVIEW_TOTAL_CAPACITY) {
   summary.totalRolls = summary.inRolls + summary.trRolls
   summary.totalSlots = summary.usedSlots + summary.needSlots
   summary.netKg = summary.inflowKg - summary.outflowKg
+  summary.deltaRolls = summary.inflowRolls - summary.outflowRolls
+  summary.deltaSlots = summary.inflowSlots - summary.outflowSlots
   const capacity = Number(totalCapacity) > 0 ? Number(totalCapacity) : 0
   summary.remaining = capacity - summary.totalSlots
   summary.utilization = capacity > 0 ? summary.totalSlots / capacity : 0
@@ -143,16 +147,25 @@ export function computeGradeTabs(rows, gradeTiers = [], warehouse = '') {
     const key = row.gradeKey || 'ungraded'
     counts.set(key, (counts.get(key) || 0) + 1)
   }
-  const tabs = [{ key: 'ALL', label: '总览', count: scoped.length }]
+  const total = scoped.length
+  const withShare = (tab) => ({
+    ...tab,
+    share: total > 0 ? tab.count / total : 0,
+  })
+  const tabs = [withShare({ key: 'ALL', label: '总览', count: total })]
   for (const tier of gradeTiers ?? []) {
-    tabs.push({
-      key: tier.key,
-      label: tier.label,
-      count: counts.get(tier.key) || 0,
-    })
+    tabs.push(
+      withShare({
+        key: tier.key,
+        label: tier.label,
+        count: counts.get(tier.key) || 0,
+      }),
+    )
   }
   if ((counts.get('ungraded') || 0) > 0) {
-    tabs.push({ key: 'ungraded', label: '未分级', count: counts.get('ungraded') || 0 })
+    tabs.push(
+      withShare({ key: 'ungraded', label: '未分级', count: counts.get('ungraded') || 0 }),
+    )
   }
   return tabs
 }
@@ -205,16 +218,8 @@ export function computeAreaStats(
 }
 
 function rowSearchText(row) {
-  return [
-    row.product,
-    row.color,
-    row.areaCode,
-    row.floorName,
-    row.warehouseName,
-    row.treeCategory,
-    row.modeLabel,
-    row.gradeLabel,
-  ]
+  // 结存搜索按品名 / 颜色 / 库位（区域、楼层、仓库）匹配。
+  return [row.product, row.color, row.areaCode, row.floorName, row.warehouseName]
     .filter(Boolean)
     .join(' ')
     .toLowerCase()
@@ -228,7 +233,10 @@ export function filterDetailRows(
   const filtered = (rows ?? []).filter((row) => {
     if (area && row.areaCode !== area) return false
     if (warn === 'warn' && !isReplenishWarning(row)) return false
-    if (query && !rowSearchText(row).includes(query)) return false
+    // 与原型一致：搜索只按品名 / 颜色匹配，不扩大到库位、分级、品类等字段。
+    if (query && !`${row.product ?? ''} ${row.color ?? ''}`.toLowerCase().includes(query)) {
+      return false
+    }
     return true
   })
   return filtered.sort((first, second) => {

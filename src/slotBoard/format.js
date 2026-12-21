@@ -60,6 +60,14 @@ export function formatSignedQty(value) {
   return `${number > 0 ? '+' : '-'}${formatQty(Math.abs(number))}`
 }
 
+export function formatSignedSlot(value) {
+  const number = rawNumber(value)
+  if (number === null) return '—'
+  const rounded = Number(number.toFixed(1))
+  if (Math.abs(rounded) < 0.05) return '0'
+  return `${rounded > 0 ? '+' : '-'}${formatSlot(Math.abs(rounded))}`
+}
+
 export function formatShortDate(value) {
   const text = String(value ?? '').trim()
   const matched = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text)
