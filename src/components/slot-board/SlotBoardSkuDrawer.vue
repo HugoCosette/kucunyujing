@@ -211,7 +211,7 @@ function openArea() {
             {{ formatQty(row.transitKg) }} <small>公斤</small>
           </strong>
           <span class="sku-stat__sub" title="在途公斤来自现有系统，条数按每条公斤数估算">
-            {{ formatInt(row.trRolls) }} 条 · 预计 {{ formatSlot(row.needSlots) }} 坑
+            {{ formatInt(row.trRolls) }} 条 · 在途占坑 {{ formatSlot(row.needSlots) }} 坑
           </span>
         </div>
         <div class="sku-stat">
@@ -244,7 +244,7 @@ function openArea() {
       <div class="sku-location">
         <span>
           {{ row.warehouseName || '—' }} ·
-          {{ row.floorName || row.subWarehouseName || '—' }}
+          {{ row.subWarehouseName || '—' }}
         </span>
         <span v-if="areaStat">
           区域利用率 <b>{{ formatPercent(areaStat.utilization) }}</b>

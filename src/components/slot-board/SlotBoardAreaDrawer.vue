@@ -128,7 +128,7 @@ function warningClass(row) {
             {{ formatInt(area.capacitySlots) }}<small>坑位</small>
           </div>
           <div class="sb-metric__sub">
-            {{ area.floorName || area.subWarehouseName || '—' }}
+            {{ area.subWarehouseName || '—' }}
           </div>
         </div>
         <div class="sb-metric">
@@ -156,7 +156,7 @@ function warningClass(row) {
 
       <div class="sb-metric-grid sb-metric-grid--four">
         <div class="sb-metric">
-          <div class="sb-metric__label">已占坑位</div>
+          <div class="sb-metric__label">在仓占坑位</div>
           <div class="sb-metric__value">
             {{ formatSlot(area.usedSlots) }}<small>个</small>
           </div>
@@ -166,7 +166,7 @@ function warningClass(row) {
           </div>
         </div>
         <div class="sb-metric">
-          <div class="sb-metric__label">预计占坑位</div>
+          <div class="sb-metric__label">在途占坑位</div>
           <div class="sb-metric__value">
             {{ formatSlot(area.needSlots) }}<small>个</small>
           </div>
@@ -226,7 +226,7 @@ function warningClass(row) {
     <div
       class="sb-bar area-drawer__bar"
       :class="`sb-bar--${statusClass(area.status)}`"
-      title="在仓已占 / 在途预计 / 可用坑位"
+      title="在仓占坑 / 在途占坑 / 可用坑位"
     >
       <span
         class="sb-bar__used"
@@ -275,17 +275,17 @@ function warningClass(row) {
         <div class="sb-table-wrap area-drawer__table">
           <table class="sb-table">
             <colgroup>
-              <col style="width: 112px" />
-              <col style="width: 128px" />
+              <col style="width: 104px" />
+              <col style="width: 116px" />
               <col style="width: 42px" />
               <col style="width: 64px" />
               <col style="width: 44px" />
-              <col style="width: 46px" />
+              <col style="width: 60px" />
               <col style="width: 64px" />
-              <col style="width: 44px" />
+              <col style="width: 60px" />
               <col style="width: 54px" />
               <col style="width: 54px" />
-              <col style="width: 58px" />
+              <col style="width: 54px" />
               <col style="width: 40px" />
             </colgroup>
             <thead>
@@ -295,9 +295,9 @@ function warningClass(row) {
                 <th class="sb-center">分级</th>
                 <th class="sb-num">在仓<small>公斤</small></th>
                 <th class="sb-num">条数</th>
-                <th class="sb-num">已占</th>
+                <th class="sb-num">在仓占坑</th>
                 <th class="sb-num">在途<small>公斤</small></th>
-                <th class="sb-num">预计占</th>
+                <th class="sb-num">在途占坑</th>
                 <th class="sb-num">流入</th>
                 <th class="sb-num">流出</th>
                 <th class="sb-num">变动</th>
@@ -462,9 +462,14 @@ function warningClass(row) {
 }
 
 .area-drawer__pager {
+  display: flex;
+  justify-content: flex-end;
+  width: 100%;
+  padding: 7px 11px;
   border: 1px solid var(--sb-line);
   border-top: 0;
   border-radius: 0 0 5px 5px;
+  background: var(--sb-soft);
 }
 
 .area-drawer__product {

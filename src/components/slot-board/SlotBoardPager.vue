@@ -27,100 +27,67 @@ function go(page) {
 
 <template>
   <div v-if="total > 0" class="sb-pager">
+    <button
+      type="button"
+      class="sb-pager__btn"
+      :disabled="currentPage <= 1"
+      aria-label="上一页"
+      @click="go(currentPage - 1)"
+    >
+      ‹
+    </button>
     <span class="sb-pager__info">
-      第 {{ from.toLocaleString('zh-CN') }}–{{ to.toLocaleString('zh-CN') }} 行，共
-      {{ total.toLocaleString('zh-CN') }} 行
+      {{ from.toLocaleString('zh-CN') }}–{{ to.toLocaleString('zh-CN') }} /
+      {{ total.toLocaleString('zh-CN') }}
     </span>
-    <div class="sb-pager__controls">
-      <button
-        type="button"
-        class="sb-pager__btn"
-        :disabled="currentPage <= 1"
-        @click="go(1)"
-      >
-        首页
-      </button>
-      <button
-        type="button"
-        class="sb-pager__btn"
-        :disabled="currentPage <= 1"
-        @click="go(currentPage - 1)"
-      >
-        上一页
-      </button>
-      <span class="sb-pager__page">第 {{ currentPage }} / {{ pageCount }} 页</span>
-      <button
-        type="button"
-        class="sb-pager__btn"
-        :disabled="currentPage >= pageCount"
-        @click="go(currentPage + 1)"
-      >
-        下一页
-      </button>
-      <button
-        type="button"
-        class="sb-pager__btn"
-        :disabled="currentPage >= pageCount"
-        @click="go(pageCount)"
-      >
-        末页
-      </button>
-    </div>
+    <button
+      type="button"
+      class="sb-pager__btn"
+      :disabled="currentPage >= pageCount"
+      aria-label="下一页"
+      @click="go(currentPage + 1)"
+    >
+      ›
+    </button>
   </div>
 </template>
 
 <style scoped>
 .sb-pager {
-  display: flex;
-  flex-wrap: wrap;
+  display: inline-flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px 14px;
-  padding: 7px 11px;
-  border-top: 1px solid var(--sb-line, #aab6be);
-  background: var(--sb-soft, #f3f6f7);
+  gap: 6px;
   color: var(--sb-muted, #65737c);
   font-size: 11.5px;
 }
 
-.sb-pager__info,
-.sb-pager__page {
+.sb-pager__info {
+  padding: 0 2px;
   font-variant-numeric: tabular-nums;
-}
-
-.sb-pager__controls {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
+  white-space: nowrap;
 }
 
 .sb-pager__btn {
+  width: 24px;
   height: 24px;
-  padding: 0 8px;
+  padding: 0;
   border: 1px solid var(--sb-line, #aab6be);
   border-radius: 3px;
-  background: var(--sb-surface, #fcfdfd);
-  color: var(--sb-text, #2f3b43);
+  background: var(--sb-card, #fcfdfd);
+  color: var(--sb-text-2, #55656f);
   font: inherit;
-  font-size: 11.5px;
+  font-size: 15px;
+  line-height: 1;
   cursor: pointer;
 }
 
 .sb-pager__btn:hover:not(:disabled) {
   border-color: var(--sb-primary, #3f718d);
-  background: #f8fbfc;
   color: var(--sb-primary-dark, #315e77);
 }
 
 .sb-pager__btn:disabled {
-  opacity: 0.42;
-  cursor: not-allowed;
-}
-
-.sb-pager__page {
-  min-width: 86px;
-  padding: 0 4px;
-  color: var(--sb-text, #2f3b43);
-  text-align: center;
+  opacity: 0.45;
+  cursor: default;
 }
 </style>

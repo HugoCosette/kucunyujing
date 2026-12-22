@@ -80,14 +80,14 @@ function openArea(areaCode) {
           <div class="sb-metric__sub">{{ totals.areaCount }} 个区域</div>
         </div>
         <div class="sb-metric">
-          <div class="sb-metric__label">在仓已占</div>
+          <div class="sb-metric__label">在仓占坑</div>
           <div class="sb-metric__value">
             {{ formatSlot(totals.usedSlots) }}<small>坑</small>
           </div>
           <div class="sb-metric__sub">{{ formatInt(totals.inRolls) }} 条 · {{ formatInt(totals.stockKg) }} 公斤</div>
         </div>
         <div class="sb-metric">
-          <div class="sb-metric__label">在途预计</div>
+          <div class="sb-metric__label">在途占坑</div>
           <div class="sb-metric__value">
             {{ formatSlot(totals.needSlots) }}<small>坑</small>
           </div>
@@ -130,11 +130,11 @@ function openArea(areaCode) {
         <table class="sb-table">
           <thead>
             <tr>
-              <th>分仓 / 楼层</th>
+              <th>分仓</th>
               <th>区域</th>
               <th class="sb-num">容量<small>坑位</small></th>
-              <th class="sb-num">在仓已占</th>
-              <th class="sb-num">在途预计</th>
+              <th class="sb-num">在仓占坑</th>
+              <th class="sb-num">在途占坑</th>
               <th class="sb-num">总占</th>
               <th class="sb-num">剩余</th>
               <th class="sb-num">利用率</th>
@@ -153,7 +153,7 @@ function openArea(areaCode) {
               @keydown.enter.prevent="openArea(area.areaCode)"
               @keydown.space.prevent="openArea(area.areaCode)"
             >
-              <td>{{ area.floorName || area.subWarehouseName || '—' }}</td>
+              <td>{{ area.subWarehouseName || '—' }}</td>
               <td>
                 <strong>{{ area.areaCode }}</strong>
                 <span v-if="area.aliases?.length" class="sb-muted capacity-drawer__alias">

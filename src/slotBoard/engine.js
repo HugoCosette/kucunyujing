@@ -218,7 +218,7 @@ export function computeAreaStats(
 }
 
 function rowSearchText(row) {
-  // 结存搜索按品名 / 颜色 / 库位（区域、楼层、仓库）匹配。
+  // 结存搜索按品名 / 颜色 / 库位（区域、分仓、仓库）匹配。
   return [row.product, row.color, row.areaCode, row.floorName, row.warehouseName]
     .filter(Boolean)
     .join(' ')

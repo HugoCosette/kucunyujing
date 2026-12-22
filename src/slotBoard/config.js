@@ -51,19 +51,11 @@ const AREA_GROUPS = [
   {
     subWarehouseId: 'W3',
     subWarehouseName: '3号仓',
-    levelLabel: '一层',
-    groupKey: 'W3F1',
+    levelLabel: '',
+    groupKey: 'W3',
     areas: [
       ['3A', 563],
       ['3B', 625],
-    ],
-  },
-  {
-    subWarehouseId: 'W3',
-    subWarehouseName: '3号仓',
-    levelLabel: '二层',
-    groupKey: 'W3F2',
-    areas: [
       ['3C', 563],
       ['3E', 625],
     ],

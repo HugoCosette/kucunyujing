@@ -203,7 +203,7 @@ function handleScroll() {
               <td>{{ stockRollsSourceText }}。负条数按 0 折算并标记异常；当前按模拟估算 {{ rollsPerSlot }} 条 / 坑折算。</td>
             </tr>
             <tr>
-              <td>在途条数、已占坑 / 预计占</td>
+              <td>在途条数、在仓占坑 / 在途占坑</td>
               <td><span class="sb-badge sb-badge--sim">模拟</span></td>
               <td>{{ ruleSummary }}；在途条数按每条公斤数估算，再按模拟估算 {{ rollsPerSlot }} 条 / 坑折算。</td>
             </tr>
@@ -264,11 +264,11 @@ function handleScroll() {
             <code>max(1, floor(库存公斤 ÷ 每条公斤数))</code> 估算，否则为 0。
           </li>
           <li><b>在途条数：</b>在途公斤大于 0 时按同一规则估算。</li>
-          <li><b>折合坑位：</b>已占坑 = 在仓条数 ÷ 每坑位条数；预计占 = 在途条数 ÷ 每坑位条数；行级允许小数。</li>
-          <li><b>区域总占：</b>区域内所有 SKU 的已占坑 + 预计占；剩余 = 区域容量 − 总占。</li>
+          <li><b>折合坑位：</b>在仓占坑 = 在仓条数 ÷ 每坑位条数；在途占坑 = 在途条数 ÷ 每坑位条数；行级允许小数。</li>
+          <li><b>区域总占：</b>区域内所有 SKU 的在仓占坑 + 在途占坑；剩余 = 区域容量 − 总占。</li>
           <li>
             <b>利用率与状态：</b>选“总览”时是已占 ÷ 全仓容量；选某个分级时是该分级占全仓容量。
-            区域列表始终是该分级在本区域已占 ÷ 本区域容量；{{ thresholdText }}。
+            区域列表始终是该分级在本区域已占 ÷ 本区域容量，按 正常 / 紧张 / 超仓 显示状态并铺整行底色；{{ thresholdText }}。
           </li>
         </ul>
         <p class="spec-callout">
@@ -292,14 +292,14 @@ function handleScroll() {
           <li><b>净变动：</b>{{ outboundFlowReal ? '模拟流入 − 实际流出' : '模拟流入 − 模拟流出' }}，表示区间内流量差，不替代库存快照期末余额。</li>
         </ul>
         <p class="spec-callout">
-          切换流量区间只改变流入、流出和净变动；库存快照、条数、已占 / 预计坑位、区域容量、SPU 分级、预警和评分都不随区间变化。
+          切换流量区间只改变流入、流出和净变动；库存快照、条数、在仓占坑 / 在途占坑、区域容量、SPU 分级、预警和评分都不随区间变化。
         </p>
       </section>
 
       <section id="spec-stock" class="spec-section">
-        <h4>5. 分级 Tab、预警与评分</h4>
+        <h4>5. 分级筛选、预警与评分</h4>
         <ul class="spec-list">
-          <li><b>分级 Tab：</b>顶部 Tab 展示现有 SPU 分级（{{ gradeSummary }}），按整个品名的月均条数合计判定；备货模式在 SKU 抽屉里单独展示。</li>
+          <li><b>分级筛选：</b>筛选条用单选下拉展示现有 SPU 分级（{{ gradeSummary }}），按整个品名的月均条数合计判定；备货模式在 SKU 抽屉里单独展示。</li>
           <li><b>红色预警 SKU：</b>下方备货明细只列主面板红色预警（紧急补货）的 SKU，常规补货不列入；上方仓容和区域列表仍按当前分级的全部 SKU 统计。</li>
           <li><b>建议需安排：</b>沿用现有补到正常库存差额的口径，不按演示原型另算 <code>plan − (库存 + 在途)</code>。</li>
           <li><b>评分：</b>沿用现有健康度评分与按量模式的 2 项判定；专属品、订单货、不参与模式按现有显示规则保留。</li>
@@ -320,10 +320,11 @@ function handleScroll() {
       <section id="spec-scope" class="spec-section">
         <h4>7. 筛选范围</h4>
         <ul class="spec-list">
-          <li><b>分级 Tab、库存仓、流量区间</b>作用于整个库位总览：KPI、区域表和分级范围内的红色预警 SKU 同步重算。</li>
-          <li><b>分级 Tab：</b>每个 Tab 显示当前库存仓范围内该分级的行数与占比（<code>N 行 · X%</code>）。</li>
+          <li><b>分级下拉、库存仓、流量区间</b>作用于整个库位总览：KPI、区域表和分级范围内的红色预警 SKU 同步重算。</li>
+          <li><b>分级下拉：</b>每个选项显示当前库存仓范围内该分级的行数与占比（<code>N 行 · X%</code>）。</li>
           <li><b>搜索、库位筛选</b>只过滤下方红色预警 SKU，不改变上方 KPI 和区域表；搜索只匹配品名 / 颜色并提供联想下拉（最多 8 条），库位筛选按区域过滤。</li>
-          <li><b>库存总览 / 库存变动：</b>库存总览按总览 / 在仓 / 在途三组展示库存、条数、坑位与剩余坑位；库存变动按变动 / 流入 / 流出三组展示库存、条数、坑位，变动 = 流入 − 流出。</li>
+          <li><b>红色预警 SKU 列：</b>支持「完整 / 精简」切换；精简只合并品名 + 颜色并隐藏占坑列，不改筛选与合计口径。</li>
+          <li><b>库存总览 / 库存变动：</b>库存总览按在仓 / 在途 / 合计三行展示库存、条数、占坑与剩余坑位；库存变动按流入 / 流出 / 变动三行展示库存、条数、坑位，变动 = 流入 − 流出。</li>
           <li><b>库存结存</b>是第二个视图，有自己的库存仓、品名、颜色、显示方式与搜索条件，切换视图互不影响。</li>
           <li><b>库位余量</b>在红色预警 SKU 中按当前全仓区域口径重复展示；合计行按涉及区域去重汇总。</li>
         </ul>
@@ -343,7 +344,7 @@ function handleScroll() {
         <table class="spec-table spec-table--compact">
           <thead>
             <tr>
-              <th>分仓 / 楼层</th>
+              <th>分仓</th>
               <th>区域编码</th>
               <th>别名</th>
               <th class="sb-num">容量坑位</th>
@@ -351,7 +352,7 @@ function handleScroll() {
           </thead>
           <tbody>
             <tr v-for="area in areaPlan" :key="area.areaKey || area.areaCode">
-              <td>{{ area.floorName || area.subWarehouseName }}</td>
+              <td>{{ area.subWarehouseName }}</td>
               <td><strong>{{ area.areaCode }}</strong></td>
               <td>{{ area.aliases?.length ? area.aliases.join('、') : '—' }}</td>
               <td class="sb-num">{{ formatInt(area.capacitySlots) }}</td>

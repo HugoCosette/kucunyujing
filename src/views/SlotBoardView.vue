@@ -78,6 +78,7 @@ const contentRef = ref(null)
 const dateFromInput = ref(null)
 const dateToInput = ref(null)
 const detailPage = ref(1)
+const compactDetail = ref(false)
 const balancePage = ref(1)
 const specVisible = ref(false)
 const showSuggest = ref(false)
@@ -167,111 +168,71 @@ function signedTone(value) {
   return ''
 }
 
-// 库存总览：与原型一致，3 组 × 4 指标（总览 / 在仓 / 在途）。
-const overviewGroups = computed(() => {
+function signedClass(value) {
+  const tone = signedTone(value)
+  return tone ? `sb-${tone}` : ''
+}
+
+// 库存总览：在仓 / 在途 / 合计三行，列头只写一次（库存、条数、占坑、剩余坑位）。
+const overviewRows = computed(() => {
   const s = summary.value
   const capacity = Number(totalCapacity.value) || 0
-  const remainingTotal = capacity - s.totalSlots
   const remainingStock = capacity - s.usedSlots
   return [
-    [
-      { label: '总库存', value: formatInt(s.totalStockKg), unit: '公斤', key: true },
-      { label: '总条数', value: formatInt(s.totalRolls), unit: '条' },
-      { label: '总坑位', value: formatSlot(s.totalSlots), unit: '个' },
-      {
-        label: '剩余坑位',
-        value: formatSlot(remainingTotal),
-        unit: '个',
-        tone: remainingTotal < 0 ? 'neg' : '',
-        sub: '总占后',
-        title: `全仓容量 ${formatInt(capacity)} 坑 − 总占 ${formatSlot(s.totalSlots)}`,
-      },
-    ],
-    [
-      { label: '在仓库存', value: formatInt(s.stockKg), unit: '公斤' },
-      {
-        label: '在仓条数',
-        value: formatInt(s.inRolls),
-        unit: '条',
-        sub: stockRollsReal.value ? '实际' : '估算',
-        title: stockRollsReal.value ? '来自库存结存表的库存条数' : '按公斤估算',
-      },
-      { label: '已占坑位', value: formatSlot(s.usedSlots), unit: '个' },
-      {
-        label: '剩余坑位',
-        value: formatSlot(remainingStock),
-        unit: '个',
-        tone: remainingStock < 0 ? 'neg' : '',
-        sub: '在仓已占后',
-        title: `全仓容量 ${formatInt(capacity)} 坑 − 已占 ${formatSlot(s.usedSlots)}`,
-      },
-    ],
-    [
-      { label: '在途库存', value: formatInt(s.transitKg), unit: '公斤' },
-      {
-        label: '在途条数',
-        value: formatInt(s.trRolls),
-        unit: '条',
-        sub: '估算',
-        title: '在途条数按每条公斤数估算；在途公斤来自现有系统',
-      },
-      { label: '预计占坑', value: formatSlot(s.needSlots), unit: '个' },
-      {
-        label: '剩余坑位（预计后）',
-        value: formatSlot(remainingTotal),
-        unit: '个',
-        tone: remainingTotal < 0 ? 'neg' : '',
-        sub: '在途入库后',
-        title: `全仓容量 ${formatInt(capacity)} 坑 − 已占 − 预计占`,
-      },
-    ],
+    {
+      label: '在仓',
+      stock: formatInt(s.stockKg),
+      rolls: formatInt(s.inRolls),
+      slots: formatSlot(s.usedSlots),
+      remain: formatSlot(remainingStock),
+      remainNeg: remainingStock < 0,
+    },
+    {
+      label: '在途',
+      stock: formatInt(s.transitKg),
+      rolls: formatInt(s.trRolls),
+      slots: formatSlot(s.needSlots),
+      remain: '—',
+      remainNeg: false,
+    },
+    {
+      label: '合计',
+      stock: formatInt(s.totalStockKg),
+      rolls: formatInt(s.totalRolls),
+      slots: formatSlot(s.totalSlots),
+      remain: formatSlot(s.remaining),
+      remainNeg: s.remaining < 0,
+      total: true,
+    },
   ]
 })
 
-// 库存变动：与原型一致，3 组 × 3 指标（变动 / 流入 / 流出）。
-const flowGroups = computed(() => {
+// 库存变动：流入 / 流出 / 变动三行，列头只写一次（库存、条数、坑位）。
+const flowRows = computed(() => {
   const s = summary.value
   return [
-    [
-      {
-        label: '库存变动',
-        value: formatSignedQty(s.netKg),
-        unit: '公斤',
-        key: true,
-        tone: signedTone(s.netKg),
-        sub: '流入 − 流出',
-      },
-      {
-        label: '条数变动',
-        value: formatSignedInt(s.deltaRolls),
-        unit: '条',
-        tone: signedTone(s.deltaRolls),
-      },
-      {
-        label: '坑位变动',
-        value: formatSignedSlot(s.deltaSlots),
-        unit: '个',
-        tone: signedTone(s.deltaSlots),
-      },
-    ],
-    [
-      { label: '流入库存', value: formatInt(s.inflowKg), unit: '公斤', sub: '模拟入库' },
-      { label: '流入条数', value: formatInt(s.inflowRolls), unit: '条' },
-      { label: '流入坑位', value: formatSlot(s.inflowSlots), unit: '个' },
-    ],
-    [
-      {
-        label: '流出库存',
-        value: formatInt(s.outflowKg),
-        unit: '公斤',
-        sub: outboundFlowReal.value ? '实际出库' : '模拟出库',
-        title: outboundFlowReal.value
-          ? '来自销售明细湖：销售单、销售出库、加工出库'
-          : '销售明细湖未覆盖所选截止日，当前退回模拟出库',
-      },
-      { label: '流出条数', value: formatInt(s.outflowRolls), unit: '条' },
-      { label: '流出坑位', value: formatSlot(s.outflowSlots), unit: '个' },
-    ],
+    {
+      label: '流入',
+      stock: formatQty(s.inflowKg),
+      rolls: formatInt(s.inflowRolls),
+      slots: formatSlot(s.inflowSlots),
+    },
+    {
+      label: '流出',
+      stock: formatQty(s.outflowKg),
+      rolls: formatInt(s.outflowRolls),
+      slots: formatSlot(s.outflowSlots),
+    },
+    {
+      label: '变动',
+      total: true,
+      stock: formatSignedQty(s.netKg),
+      rolls: formatSignedInt(s.deltaRolls),
+      slots: formatSignedSlot(s.deltaSlots),
+      stockTone: signedClass(s.netKg),
+      rollsTone: signedClass(s.deltaRolls),
+      slotsTone: signedClass(s.deltaSlots),
+    },
   ]
 })
 
@@ -321,32 +282,42 @@ const summaryBar = computed(() =>
   barStyle(summary.value.usedSlots, summary.value.needSlots, totalCapacity.value),
 )
 
-function areaUtilWidth(area) {
-  const capacity = Number(area.capacitySlots) || 0
-  if (!(capacity > 0)) return '0%'
-  const utilization = Math.min(
-    1,
-    Math.max(0, (Number(area.totalSlots) || 0) / capacity),
-  )
-  return `${(utilization * 100).toFixed(2)}%`
+function areaFillStyle(area) {
+  const capacity = Math.max(1, Number(area.capacitySlots) || 0)
+  const used = Number(area.usedSlots) || 0
+  const total = used + (Number(area.needSlots) || 0)
+  const scale = Math.max(capacity, total)
+  const usedEnd = 10 + (used / scale) * 90
+  const totalEnd = Math.min(100, 10 + (total / scale) * 90)
+  return {
+    '--sb-fill-used-end': `${usedEnd.toFixed(2)}%`,
+    '--sb-fill-total-end': `${totalEnd.toFixed(2)}%`,
+  }
 }
 
 const areaSummary = computed(() => {
-  const total = areaStats.value.length
-  const tight = areaStats.value.filter((area) => area.status?.key === 'tight').length
-  const over = areaStats.value.filter((area) => area.status?.key === 'over').length
-  return { total, tight, over }
+  let ok = 0
+  let tight = 0
+  let over = 0
+  for (const area of areaStats.value) {
+    const key = area.status?.key
+    if (key === 'over') over += 1
+    else if (key === 'tight') tight += 1
+    else ok += 1
+  }
+  return { total: areaStats.value.length, ok, tight, over }
 })
 
 const areaListRows = computed(() => {
   const groups = []
   for (const area of areaStats.value) {
-    const label = area.floorName || area.subWarehouseName || '其他'
+    const label = area.subWarehouseName || '其他分仓'
     let group = groups[groups.length - 1]
     if (!group || group.label !== label) {
-      group = { label, areas: [] }
+      group = { label, capacitySlots: 0, areas: [] }
       groups.push(group)
     }
+    group.capacitySlots += Number(area.capacitySlots) || 0
     group.areas.push(area)
   }
   const rows = []
@@ -356,6 +327,7 @@ const areaListRows = computed(() => {
         area,
         groupLabel: index === 0 ? group.label : '',
         groupSpan: index === 0 ? group.areas.length : 0,
+        groupCapacity: index === 0 ? group.capacitySlots : 0,
       })
     })
   }
@@ -420,7 +392,7 @@ const balanceCountText = computed(() => {
   if (current.mode === 'batch') {
     return `${formatInt(current.sourceCount)} SKU · ${formatInt(current.summary?.count ?? 0)} 批`
   }
-  return `共 ${formatInt(current.totalCount)} 条 · 显示 ${formatInt(current.sourceCount)} 行`
+  return `共 ${formatInt(current.totalCount)} 条`
 })
 
 const balanceHasWarehouseData = computed(() => {
@@ -519,7 +491,7 @@ const drawerTitle = computed(() => {
 
 const drawerSubtitle = computed(() => {
   if (drawerType.value === 'area' && activeArea.value) {
-    return `${activeArea.value.warehouseName || '库存仓'} · ${activeArea.value.floorName || activeArea.value.subWarehouseName || '区域'}`
+    return `${activeArea.value.warehouseName || '库存仓'} · ${activeArea.value.subWarehouseName || '区域'}`
   }
   if (drawerType.value === 'capacity') {
     return `${currentBoardWarehouseLabel.value} · ${activeAreaPlan.value.length} 个区域 · 总容量 ${formatInt(totalCapacity.value)} 坑位`
@@ -557,6 +529,12 @@ function handleDateChange(which, event) {
 function restoreFullRange() {
   store.setBoardDateRange(meta.value?.rangeStart, meta.value?.rangeEnd)
   nextTick(syncDateInputs)
+}
+
+function gradeOptionLabel(tab) {
+  const parts = [tab.label, `${formatInt(tab.count)} 行`]
+  if (tab.key !== 'ALL') parts.push(formatPercent(tab.share))
+  return parts.join(' · ')
 }
 
 function selectGrade(key) {
@@ -808,25 +786,19 @@ onBeforeUnmount(() => {
       >
         <div class="sb-filter-sticky">
           <div class="sb-filter-bar">
-            <span class="sb-filter-caption">分级</span>
-            <div class="sb-mode-tabs" role="group" aria-label="SPU 分级筛选">
-              <button
-                v-for="tab in gradeTabs"
-                :key="tab.key"
-                type="button"
-                class="sb-mode-tab"
-                :class="{ 'is-active': board.grade === tab.key }"
-                :aria-pressed="board.grade === tab.key"
-                @click="selectGrade(tab.key)"
+            <label class="sb-filter-field">
+              <span>分级</span>
+              <select
+                class="sb-select sb-grade-select"
+                :value="board.grade"
+                aria-label="分级筛选（单选）"
+                @change="selectGrade($event.target.value)"
               >
-                {{ tab.label }}
-                <span class="sb-mode-tab__meta">
-                  {{ formatInt(tab.count) }} 行 · {{ formatPercent(tab.share) }}
-                </span>
-              </button>
-            </div>
-
-            <span class="sb-filter-spacer" />
+                <option v-for="tab in gradeTabs" :key="tab.key" :value="tab.key">
+                  {{ gradeOptionLabel(tab) }}
+                </option>
+              </select>
+            </label>
 
             <label class="sb-filter-field">
               <span>库存仓</span>
@@ -846,6 +818,8 @@ onBeforeUnmount(() => {
                 </option>
               </select>
             </label>
+
+            <span class="sb-filter-spacer" />
 
             <div class="sb-filter-field">
               <span>流量区间</span>
@@ -878,7 +852,12 @@ onBeforeUnmount(() => {
               >
                 恢复全区间
               </button>
-              <span class="sb-tip">仅影响流入 / 流出</span>
+              <span
+                class="sb-help"
+                title="流量区间只影响流入 / 流出 / 变动，不影响库存、条数、坑位、容量、分级、预警与评分"
+              >
+                ?
+              </span>
             </div>
           </div>
         </div>
@@ -898,127 +877,119 @@ onBeforeUnmount(() => {
 
         <template v-else>
           <section class="sb-kpi-row" aria-label="库位总览指标">
-            <div class="sb-card sb-kpi-card sb-kpi-card--overview">
+            <article class="sb-card sb-kpi-card sb-kpi-card--overview">
               <div class="sb-kpi-head">
                 <h2 class="sb-card-title">
                   {{ board.grade === 'ALL' ? '库存总览' : `${scopeGradeLabel} 库存总览` }}
                 </h2>
-                <span class="sb-card-sub">
-                  总占 = 在仓已占 + 在途预计占 · 按模拟估算 {{ rollsPerSlot }} 条 / 坑折算
-                </span>
                 <span
-                  class="sb-pill sb-kpi-status"
-                  :class="`sb-pill--${statusClass(summary.status)}`"
+                  class="sb-help"
+                  :title="`总占 = 在仓占坑 + 在途占坑。每坑条数按全仓反推估算（${rollsPerSlot} 条 / 坑），待重坑率数据接入后替换；${thresholdText}。`"
                 >
-                  {{ board.grade === 'ALL' ? '总体' : '当前范围' }}{{ statusLabel(summary.status) }}
+                  ?
                 </span>
               </div>
-              <div class="sb-kpi-capacity">
-                <div class="sb-util-big">
-                  <strong>{{ formatPercent(summary.utilization) }}</strong>
-                  <span>{{ utilizationLabel }}</span>
-                </div>
-                <div class="sb-cap-main">
-                  <div class="sb-cap-top">
-                    <span>
-                      <b>{{ formatSlot(summary.totalSlots) }}</b>
-                      <span class="sb-muted"> / {{ formatInt(totalCapacity) }} 坑位</span>
+              <div class="sb-kpi-overview-body">
+                <div class="sb-kpi-hero">
+                  <div class="sb-kpi-hero__top">
+                    <strong class="sb-kpi-hero__value">
+                      {{ formatPercent(summary.utilization) }}
+                    </strong>
+                    <span
+                      class="sb-kpi-hero__status"
+                      :class="`sb-kpi-hero__status--${statusClass(summary.status)}`"
+                    >
+                      {{ statusLabel(summary.status) }}
                     </span>
-                    <span :class="{ 'sb-neg': summary.remaining < 0 }">
-                      {{ summary.remaining >= 0 ? '剩余' : '超出' }}
-                      <b>{{ formatSlot(Math.abs(summary.remaining)) }}</b> 坑位
-                    </span>
+                  </div>
+                  <div class="sb-kpi-hero__caption">
+                    {{ utilizationLabel }} · 容量 {{ formatInt(totalCapacity) }} 坑
                   </div>
                   <div
                     class="sb-bar sb-cap-bar"
                     :class="`sb-bar--${statusClass(summary.status)}`"
                     role="img"
-                    :aria-label="`已占 ${formatSlot(summary.usedSlots)} 坑，预计 ${formatSlot(summary.needSlots)} 坑`"
+                    :aria-label="`在仓占坑 ${formatSlot(summary.usedSlots)} 坑，在途占坑 ${formatSlot(summary.needSlots)} 坑，容量 ${formatInt(totalCapacity)} 坑`"
                   >
                     <span class="sb-bar__used" :style="{ width: summaryBar.used }" />
                     <span class="sb-bar__need" :style="{ width: summaryBar.need }" />
                   </div>
-                  <div
-                    class="sb-cap-legend"
-                    title="折合坑位：条数 ÷ 每坑位条数，保留小数参与汇总"
-                  >
-                    <span>
-                      <i class="sb-dot sb-dot--used" />
-                      在仓已占 <b>{{ formatSlot(summary.usedSlots) }}</b>
-                    </span>
-                    <span>
-                      <i class="sb-dot sb-dot--need" />
-                      在途预计 <b>{{ formatSlot(summary.needSlots) }}</b>
-                    </span>
-                    <span class="sb-threshold">{{ thresholdText }}</span>
+                  <div class="sb-kpi-hero__legend">
+                    <span><i class="sb-dot sb-dot--used" />在仓占坑</span>
+                    <span><i class="sb-dot sb-dot--need" />在途占坑</span>
                   </div>
                 </div>
-              </div>
-              <div class="sb-kpi-tiles">
-                <div
-                  v-for="(group, groupIndex) in overviewGroups"
-                  :key="`overview-${groupIndex}`"
-                  class="sb-kpi-group sb-kpi-group--four"
-                >
-                  <div
-                    v-for="tile in group"
-                    :key="tile.label"
-                    class="sb-kpi-tile"
-                    :class="[
-                      tile.key ? 'sb-kpi-tile--key' : '',
-                      tile.tone ? `sb-kpi-tile--${tile.tone}` : '',
-                    ]"
-                    :title="tile.title || tile.label"
-                  >
-                    <div class="sb-kpi-tile__label">{{ tile.label }}</div>
-                    <div class="sb-kpi-tile__value">
-                      {{ tile.value }}<small>{{ tile.unit }}</small>
-                    </div>
-                    <div v-if="tile.sub" class="sb-kpi-tile__sub">{{ tile.sub }}</div>
-                  </div>
-                </div>
-              </div>
-            </div>
 
-            <div class="sb-card sb-kpi-card sb-kpi-card--flow">
+                <table class="sb-kpi-table" aria-label="库存总览明细">
+                  <thead>
+                    <tr>
+                      <th class="sb-kpi-table__rowhead" />
+                      <th class="sb-num">库存<small>(公斤)</small></th>
+                      <th class="sb-num">条数<small>(条)</small></th>
+                      <th class="sb-num">占坑<small>(个)</small></th>
+                      <th
+                        class="sb-num"
+                        title="在仓行 = 未含在途前的剩余；合计行 = 在途占坑后的剩余"
+                      >
+                        剩余坑位<small>(个)</small>
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr
+                      v-for="row in overviewRows"
+                      :key="row.label"
+                      :class="{ 'is-total': row.total }"
+                    >
+                      <th class="sb-kpi-table__rowhead" scope="row">{{ row.label }}</th>
+                      <td class="sb-num">{{ row.stock }}</td>
+                      <td class="sb-num">{{ row.rolls }}</td>
+                      <td class="sb-num">{{ row.slots }}</td>
+                      <td class="sb-num" :class="{ 'sb-neg': row.remainNeg }">
+                        {{ row.remain }}
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </article>
+
+            <article class="sb-card sb-kpi-card sb-kpi-card--flow">
               <div class="sb-kpi-head">
                 <h2 class="sb-card-title">库存变动</h2>
+                <span
+                  class="sb-help"
+                  title="变动 = 流入 − 流出。统计区间按入库 / 出库日期；区间只影响流入 / 流出 / 变动，不影响库存、条数、坑位。"
+                >
+                  ?
+                </span>
                 <span class="sb-kpi-range">
                   {{ formatDateRange(board.dateFrom, board.dateTo) }}
                 </span>
               </div>
-              <div class="sb-kpi-tiles">
-                <div
-                  v-for="(group, groupIndex) in flowGroups"
-                  :key="`flow-${groupIndex}`"
-                  class="sb-kpi-group sb-kpi-group--three"
-                >
-                  <div
-                    v-for="tile in group"
-                    :key="tile.label"
-                    class="sb-kpi-tile"
-                    :class="[
-                      tile.key ? 'sb-kpi-tile--key' : '',
-                      tile.tone ? `sb-kpi-tile--${tile.tone}` : '',
-                    ]"
-                    :title="tile.title || tile.label"
+              <table class="sb-kpi-table sb-kpi-table--flow" aria-label="库存变动明细">
+                <thead>
+                  <tr>
+                    <th class="sb-kpi-table__rowhead" />
+                    <th class="sb-num">库存<small>(公斤)</small></th>
+                    <th class="sb-num">条数<small>(条)</small></th>
+                    <th class="sb-num">坑位<small>(个)</small></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr
+                    v-for="row in flowRows"
+                    :key="row.label"
+                    :class="{ 'is-total': row.total }"
                   >
-                    <div class="sb-kpi-tile__label">{{ tile.label }}</div>
-                    <div class="sb-kpi-tile__value">
-                      {{ tile.value }}<small>{{ tile.unit }}</small>
-                    </div>
-                    <div v-if="tile.sub" class="sb-kpi-tile__sub">{{ tile.sub }}</div>
-                  </div>
-                </div>
-              </div>
-              <div class="sb-kpi-flow-hint">
-                变动 = 流入 − 流出 · 净{{ summary.netKg >= 0 ? '增' : '减' }}
-                <b :class="summary.netKg > 0 ? 'sb-pos' : summary.netKg < 0 ? 'sb-neg' : ''">
-                  {{ formatSignedQty(summary.netKg) }}
-                </b>
-                公斤
-              </div>
-            </div>
+                    <th class="sb-kpi-table__rowhead" scope="row">{{ row.label }}</th>
+                    <td class="sb-num" :class="row.stockTone">{{ row.stock }}</td>
+                    <td class="sb-num" :class="row.rollsTone">{{ row.rolls }}</td>
+                    <td class="sb-num" :class="row.slotsTone">{{ row.slots }}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </article>
           </section>
 
           <section class="sb-area-section" aria-label="库位区域">
@@ -1029,6 +1000,7 @@ onBeforeUnmount(() => {
                   {{ scopeGradeLabel }} 分级占本区容量
                 </span>
                 <span>{{ areaSummary.total }} 个区域</span>
+                <span>{{ areaSummary.ok }} 个正常</span>
                 <span v-if="areaSummary.tight" class="sb-area-summary__tight">
                   {{ areaSummary.tight }} 个紧张
                 </span>
@@ -1062,37 +1034,40 @@ onBeforeUnmount(() => {
                 <table class="sb-table sb-area-table" aria-label="库位区域列表">
                   <colgroup>
                     <col style="width: 10%" />
-                    <col style="width: 8%" />
-                    <col style="width: 18%" />
-                    <col style="width: 11%" />
-                    <col style="width: 11%" />
-                    <col style="width: 10%" />
-                    <col style="width: 12%" />
-                    <col style="width: 13%" />
                     <col style="width: 7%" />
+                    <col style="width: 12%" />
+                    <col style="width: 10%" />
+                    <col style="width: 20%" />
+                    <col style="width: 20%" />
+                    <col style="width: 21%" />
                   </colgroup>
                   <thead>
                     <tr>
-                      <th>分仓 / 楼层</th>
-                      <th>区域</th>
-                      <th :title="`${areaUtilizationHint}；紧张 ≥ 90%，超仓 > 100%`">利用率</th>
-                      <th class="sb-num">在仓已占<small>坑</small></th>
-                      <th class="sb-num">在途预计<small>坑</small></th>
-                      <th class="sb-num">容量<small>坑</small></th>
-                      <th class="sb-num">剩余<small>坑</small></th>
+                      <th class="sb-center">分仓</th>
+                      <th class="sb-center">区域</th>
+                      <th
+                        class="sb-center"
+                        :title="`${areaUtilizationHint}；紧张 ≥ 90%，超仓 > 100%`"
+                      >
+                        利用率
+                      </th>
                       <th class="sb-center">状态</th>
-                      <th class="sb-center">详情</th>
+                      <th class="sb-num">在仓占坑<small>坑</small></th>
+                      <th class="sb-num">在途占坑<small>坑</small></th>
+                      <th class="sb-num">剩余 / 容量<small>坑</small></th>
                     </tr>
                   </thead>
                   <tbody>
                     <tr
                       v-for="row in areaListRows"
                       :key="row.area.areaKey || row.area.areaCode"
-                      class="is-clickable"
+                      class="is-clickable sb-area-row"
+                      :class="`sb-area-row--${statusClass(row.area.status)}`"
+                      :style="areaFillStyle(row.area)"
                       tabindex="0"
                       role="button"
                       :aria-label="`查看区域 ${row.area.areaCode} 占用明细`"
-                      :title="`${row.area.areaCode} · ${row.area.floorName || row.area.subWarehouseName} · 利用率 ${formatPercent(row.area.utilization)}`"
+                      :title="`${row.area.areaCode} · ${row.area.subWarehouseName} · 利用率 ${formatPercent(row.area.utilization)}`"
                       @click="openArea(row.area.areaCode)"
                       @keydown.enter.prevent="openArea(row.area.areaCode)"
                       @keydown.space.prevent="openArea(row.area.areaCode)"
@@ -1102,43 +1077,21 @@ onBeforeUnmount(() => {
                         :rowspan="row.groupSpan"
                         class="sb-area-group"
                       >
-                        {{ row.groupLabel }}
+                        <strong>{{ row.groupLabel }}</strong>
+                        <small>{{ formatInt(row.groupCapacity) }} 坑</small>
                       </td>
-                      <td>
+                      <td class="sb-center">
                         <strong class="sb-area-code">{{ row.area.areaCode }}</strong>
                       </td>
-                      <td>
-                        <div class="sb-area-usage">
-                          <div
-                            class="sb-bar"
-                            :class="`sb-bar--${statusClass(row.area.status)}`"
-                          >
-                            <span
-                              class="sb-bar__used"
-                              :style="{ width: areaUtilWidth(row.area) }"
-                            />
-                          </div>
+                      <td class="sb-center">
+                        <span class="sb-area-usage">
                           <strong
                             class="sb-area-usage__text"
                             :class="`sb-area-usage__text--${statusClass(row.area.status)}`"
                           >
                             {{ formatPercent(row.area.utilization) }}
                           </strong>
-                        </div>
-                      </td>
-                      <td class="sb-num">{{ formatSlot(row.area.usedSlots) }}</td>
-                      <td class="sb-num">{{ formatSlot(row.area.needSlots) }}</td>
-                      <td class="sb-num">{{ formatInt(row.area.capacitySlots) }}</td>
-                      <td
-                        class="sb-num sb-area-remaining"
-                        :class="{ 'sb-neg': row.area.remaining < 0 }"
-                      >
-                        <template v-if="row.area.remaining >= 0">
-                          {{ formatSlot(row.area.remaining) }}
-                        </template>
-                        <template v-else>
-                          超出 {{ formatSlot(Math.abs(row.area.remaining)) }}
-                        </template>
+                        </span>
                       </td>
                       <td class="sb-center">
                         <span
@@ -1148,8 +1101,15 @@ onBeforeUnmount(() => {
                           {{ statusLabel(row.area.status) }}
                         </span>
                       </td>
-                      <td class="sb-center">
-                        <span class="sb-row-link">查看</span>
+                      <td class="sb-num">{{ formatSlot(row.area.usedSlots) }}</td>
+                      <td class="sb-num">{{ formatSlot(row.area.needSlots) }}</td>
+                      <td
+                        class="sb-num sb-area-remaining"
+                        :class="{ 'sb-neg': row.area.remaining < 0 }"
+                      >
+                        {{ formatSlot(row.area.remaining) }}<span class="sb-area-capacity">
+                          / {{ formatInt(row.area.capacitySlots) }}</span
+                        >
                       </td>
                     </tr>
                   </tbody>
@@ -1163,13 +1123,13 @@ onBeforeUnmount(() => {
               <div class="sb-card-head">
                 <h2 class="sb-card-title">红色预警 SKU</h2>
                 <span class="sb-count-group">
-                  <template v-if="detailRows.length === redWarningRows.length">
-                    主面板紧急补货 · 共 <b>{{ formatInt(redWarningRows.length) }}</b> 行
-                  </template>
-                  <template v-else>
-                    筛选后 <b>{{ formatInt(detailRows.length) }}</b> / 共
-                    <b>{{ formatInt(redWarningRows.length) }}</b> 行
-                  </template>
+                  主面板紧急补货 · {{ formatInt(redWarningRows.length) }} 行
+                </span>
+                <span
+                  class="sb-help"
+                  title="只列主面板红色预警（紧急补货，urgencyTone = red）的 SKU；黄 / 绿 / 紫灯不列。"
+                >
+                  ?
                 </span>
               </div>
 
@@ -1229,7 +1189,7 @@ onBeforeUnmount(() => {
                     :key="area.areaKey || area.areaCode"
                     :value="area.areaCode"
                   >
-                    {{ area.areaCode }} · {{ area.floorName }}
+                    {{ area.areaCode }} · {{ area.subWarehouseName }}
                   </option>
                 </select>
                 <button
@@ -1240,72 +1200,99 @@ onBeforeUnmount(() => {
                 >
                   重置
                 </button>
+                <span class="sb-count-group">
+                  筛选后 <b>{{ formatInt(detailRows.length) }}</b> 行
+                </span>
+                <div class="sb-col-toggle" role="group" aria-label="列显示">
+                  <span>列</span>
+                  <div class="sb-seg">
+                    <button
+                      type="button"
+                      :class="{ 'is-active': !compactDetail }"
+                      :aria-pressed="!compactDetail"
+                      @click="compactDetail = false"
+                    >
+                      完整
+                    </button>
+                    <button
+                      type="button"
+                      :class="{ 'is-active': compactDetail }"
+                      :aria-pressed="compactDetail"
+                      @click="compactDetail = true"
+                    >
+                      精简
+                    </button>
+                  </div>
+                </div>
               </div>
             </div>
 
             <div class="sb-table-wrap sb-table-wrap--flush sb-detail-table-wrap">
-              <table class="sb-table sb-detail-table">
-                <colgroup>
-                  <col style="width: 150px" />
-                  <col style="width: 116px" />
-                  <col style="width: 70px" />
-                  <col style="width: 76px" />
-                  <col style="width: 92px" />
-                  <col style="width: 70px" />
-                  <col style="width: 76px" />
-                  <col style="width: 92px" />
-                  <col style="width: 70px" />
-                  <col style="width: 76px" />
-                  <col style="width: 88px" />
-                  <col style="width: 96px" />
-                  <col style="width: 96px" />
-                  <col style="width: 98px" />
+              <table
+                class="sb-table sb-detail-table"
+                :class="{ 'sb-detail-table--compact': compactDetail }"
+              >
+                <colgroup v-if="compactDetail">
+                  <col style="width: 22.5%" />
+                  <col style="width: 5%" />
+                  <col style="width: 5%" />
+                  <col style="width: 9%" />
+                  <col style="width: 8%" />
+                  <col style="width: 9%" />
+                  <col style="width: 8%" />
+                  <col style="width: 8%" />
+                  <col style="width: 8.5%" />
+                  <col style="width: 8.5%" />
+                  <col style="width: 8.5%" />
+                </colgroup>
+                <colgroup v-else>
+                  <col style="width: 13%" />
+                  <col style="width: 8%" />
+                  <col style="width: 5%" />
+                  <col style="width: 5%" />
+                  <col style="width: 7.5%" />
+                  <col style="width: 6.5%" />
+                  <col style="width: 6.5%" />
+                  <col style="width: 7.5%" />
+                  <col style="width: 6.5%" />
+                  <col style="width: 6.5%" />
+                  <col style="width: 7%" />
+                  <col style="width: 7%" />
+                  <col style="width: 7%" />
+                  <col style="width: 7%" />
                 </colgroup>
                 <thead>
-                  <tr class="sb-detail-head-row">
-                    <th
-                      v-sticky-product-width
-                      rowspan="2"
-                      class="sb-col-left sb-sticky-col"
-                    >
+                  <tr v-if="compactDetail">
+                    <th v-sticky-product-width class="sb-col-left sb-sticky-col">
+                      品名 / 颜色
+                    </th>
+                    <th class="sb-center">分级</th>
+                    <th class="sb-center">库位</th>
+                    <th class="sb-num">在仓<small>公斤</small></th>
+                    <th class="sb-num">在仓条数</th>
+                    <th class="sb-num">在途<small>公斤</small></th>
+                    <th class="sb-num">在途条数</th>
+                    <th class="sb-num">区域余量<small>坑</small></th>
+                    <th class="sb-num">流入<small>公斤</small></th>
+                    <th class="sb-num">流出<small>公斤</small></th>
+                    <th class="sb-num">变动<small>公斤</small></th>
+                  </tr>
+                  <tr v-else>
+                    <th v-sticky-product-width class="sb-col-left sb-sticky-col">
                       品名
                     </th>
-                    <th
-                      rowspan="2"
-                      class="sb-col-left sb-sticky-col sb-sticky-col--second"
-                    >
+                    <th class="sb-col-left sb-sticky-col sb-sticky-col--second">
                       颜色
                     </th>
-                    <th rowspan="2" class="sb-center">分级</th>
-                    <th rowspan="2" class="sb-center">库位</th>
-                    <th colspan="3" class="sb-center">
-                      在仓
-                    </th>
-                    <th colspan="3" class="sb-center">
-                      在途
-                    </th>
-                    <th rowspan="2" class="sb-num">区域余量<small>坑位</small></th>
-                    <th colspan="3" class="sb-center">
-                      本期变动 <small>{{ formatDateRange(board.dateFrom, board.dateTo) }}</small>
-                    </th>
-                  </tr>
-                  <tr class="sb-detail-subhead-row">
-                    <th class="sb-num">库存<small>公斤</small></th>
-                    <th class="sb-num">条数</th>
-                    <th
-                      class="sb-num"
-                      title="折合坑位：同区域共享容量，行级按条数 ÷ 每坑位条数折算"
-                    >
-                      已占坑
-                    </th>
-                    <th class="sb-num">库存<small>公斤</small></th>
-                    <th class="sb-num">条数</th>
-                    <th
-                      class="sb-num"
-                      title="折合坑位：在途条数 ÷ 每坑位条数"
-                    >
-                      预计占
-                    </th>
+                    <th class="sb-center">分级</th>
+                    <th class="sb-center">库位</th>
+                    <th class="sb-num">在仓<small>公斤</small></th>
+                    <th class="sb-num">在仓条数</th>
+                    <th class="sb-num">在仓占坑</th>
+                    <th class="sb-num">在途<small>公斤</small></th>
+                    <th class="sb-num">在途条数</th>
+                    <th class="sb-num">在途占坑</th>
+                    <th class="sb-num">区域余量<small>坑</small></th>
                     <th class="sb-num">流入<small>公斤</small></th>
                     <th class="sb-num">流出<small>公斤</small></th>
                     <th class="sb-num">变动<small>公斤</small></th>
@@ -1313,7 +1300,7 @@ onBeforeUnmount(() => {
                 </thead>
                 <tbody>
                   <tr v-if="!detailRows.length">
-                    <td colspan="14" class="sb-table-empty">
+                    <td :colspan="compactDetail ? 11 : 14" class="sb-table-empty">
                       <div>{{ detailEmptyText }}</div>
                       <div class="sb-table-empty__actions">
                         <button
@@ -1335,84 +1322,193 @@ onBeforeUnmount(() => {
                       </div>
                     </td>
                   </tr>
-                  <tr
-                    v-for="row in pageDetailRows"
-                    :key="row.skuId"
-                    class="is-clickable"
-                    tabindex="0"
-                    role="button"
-                    :aria-label="`查看 ${row.product} ${row.color} 的 SKU 详情`"
-                    :title="rowTooltip(row)"
-                    @click="openSku(row.skuId)"
-                    @keydown.enter.prevent="openSku(row.skuId)"
-                    @keydown.space.prevent="openSku(row.skuId)"
-                  >
-                    <td class="sb-col-left sb-sticky-col">
-                      <strong class="sb-product-name" :title="row.product">
-                        {{ row.product }}
-                      </strong>
-                    </td>
-                    <td class="sb-col-left sb-sticky-col sb-sticky-col--second">
-                      <div class="sb-color-cell">
-                        <span class="sb-product-color" :title="row.color">
-                          {{ row.color }}
+
+                  <template v-if="compactDetail">
+                    <tr
+                      v-for="row in pageDetailRows"
+                      :key="row.skuId"
+                      class="is-clickable"
+                      tabindex="0"
+                      role="button"
+                      :aria-label="`查看 ${row.product} ${row.color} 的 SKU 详情`"
+                      :title="rowTooltip(row)"
+                      @click="openSku(row.skuId)"
+                      @keydown.enter.prevent="openSku(row.skuId)"
+                      @keydown.space.prevent="openSku(row.skuId)"
+                    >
+                      <td class="sb-col-left sb-sticky-col">
+                        <strong class="sb-product-name" :title="row.product">
+                          {{ row.product }}
+                        </strong>
+                        <span class="sb-detail-subline">
+                          <span class="sb-detail-color" :title="row.color">
+                            {{ row.color }}
+                          </span>
+                          <span v-if="row.negativeStock" class="sb-badge sb-badge--warn">
+                            负库存
+                          </span>
                         </span>
-                        <span v-if="row.negativeStock" class="sb-badge sb-badge--warn">负库存</span>
-                      </div>
-                    </td>
-                    <td class="sb-center">
-                      <span class="sb-grade" :class="`sb-grade--${gradeToneClass(row.gradeKey)}`">
-                        {{ row.gradeLabel || '—' }}
-                      </span>
-                    </td>
-                    <td class="sb-center">
-                      <button
-                        type="button"
-                        class="sb-area-chip"
-                        :title="`查看 ${row.areaCode} 区域明细（${row.floorName}）`"
-                        @click.stop="openArea(row.areaCode)"
-                        @keydown.enter.stop
-                        @keydown.space.stop
+                      </td>
+                      <td class="sb-center">
+                        <span
+                          class="sb-grade"
+                          :class="`sb-grade--${gradeToneClass(row.gradeKey)}`"
+                        >
+                          {{ row.gradeLabel || '—' }}
+                        </span>
+                      </td>
+                      <td class="sb-center">
+                        <button
+                          type="button"
+                          class="sb-area-chip"
+                          :title="`查看 ${row.areaCode} 区域明细（${row.subWarehouseName}）`"
+                          @click.stop="openArea(row.areaCode)"
+                          @keydown.enter.stop
+                          @keydown.space.stop
+                        >
+                          {{ row.areaCode }}
+                        </button>
+                      </td>
+                      <td class="sb-num">{{ formatQty(row.stockKg) }}</td>
+                      <td
+                        class="sb-num"
+                        :class="{ 'sb-neg': row.stockRollsAnomaly }"
+                        :title="
+                          row.stockRollsAnomaly
+                            ? '库存条数小于 0 或为 0 但仍有库存，占坑按 0 折算'
+                            : '来自库存结存表的库存条数'
+                        "
                       >
-                        {{ row.areaCode }}
-                      </button>
-                    </td>
-                    <td class="sb-num">{{ formatQty(row.stockKg) }}</td>
-                    <td
-                      class="sb-num"
-                      :class="{ 'sb-neg': row.stockRollsAnomaly }"
-                      :title="
-                        row.stockRollsAnomaly
-                          ? '库存条数小于 0 或为 0 但仍有库存，占坑按 0 折算'
-                          : '来自库存结存表的库存条数'
-                      "
+                        {{ formatInt(row.inRolls) }}
+                      </td>
+                      <td class="sb-num">{{ formatQty(row.transitKg) }}</td>
+                      <td class="sb-num">{{ formatInt(row.trRolls) }}</td>
+                      <td
+                        class="sb-num"
+                        :class="{ 'sb-neg': (areaStatByCode.get(row.areaCode)?.remaining ?? 0) < 0 }"
+                        :title="`${row.areaCode} 区域剩余，同一区域多行重复展示`"
+                      >
+                        {{ formatSlot(areaStatByCode.get(row.areaCode)?.remaining ?? 0) }}
+                      </td>
+                      <td class="sb-num">{{ formatQty(row.inflowKg) }}</td>
+                      <td class="sb-num">{{ formatQty(row.outflowKg) }}</td>
+                      <td
+                        class="sb-num"
+                        :class="row.netKg > 0 ? 'sb-pos' : row.netKg < 0 ? 'sb-neg' : ''"
+                      >
+                        {{ formatSignedQty(row.netKg) }}
+                      </td>
+                    </tr>
+                  </template>
+
+                  <template v-else>
+                    <tr
+                      v-for="row in pageDetailRows"
+                      :key="row.skuId"
+                      class="is-clickable"
+                      tabindex="0"
+                      role="button"
+                      :aria-label="`查看 ${row.product} ${row.color} 的 SKU 详情`"
+                      :title="rowTooltip(row)"
+                      @click="openSku(row.skuId)"
+                      @keydown.enter.prevent="openSku(row.skuId)"
+                      @keydown.space.prevent="openSku(row.skuId)"
                     >
-                      {{ formatInt(row.inRolls) }}
-                    </td>
-                    <td class="sb-num">{{ formatSlot(row.usedSlots) }}</td>
-                    <td class="sb-num">{{ formatQty(row.transitKg) }}</td>
-                    <td class="sb-num">{{ formatInt(row.trRolls) }}</td>
-                    <td class="sb-num">{{ formatSlot(row.needSlots) }}</td>
-                    <td
-                      class="sb-num"
-                      :class="{ 'sb-neg': (areaStatByCode.get(row.areaCode)?.remaining ?? 0) < 0 }"
-                      :title="`${row.areaCode} 区域剩余，同一区域多行重复展示`"
-                    >
-                      {{ formatSlot(areaStatByCode.get(row.areaCode)?.remaining ?? 0) }}
-                    </td>
-                    <td class="sb-num">{{ formatQty(row.inflowKg) }}</td>
-                    <td class="sb-num">{{ formatQty(row.outflowKg) }}</td>
-                    <td
-                      class="sb-num"
-                      :class="row.netKg > 0 ? 'sb-pos' : row.netKg < 0 ? 'sb-neg' : ''"
-                    >
-                      {{ formatSignedQty(row.netKg) }}
-                    </td>
-                  </tr>
+                      <td class="sb-col-left sb-sticky-col">
+                        <strong class="sb-product-name" :title="row.product">
+                          {{ row.product }}
+                        </strong>
+                      </td>
+                      <td class="sb-col-left sb-sticky-col sb-sticky-col--second">
+                        <div class="sb-color-cell">
+                          <span class="sb-product-color" :title="row.color">
+                            {{ row.color }}
+                          </span>
+                          <span v-if="row.negativeStock" class="sb-badge sb-badge--warn">
+                            负库存
+                          </span>
+                        </div>
+                      </td>
+                      <td class="sb-center">
+                        <span
+                          class="sb-grade"
+                          :class="`sb-grade--${gradeToneClass(row.gradeKey)}`"
+                        >
+                          {{ row.gradeLabel || '—' }}
+                        </span>
+                      </td>
+                      <td class="sb-center">
+                        <button
+                          type="button"
+                          class="sb-area-chip"
+                          :title="`查看 ${row.areaCode} 区域明细（${row.subWarehouseName}）`"
+                          @click.stop="openArea(row.areaCode)"
+                          @keydown.enter.stop
+                          @keydown.space.stop
+                        >
+                          {{ row.areaCode }}
+                        </button>
+                      </td>
+                      <td class="sb-num">{{ formatQty(row.stockKg) }}</td>
+                      <td
+                        class="sb-num"
+                        :class="{ 'sb-neg': row.stockRollsAnomaly }"
+                        :title="
+                          row.stockRollsAnomaly
+                            ? '库存条数小于 0 或为 0 但仍有库存，占坑按 0 折算'
+                            : '来自库存结存表的库存条数'
+                        "
+                      >
+                        {{ formatInt(row.inRolls) }}
+                      </td>
+                      <td class="sb-num">{{ formatSlot(row.usedSlots) }}</td>
+                      <td class="sb-num">{{ formatQty(row.transitKg) }}</td>
+                      <td class="sb-num">{{ formatInt(row.trRolls) }}</td>
+                      <td class="sb-num">{{ formatSlot(row.needSlots) }}</td>
+                      <td
+                        class="sb-num"
+                        :class="{ 'sb-neg': (areaStatByCode.get(row.areaCode)?.remaining ?? 0) < 0 }"
+                        :title="`${row.areaCode} 区域剩余，同一区域多行重复展示`"
+                      >
+                        {{ formatSlot(areaStatByCode.get(row.areaCode)?.remaining ?? 0) }}
+                      </td>
+                      <td class="sb-num">{{ formatQty(row.inflowKg) }}</td>
+                      <td class="sb-num">{{ formatQty(row.outflowKg) }}</td>
+                      <td
+                        class="sb-num"
+                        :class="row.netKg > 0 ? 'sb-pos' : row.netKg < 0 ? 'sb-neg' : ''"
+                      >
+                        {{ formatSignedQty(row.netKg) }}
+                      </td>
+                    </tr>
+                  </template>
                 </tbody>
                 <tfoot v-if="detailRows.length">
-                  <tr>
-                    <td colspan="4">合计（{{ formatInt(detailRows.length) }} 行红色预警）</td>
+                  <tr v-if="compactDetail">
+                    <td colspan="3" class="sb-col-left">
+                      合计（{{ formatInt(detailRows.length) }} 行红色预警）
+                    </td>
+                    <td class="sb-num">{{ formatQty(detailSummary.stockKg) }}</td>
+                    <td class="sb-num">{{ formatInt(detailSummary.inRolls) }}</td>
+                    <td class="sb-num">{{ formatQty(detailSummary.transitKg) }}</td>
+                    <td class="sb-num">{{ formatInt(detailSummary.trRolls) }}</td>
+                    <td
+                      class="sb-num"
+                      :class="{ 'sb-neg': detailAreaSummary.remaining < 0 }"
+                      :title="`涉及 ${detailAreaSummary.count} 个区域，按区域去重汇总`"
+                    >
+                      {{ formatSlot(detailAreaSummary.remaining) }}
+                    </td>
+                    <td class="sb-num">{{ formatQty(detailSummary.inflowKg) }}</td>
+                    <td class="sb-num">{{ formatQty(detailSummary.outflowKg) }}</td>
+                    <td class="sb-num" :class="signedClass(detailSummary.netKg)">
+                      {{ formatSignedQty(detailSummary.netKg) }}
+                    </td>
+                  </tr>
+                  <tr v-else>
+                    <td colspan="4" class="sb-col-left">
+                      合计（{{ formatInt(detailRows.length) }} 行红色预警）
+                    </td>
                     <td class="sb-num">{{ formatQty(detailSummary.stockKg) }}</td>
                     <td class="sb-num">{{ formatInt(detailSummary.inRolls) }}</td>
                     <td class="sb-num">{{ formatSlot(detailSummary.usedSlots) }}</td>
@@ -1428,10 +1524,7 @@ onBeforeUnmount(() => {
                     </td>
                     <td class="sb-num">{{ formatQty(detailSummary.inflowKg) }}</td>
                     <td class="sb-num">{{ formatQty(detailSummary.outflowKg) }}</td>
-                    <td
-                      class="sb-num"
-                      :class="detailSummary.netKg > 0 ? 'sb-pos' : detailSummary.netKg < 0 ? 'sb-neg' : ''"
-                    >
+                    <td class="sb-num" :class="signedClass(detailSummary.netKg)">
                       {{ formatSignedQty(detailSummary.netKg) }}
                     </td>
                   </tr>
@@ -1439,42 +1532,20 @@ onBeforeUnmount(() => {
               </table>
             </div>
 
-            <SlotBoardPager
-              v-model:page="detailPage"
-              :page-size="PAGE_SIZE"
-              :total="detailRows.length"
-              class="sb-card-pager"
-            />
-
             <div class="sb-table-note sb-detail-footer">
               <span>
-                在仓 <b>{{ formatQty(detailSummary.stockKg) }}</b> 公斤 · 在仓
-                <b>{{ formatInt(detailSummary.inRolls) }}</b> 条 · 已占
-                <b>{{ formatSlot(detailSummary.usedSlots) }}</b> 坑位 · 预计占
-                <b>{{ formatSlot(detailSummary.needSlots) }}</b> 坑位 · 全仓剩余
-                <b>{{ formatSlot(detailSummary.remaining) }}</b> 坑位
-              </span>
-              <span>
-                涉及 <b>{{ formatInt(detailAreaSummary.count) }}</b> 个区域 · 区域余量合计
+                涉及 <b>{{ formatInt(detailAreaSummary.count) }}</b> 个区 · 区域余量合计
                 <b :class="{ 'sb-neg': detailAreaSummary.remaining < 0 }">
                   {{ formatSlot(detailAreaSummary.remaining) }}
                 </b>
-                坑位 · 流入 <b>{{ formatQty(detailSummary.inflowKg) }}</b> · 流出
-                <b>{{ formatQty(detailSummary.outflowKg) }}</b> 公斤 · 库存变动
-                <b
-                  :class="
-                    detailSummary.netKg > 0
-                      ? 'sb-pos'
-                      : detailSummary.netKg < 0
-                        ? 'sb-neg'
-                        : ''
-                  "
-                >
-                  {{ formatSignedQty(detailSummary.netKg) }}
-                </b>
-                公斤 · 当前筛选红色预警 <b>{{ formatInt(detailRows.length) }}</b> 行 ·
-                仅列主面板红色预警（紧急补货）SKU
+                坑
               </span>
+              <SlotBoardPager
+                v-model:page="detailPage"
+                :page-size="PAGE_SIZE"
+                :total="detailRows.length"
+                class="sb-detail-pager"
+              />
             </div>
           </section>
         </template>
@@ -1486,9 +1557,15 @@ onBeforeUnmount(() => {
         class="sb-balance-view"
         aria-label="库存结存"
       >
-        <div class="sb-filter-sticky">
-          <div class="sb-filter-bar">
-            <span class="sb-filter-caption">结存查询</span>
+        <section class="sb-card sb-balance-card" aria-label="库存结存明细">
+          <div class="sb-balance-toolbar">
+            <h2 class="sb-card-title">库存结存</h2>
+            <span
+              class="sb-help"
+              title="全仓台账口径，独立筛选，不随库位总览的分级 / 库存仓 / 流量区间变化；区域余量为全仓口径。"
+            >
+              ?
+            </span>
 
             <label class="sb-filter-field">
               <span>库存仓</span>
@@ -1528,17 +1605,17 @@ onBeforeUnmount(() => {
                 v-model.trim="balance.color"
                 type="search"
                 class="sb-input sb-color-input"
-                placeholder="全部颜色（可输入）"
+                placeholder="全部颜色"
                 aria-label="结存颜色筛选"
               />
             </label>
 
             <label class="sb-filter-field">
-              <span>显示</span>
+              <span>显示方式</span>
               <select
                 v-model="balance.mode"
                 class="sb-select sb-mode-select"
-                aria-label="库存结存显示方式"
+                aria-label="显示方式"
               >
                 <option
                   v-for="option in balanceModeOptions"
@@ -1549,8 +1626,6 @@ onBeforeUnmount(() => {
                 </option>
               </select>
             </label>
-
-            <span class="sb-filter-spacer" />
 
             <input
               v-model.trim="balance.search"
@@ -1567,17 +1642,7 @@ onBeforeUnmount(() => {
             >
               重置
             </button>
-          </div>
-        </div>
-
-        <section class="sb-card sb-balance-card" aria-label="库存结存明细">
-          <div class="sb-balance-toolbar">
-            <div class="sb-card-head">
-              <h2 class="sb-card-title">库存结存</h2>
-              <span class="sb-card-sub">全仓口径 · 独立筛选</span>
-            </div>
-            <span class="sb-filter-spacer" />
-            <span class="sb-count-group">{{ balanceCountText }}</span>
+            <span class="sb-balance-count">{{ balanceCountText }}</span>
           </div>
 
           <!-- 明细模式 -->
@@ -1587,25 +1652,23 @@ onBeforeUnmount(() => {
           >
             <table class="sb-table sb-balance-table">
               <colgroup>
-                <col style="width: 150px" />
-                <col style="width: 116px" />
-                <col style="width: 70px" />
-                <col style="width: 112px" />
-                <col style="width: 78px" />
-                <col style="width: 100px" />
-                <col style="width: 74px" />
-                <col style="width: 80px" />
-                <col style="width: 104px" />
-                <col style="width: 82px" />
-                <col style="width: 82px" />
-                <col style="width: 88px" />
+                <col style="width: 15%" />
+                <col style="width: 9%" />
+                <col style="width: 5%" />
+                <col style="width: 5%" />
+                <col style="width: 10%" />
+                <col style="width: 8%" />
+                <col style="width: 8%" />
+                <col style="width: 10%" />
+                <col style="width: 8%" />
+                <col style="width: 8%" />
+                <col style="width: 14%" />
               </colgroup>
               <thead>
                 <tr>
                   <th v-sticky-product-width class="sb-sticky-col">品名</th>
                   <th class="sb-sticky-col sb-sticky-col--second">颜色</th>
                   <th class="sb-center">分级</th>
-                  <th>库存仓</th>
                   <th class="sb-center">库位</th>
                   <th class="sb-num">数量<small>公斤</small></th>
                   <th class="sb-num">条数</th>
@@ -1613,22 +1676,22 @@ onBeforeUnmount(() => {
                     class="sb-num"
                     title="折合坑位：条数 ÷ 每坑位条数，保留小数参与汇总"
                   >
-                    已占坑
+                    在仓占坑
                   </th>
-                  <th class="sb-num">在途库存<small>公斤</small></th>
+                  <th class="sb-num">在途<small>公斤</small></th>
                   <th class="sb-num">在途条数</th>
                   <th
                     class="sb-num"
                     title="折合坑位：在途条数 ÷ 每坑位条数"
                   >
-                    预计占
+                    在途占坑
                   </th>
-                  <th class="sb-num">区域剩余<small>坑位</small></th>
+                  <th class="sb-num">区域余量<small>坑</small></th>
                 </tr>
               </thead>
               <tbody>
                 <tr v-if="!balanceRows.length">
-                  <td colspan="12" class="sb-table-empty">
+                  <td colspan="11" class="sb-table-empty">
                     <div>{{ balanceEmptyText }}</div>
                     <div class="sb-table-empty__actions">
                       <button
@@ -1679,9 +1742,8 @@ onBeforeUnmount(() => {
                       {{ row.gradeLabel || '—' }}
                     </span>
                   </td>
-                  <td>{{ row.warehouseName || '—' }}</td>
                   <td class="sb-center">
-                    <span class="sb-area-chip sb-area-chip--static" :title="row.floorName">
+                    <span class="sb-area-chip sb-area-chip--static" :title="row.subWarehouseName">
                       {{ row.areaCode }}
                     </span>
                   </td>
@@ -1708,7 +1770,9 @@ onBeforeUnmount(() => {
               </tbody>
               <tfoot v-if="balanceRows.length">
                 <tr>
-                  <td colspan="5">合计（{{ formatInt(balanceRows.length) }} 行）</td>
+                  <td colspan="4" class="sb-col-left">
+                    合计（{{ formatInt(balanceRows.length) }} 行）
+                  </td>
                   <td class="sb-num">{{ formatQty(balanceView.summary?.stockKg) }}</td>
                   <td class="sb-num">{{ formatInt(balanceView.summary?.inRolls) }}</td>
                   <td class="sb-num">{{ formatSlot(balanceView.summary?.usedSlots) }}</td>
@@ -1734,17 +1798,17 @@ onBeforeUnmount(() => {
           >
             <table class="sb-table sb-balance-table">
               <colgroup>
-                <col style="width: 220px" />
+                <col style="width: 200px" />
                 <col style="width: 104px" />
                 <col style="width: 118px" />
                 <col style="width: 104px" />
-                <col style="width: 150px" />
+                <col style="width: 140px" />
                 <col style="width: 100px" />
                 <col style="width: 74px" />
-                <col style="width: 80px" />
-                <col style="width: 104px" />
+                <col style="width: 84px" />
+                <col style="width: 100px" />
                 <col style="width: 82px" />
-                <col style="width: 82px" />
+                <col style="width: 84px" />
               </colgroup>
               <thead>
                 <tr>
@@ -1759,15 +1823,15 @@ onBeforeUnmount(() => {
                     class="sb-num"
                     title="折合坑位：条数 ÷ 每坑位条数，保留小数参与汇总"
                   >
-                    已占坑
+                    在仓占坑
                   </th>
-                  <th class="sb-num">在途库存<small>公斤</small></th>
+                  <th class="sb-num">在途<small>公斤</small></th>
                   <th class="sb-num">在途条数</th>
                   <th
                     class="sb-num"
                     title="折合坑位：在途条数 ÷ 每坑位条数"
                   >
-                    预计占
+                    在途占坑
                   </th>
                 </tr>
               </thead>
@@ -1958,20 +2022,16 @@ onBeforeUnmount(() => {
             </table>
           </div>
 
-          <SlotBoardPager
-            v-model:page="balancePage"
-            :page-size="PAGE_SIZE"
-            :total="balanceRows.length"
-            class="sb-card-pager"
-          />
-
-          <div class="sb-table-note">
+          <div class="sb-table-note sb-balance-footer">
             <span v-if="balance.mode === 'batch'">
               批次与状态为模拟数据，不扣减库存或坑位；点击行查看 SKU 详情。
             </span>
-            <span v-else>
-              区域余量按全仓口径；点击行查看 SKU 详情。
-            </span>
+            <SlotBoardPager
+              v-model:page="balancePage"
+              :page-size="PAGE_SIZE"
+              :total="balanceRows.length"
+              class="sb-balance-pager"
+            />
           </div>
         </section>
       </section>
@@ -2208,64 +2268,6 @@ onBeforeUnmount(() => {
   color: var(--sb-muted);
   font-size: 11.5px;
   white-space: nowrap;
-}
-
-.sb-mode-tabs {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 3px;
-  min-height: 32px;
-  padding: 2px;
-  border: 1px solid #c2ccd2;
-  border-radius: 5px;
-  background: #e5ebee;
-}
-
-.sb-mode-tab {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  height: 26px;
-  min-width: 52px;
-  padding: 0 10px;
-  border: 0;
-  border-radius: 3px;
-  background: transparent;
-  color: var(--sb-text-2);
-  font-size: 12px;
-  line-height: 1;
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.sb-mode-tab:hover {
-  background: rgba(255, 255, 255, 0.56);
-  color: var(--sb-primary-dark);
-}
-
-.sb-mode-tab.is-active {
-  background: var(--sb-primary);
-  color: #fff;
-  box-shadow: 0 1px 2px rgba(35, 70, 88, 0.22);
-}
-
-.sb-mode-tab.is-active:hover {
-  background: var(--sb-primary);
-  color: #fff;
-}
-
-.sb-mode-tab__meta {
-  color: var(--sb-muted);
-  font-size: 10px;
-  line-height: 1;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-.sb-mode-tab.is-active .sb-mode-tab__meta {
-  color: rgba(255, 255, 255, 0.88);
 }
 
 .sb-filter-spacer {
@@ -2816,7 +2818,7 @@ onBeforeUnmount(() => {
 
 .sb-area-table {
   width: 100%;
-  min-width: 900px;
+  min-width: 960px;
   table-layout: fixed;
   font-size: 12px;
 }
@@ -2852,17 +2854,72 @@ onBeforeUnmount(() => {
   border-bottom: 1px solid #e4e9ec;
 }
 
+.sb-area-table tbody tr.sb-area-row td {
+  background: transparent;
+}
+
+.sb-area-table tbody tr.sb-area-row:nth-child(even) td,
+.sb-area-table tbody tr.sb-area-row:hover td {
+  background: transparent;
+}
+
+.sb-area-table tbody tr.sb-area-row {
+  --sb-row-tint: rgba(47, 59, 67, 0);
+  --sb-fill-used: #c9dfd2;
+  --sb-fill-need: #e3efe7;
+  background-image:
+    linear-gradient(var(--sb-row-tint), var(--sb-row-tint)),
+    linear-gradient(
+      to right,
+      transparent 0,
+      transparent 10%,
+      var(--sb-fill-used) 10%,
+      var(--sb-fill-used) var(--sb-fill-used-end),
+      var(--sb-fill-need) var(--sb-fill-used-end),
+      var(--sb-fill-need) var(--sb-fill-total-end),
+      transparent var(--sb-fill-total-end)
+    );
+}
+
+.sb-area-table tbody tr.sb-area-row--tight {
+  --sb-fill-used: #ecd4b2;
+  --sb-fill-need: #f5e7d0;
+}
+
+.sb-area-table tbody tr.sb-area-row--over {
+  --sb-fill-used: #ecc4c1;
+  --sb-fill-need: #f6dedc;
+}
+
+.sb-area-table tbody tr.sb-area-row:hover {
+  --sb-row-tint: rgba(47, 59, 67, 0.035);
+}
+
 .sb-area-table tbody tr td.sb-area-group {
-  padding-top: 6px;
-  vertical-align: top;
+  padding: 6px 8px;
+  vertical-align: middle;
+  text-align: center;
   border-right: 1px solid var(--sb-line-light);
   background: #eef2f4 !important;
 }
 
-.sb-area-group {
-  color: #405460;
-  font-size: 11px;
-  font-weight: 600;
+.sb-area-group strong {
+  display: block;
+  color: #2e4654;
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1.3;
+  letter-spacing: 0.3px;
+}
+
+.sb-area-group small {
+  display: block;
+  margin-top: 2px;
+  color: var(--sb-muted);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
 }
 
 .sb-area-table tbody tr:hover .sb-area-code {
@@ -2878,25 +2935,15 @@ onBeforeUnmount(() => {
 .sb-area-usage {
   display: flex;
   align-items: center;
-  gap: 9px;
+  justify-content: center;
   min-width: 0;
 }
 
-.sb-area-usage .sb-bar {
-  flex: 0 1 160px;
-  max-width: 160px;
-  min-width: 64px;
-  height: 6px;
-  border: 0;
-  border-radius: 4px;
-}
-
 .sb-area-usage__text {
-  flex: 0 0 50px;
   color: var(--sb-text);
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 700;
-  text-align: right;
+  text-align: center;
   font-variant-numeric: tabular-nums;
 }
 
@@ -2917,10 +2964,15 @@ onBeforeUnmount(() => {
   font-weight: 600;
 }
 
+.sb-area-capacity {
+  color: var(--sb-muted);
+  font-weight: 400;
+}
+
 .sb-area-table .sb-pill {
-  height: 18px;
-  padding: 0 6px;
-  font-size: 10px;
+  height: 20px;
+  padding: 0 7px;
+  font-size: 10.5px;
 }
 
 .sb-detail-card,
@@ -2959,8 +3011,10 @@ onBeforeUnmount(() => {
 
 .sb-detail-filters {
   display: flex;
+  flex: 1 1 auto;
   flex-wrap: wrap;
   align-items: center;
+  justify-content: flex-end;
   gap: 6px;
   margin-left: auto;
 }
@@ -2996,11 +3050,11 @@ onBeforeUnmount(() => {
 }
 
 .sb-detail-table {
-  min-width: 1400px;
+  min-width: 1160px;
 }
 
 .sb-balance-table {
-  min-width: 1220px;
+  min-width: 1080px;
 }
 
 .sb-batch-table {
@@ -3009,63 +3063,21 @@ onBeforeUnmount(() => {
 
 .sb-detail-table thead th,
 .sb-balance-table thead th {
-  border-bottom: 1px solid var(--sb-line);
-  background: var(--sb-head);
-  color: #304754;
-}
-
-.sb-detail-table thead tr:first-child th {
-  top: 0;
-  height: 25px;
-  background: var(--sb-head);
-  color: #304754;
-}
-
-.sb-detail-table thead tr:first-child th + th {
-  border-left: 1px solid #b6c2c9;
-}
-
-.sb-detail-table thead tr:first-child th[rowspan] {
-  height: 52px;
-}
-
-.sb-detail-table thead tr:first-child th small {
-  display: inline;
-  margin-left: 6px;
-  color: #66757e;
-  font-size: 10px;
-  font-weight: 400;
-}
-
-.sb-detail-table thead tr.sb-detail-subhead-row th {
-  top: 25px;
-  height: 27px;
-  border-bottom: 1px solid var(--sb-line);
-  border-left: 1px solid #d1dae0;
-  background: var(--sb-head-2);
-  color: #405460;
-}
-
-.sb-detail-table thead tr.sb-detail-subhead-row th small {
-  display: block;
-  margin-top: -3px;
-  margin-left: 0;
-  color: #74828a;
-  font-size: 9.5px;
-  font-weight: 400;
-  line-height: 1.05;
-}
-
-.sb-balance-table thead th {
   height: 34px;
-  padding: 0 9px;
+  padding: 0 8px;
+  border-bottom: 1px solid var(--sb-line);
+  background: var(--sb-head);
+  color: #304754;
   font-size: 11px;
+  font-weight: 600;
 }
 
+.sb-detail-table thead th + th,
 .sb-balance-table thead th + th {
   border-left: 1px solid #b6c2c9;
 }
 
+.sb-detail-table thead th small,
 .sb-balance-table thead th small {
   display: block;
   margin-top: -2px;
@@ -3078,8 +3090,8 @@ onBeforeUnmount(() => {
 
 .sb-detail-table td,
 .sb-balance-table td {
-  height: 34px;
-  padding: 0 8px;
+  height: 31px;
+  padding: 0 7px;
   white-space: nowrap;
 }
 
@@ -3256,4 +3268,279 @@ onBeforeUnmount(() => {
     grid-column: auto;
   }
 }
+
+/* —— 新版样式示意对应样式：表头化 KPI / 分级下拉 / 整行填充 / 列切换 —— */
+.sb-grade-select {
+  width: 190px;
+}
+
+.sb-date {
+  width: 128px;
+}
+
+.sb-help {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  flex: none;
+  border: 1px solid var(--sb-line);
+  border-radius: 50%;
+  color: var(--sb-muted);
+  font-size: 10px;
+  line-height: 1;
+  cursor: help;
+  user-select: none;
+}
+
+.sb-kpi-overview-body {
+  display: grid;
+  grid-template-columns: 236px minmax(0, 1fr);
+  gap: 18px;
+  align-items: center;
+  flex: 1 1 auto;
+}
+
+.sb-kpi-hero__top {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.sb-kpi-hero__value {
+  color: var(--sb-text);
+  font-size: 30px;
+  font-weight: 700;
+  line-height: 1.05;
+  letter-spacing: -0.6px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.sb-kpi-hero__status {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.sb-kpi-hero__status--ok {
+  color: var(--sb-ok);
+}
+
+.sb-kpi-hero__status--tight {
+  color: var(--sb-warn);
+}
+
+.sb-kpi-hero__status--over {
+  color: var(--sb-over);
+}
+
+.sb-kpi-hero__caption {
+  margin-top: 4px;
+  color: var(--sb-muted);
+  font-size: 11px;
+}
+
+.sb-kpi-hero__legend {
+  display: flex;
+  gap: 12px;
+  margin-top: 6px;
+  color: var(--sb-muted);
+  font-size: 10.5px;
+}
+
+.sb-kpi-hero__legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.sb-kpi-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+
+.sb-kpi-table th {
+  padding: 0 0 5px;
+  border-bottom: 1px solid var(--sb-line-soft);
+  color: var(--sb-muted);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.3;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.sb-kpi-table th small {
+  margin-left: 2px;
+  color: var(--sb-muted);
+  font-size: 9.5px;
+  font-weight: 400;
+}
+
+.sb-kpi-table td {
+  padding: 5px 0;
+  border-bottom: 1px solid var(--sb-line-soft);
+  color: var(--sb-text);
+  font-size: clamp(14px, 1.1vw, 17px);
+  font-weight: 700;
+  line-height: 1.25;
+  letter-spacing: -0.2px;
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.sb-kpi-table tbody tr:last-child td,
+.sb-kpi-table tbody tr:last-child th {
+  border-bottom: 0;
+}
+
+.sb-kpi-table th.sb-kpi-table__rowhead {
+  width: 44px;
+  padding-right: 6px;
+  color: var(--sb-muted);
+  font-size: 10.5px;
+  font-weight: 500;
+  letter-spacing: 0;
+  text-align: left;
+}
+
+.sb-kpi-overview-body .sb-kpi-table > tbody > tr > td:nth-child(2) {
+  color: var(--sb-primary-dark);
+  font-size: clamp(16px, 1.25vw, 19px);
+}
+
+.sb-kpi-table tr.is-total th,
+.sb-kpi-table tr.is-total td {
+  padding-top: 6px;
+  border-top: 1px solid var(--sb-line);
+  border-bottom: 0;
+  color: var(--sb-primary-dark);
+}
+
+.sb-kpi-table tr.is-total th.sb-kpi-table__rowhead {
+  color: #2e4654;
+  font-weight: 600;
+}
+
+.sb-kpi-table tr.is-total td {
+  font-size: clamp(15px, 1.2vw, 18px);
+}
+
+.sb-kpi-table--flow td {
+  padding: 6px 0;
+  font-size: clamp(14px, 1.05vw, 16px);
+}
+
+.sb-kpi-table--flow tr.is-total td {
+  font-size: clamp(15px, 1.15vw, 17px);
+}
+
+.sb-col-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--sb-muted);
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.sb-seg {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--sb-line);
+  border-radius: 3px;
+  background: #eef2f4;
+}
+
+.sb-seg button {
+  height: 22px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 2px;
+  background: none;
+  color: var(--sb-muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.sb-seg button:hover {
+  color: var(--sb-primary);
+}
+
+.sb-seg button.is-active {
+  background: #fff;
+  color: var(--sb-text);
+  font-weight: 600;
+  box-shadow: 0 1px 0 rgba(47, 59, 67, 0.08);
+}
+
+.sb-detail-subline {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 1px;
+  min-width: 0;
+}
+
+.sb-detail-color {
+  overflow: hidden;
+  color: var(--sb-muted);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sb-detail-table--compact .sb-product-name {
+  max-width: 200px;
+}
+
+.sb-product-color {
+  max-width: 120px;
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--sb-muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.sb-detail-pager,
+.sb-balance-pager {
+  margin-left: auto;
+}
+
+.sb-balance-toolbar .sb-balance-count {
+  margin-left: auto;
+  color: var(--sb-muted);
+  font-size: 11.5px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.sb-balance-toolbar .sb-search {
+  width: 220px;
+}
+
+.sb-balance-toolbar .sb-filter-field {
+  gap: 6px;
+  color: var(--sb-muted);
+  font-size: 11.5px;
+}
+
+.sb-balance-card {
+  min-height: calc(100vh - 176px);
+}
+
+@media (max-width: 1320px) {
+  .sb-kpi-overview-body {
+    grid-template-columns: 1fr;
+    gap: 12px;
+  }
+}
+
 </style>

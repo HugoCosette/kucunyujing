@@ -24,7 +24,11 @@ import {
 } from '../../src/slotBoard/realData.js'
 import { simulateSlotBoardRows } from '../../src/slotBoard/simulation.js'
 import { computeGradeTabs, filterDetailRows, selectScopeRows } from '../../src/slotBoard/engine.js'
-import { PREVIEW_END_DATE } from '../../src/slotBoard/config.js'
+import {
+  PREVIEW_AREA_PLAN,
+  PREVIEW_END_DATE,
+  PREVIEW_TOTAL_CAPACITY,
+} from '../../src/slotBoard/config.js'
 
 let passed = 0, failed = 0
 const failures = []
@@ -420,6 +424,19 @@ ok('TC-H06', '分级 Tab 与筛选按 grade 参数工作', () => {
   eq(tabs.map((tab) => tab.label), ['总览', 'S', 'A'])
   eq(tabs.map((tab) => tab.share), [1, 0.5, 0.5])
   eq(selectScopeRows(rows, { grade: 's' }).length, 1)
+})
+
+ok('TC-H09', '分仓分组：3号仓合并为 1 个分仓，不设楼层分组', () => {
+  eq(PREVIEW_AREA_PLAN.length, 11)
+  eq(PREVIEW_TOTAL_CAPACITY, 15265)
+  eq(
+    [...new Set(PREVIEW_AREA_PLAN.map((area) => area.subWarehouseName))],
+    ['1号仓', '2号仓', '3号仓'],
+  )
+  const third = PREVIEW_AREA_PLAN.filter((area) => area.subWarehouseName === '3号仓')
+  eq(third.length, 4)
+  eq(third.reduce((sum, area) => sum + area.capacitySlots, 0), 2376)
+  eq(PREVIEW_AREA_PLAN.every((area) => !area.levelLabel), true)
 })
 
 ok('TC-H08', '红色预警 SKU 搜索只按品名 / 颜色匹配', () => {
