@@ -92,9 +92,9 @@ const router = createRouter({
       meta: { serverOnly: true },
     },
     {
-      // 库位看板预览：暂不加入主导航，验收后再挂一级入口。
-      path: '/slot-board-preview',
-      name: 'slotBoardPreview',
+      // 库位看板：当前仍是预览版，入口在顶部主导航。
+      path: MAIN_PANEL.slotBoardPath,
+      name: MAIN_PANEL.slotBoardRouteName,
       component: SlotBoardView,
     },
   ],

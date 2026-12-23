@@ -43,9 +43,9 @@ const AREA_GROUPS = [
     levelLabel: '',
     groupKey: 'W2',
     areas: [
-      ['PQ', 1844, ['QQ']],
-      ['RT', 2154, ['TT']],
-      ['XY', 1897, ['YY']],
+      ['PQ', 1844],
+      ['RT', 2154],
+      ['XY', 1897],
     ],
   },
   {
@@ -63,7 +63,7 @@ const AREA_GROUPS = [
 ]
 
 export const PREVIEW_AREA_PLAN = AREA_GROUPS.flatMap((group) =>
-  group.areas.map(([areaCode, capacitySlots, aliases = []]) => ({
+  group.areas.map(([areaCode, capacitySlots]) => ({
     areaKey: `${group.groupKey}-${areaCode}`,
     warehouseId: 'GZ',
     warehouseName: '广州仓',
@@ -76,7 +76,6 @@ export const PREVIEW_AREA_PLAN = AREA_GROUPS.flatMap((group) =>
       : group.subWarehouseName,
     areaCode,
     areaName: areaCode,
-    aliases,
     capacitySlots,
   })),
 )
@@ -88,8 +87,8 @@ export const PREVIEW_TOTAL_CAPACITY = PREVIEW_AREA_PLAN.reduce(
 )
 
 export const PREVIEW_SIMULATION = {
-  // 流入暂无真实数据，继续按确定性规则模拟。
-  // 出库在有完整销售明细湖时使用真实逐日出库；没有时退回模拟。
+  // 有回货表时流入取回货表；没有回货表时退回以下确定性模拟参数。
+  // 出库优先用销售明细湖真实逐日出库；没有时退回模拟。
   flowStartDate: PREVIEW_START_DATE,
   flowEndDate: PREVIEW_END_DATE,
   activeSkuPercent: 35,

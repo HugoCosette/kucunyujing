@@ -24,6 +24,11 @@ node tools/checks/check-production-diff.mjs
 cd tools/demo-data && npm install
 node simulate-ladder.mjs
 node simulate-rolling.mjs --skus 1000 --days 7
+
+# 库位看板只读缓存（从参考数据重新生成）
+cd tools/demo-data
+node build-slot-board-stock-cache.mjs
+node build-slot-board-returns-cache.mjs
 ```
 
 ## 为什么这样分

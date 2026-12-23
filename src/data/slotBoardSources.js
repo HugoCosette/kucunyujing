@@ -9,6 +9,7 @@ import { PREVIEW_END_DATE, PREVIEW_START_DATE } from '../slotBoard/config.js'
 
 const REFERENCE_STOCK_DATE = '2026-12-09'
 let referenceStockPromise = null
+let referenceReturnsPromise = null
 
 function cleanText(value) {
   return String(value ?? '').trim()
@@ -38,6 +39,42 @@ async function loadReferenceStock() {
       })
   }
   return referenceStockPromise
+}
+
+async function loadReferenceReturns() {
+  if (!referenceReturnsPromise) {
+    referenceReturnsPromise = import('./slotBoardReferenceReturns.json')
+      .then((module) => module.default ?? module)
+      .catch((error) => {
+        console.warn('读取回货表参考数据失败', error)
+        return null
+      })
+  }
+  return referenceReturnsPromise
+}
+
+async function loadReturns() {
+  const reference = await loadReferenceReturns()
+  if (!reference || !Array.isArray(reference.rows) || !reference.rows.length) {
+    return {
+      rows: [],
+      fields: [],
+      source: 'none',
+      available: false,
+      from: '',
+      to: '',
+      dataDate: '',
+    }
+  }
+  return {
+    rows: reference.rows,
+    fields: Array.isArray(reference.fields) ? reference.fields : [],
+    source: 'reference',
+    available: true,
+    from: normalizeDay(reference.from),
+    to: normalizeDay(reference.to),
+    dataDate: normalizeDay(reference.dataDate) || normalizeDay(reference.to),
+  }
 }
 
 async function loadStockRolls({ sourceDataDate = '', targetEnd = PREVIEW_END_DATE } = {}) {
@@ -133,7 +170,7 @@ export async function loadSlotBoardSources({
   const normalizedSourceDate = normalizeDay(sourceDataDate)
   const normalizedTo = normalizeDay(dateTo) || normalizedSourceDate || PREVIEW_END_DATE
   const normalizedFrom = normalizeDay(dateFrom) || PREVIEW_START_DATE
-  const [stockRolls, outbound] = await Promise.all([
+  const [stockRolls, outbound, returns] = await Promise.all([
     loadStockRolls({
       sourceDataDate: normalizedSourceDate,
       targetEnd: normalizedTo,
@@ -142,11 +179,13 @@ export async function loadSlotBoardSources({
       dateFrom: normalizedFrom,
       dateTo: normalizedTo,
     }),
+    loadReturns(),
   ])
   return {
     dateFrom: normalizedFrom,
     dateTo: normalizedTo,
     stockRolls,
     outbound,
+    returns,
   }
 }

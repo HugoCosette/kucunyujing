@@ -27,14 +27,17 @@ import {
 } from '../slotBoard/simulation.js'
 import {
   buildLedgerOutboundFlows,
+  buildReturnInboundFlows,
+  buildReturnRecordsBySku,
   buildStockRollMap,
   mergeFlowMaps,
 } from '../slotBoard/realData.js'
 
 // 库位看板数据入口。
 // 当前版本：现有工作区的 SKU / 在仓 / 在途 / 分级 / 预警 / 评分作为底；
-// 有真实库存条数和销售明细湖时，分别替换条数和出库；区域分配、坑位折算、流入、批次仍模拟。
-// 后续接入真实库位规划、库位库存明细、出入库明细或 API 时，只替换这份数据入口。
+// 有真实库存条数、销售明细湖和回货表时，分别替换条数、出库和流入；
+// 区域分配、坑位折算和货架仍模拟，回货记录来自回货表，不代表当前在库批次。
+// 后续接入真实库位规划、库位库存明细或 API 时，只替换这份数据入口。
 
 function normalizeDay(value) {
   const text = String(value ?? '').trim()
@@ -244,20 +247,42 @@ export function buildSlotBoardData({
 
   const ledgerOutboundAvailable =
     sources?.outbound?.source === 'ledger' && sources?.outbound?.available !== false
+  const returnSourceRows = Array.isArray(sources?.returns?.rows) ? sources.returns.rows : []
+  const returnInboundResult = returnSourceRows.length
+    ? buildReturnInboundFlows(returnSourceRows, rows, {
+        dateFrom: PREVIEW_START_DATE,
+        dateTo: rangeEnd,
+      })
+    : null
+  const inboundFlowReal = Boolean(
+    returnInboundResult && returnInboundResult.stats.matchedRows > 0,
+  )
+  const returnRecordResult = returnSourceRows.length
+    ? buildReturnRecordsBySku(returnSourceRows, rows)
+    : null
+  const returnRecordsAvailable = Boolean(
+    returnRecordResult && returnRecordResult.stats.matchedRows > 0,
+  )
+  const returnsBySku = returnRecordResult?.bySku ?? new Map()
+
   const simulatedFlows = generateSimulatedFlows(rows, {
     startDate: PREVIEW_START_DATE,
     endDate: rangeEnd,
-    includeInbound: true,
+    includeInbound: !inboundFlowReal,
     includeOutbound: !ledgerOutboundAvailable,
   })
   let flowsBySku = simulatedFlows
+  let inboundStats = returnInboundResult?.stats ?? null
+  if (inboundFlowReal) {
+    flowsBySku = mergeFlowMaps(flowsBySku, returnInboundResult.flowsBySku)
+  }
   let outboundStats = null
   if (ledgerOutboundAvailable) {
     const outboundResult = buildLedgerOutboundFlows(sources.outbound.rows, rows, {
       dateFrom: PREVIEW_START_DATE,
       dateTo: rangeEnd,
     })
-    flowsBySku = mergeFlowMaps(simulatedFlows, outboundResult.flowsBySku)
+    flowsBySku = mergeFlowMaps(flowsBySku, outboundResult.flowsBySku)
     outboundStats = outboundResult.stats
   }
   const rowsBySku = new Map(rows.map((row) => [row.skuId, row]))
@@ -286,6 +311,13 @@ export function buildSlotBoardData({
         positiveStockSkus: positiveStockRows.length,
         matchedPositiveStockSkus: matchedPositiveStockRows,
       },
+      inboundFlowSource: inboundFlowReal ? 'return-ledger' : 'simulated',
+      inboundStats,
+      inboundRange: sources?.returns?.available
+        ? { from: sources.returns.from || '', to: sources.returns.to || '' }
+        : null,
+      returnRecordSource: returnRecordsAvailable ? 'return-ledger' : 'none',
+      returnStats: returnRecordResult?.stats ?? null,
       outboundFlowSource: ledgerOutboundAvailable ? 'ledger' : 'simulated',
       outboundStats,
     },
@@ -293,8 +325,9 @@ export function buildSlotBoardData({
       areaPlan: 'configured',
       stockLocations: 'simulated',
       stockRolls: stockRollCapability,
-      inboundFlows: 'simulated',
+      inboundFlows: inboundFlowReal ? 'return-ledger' : 'simulated',
       outboundFlows: ledgerOutboundAvailable ? 'ledger' : 'simulated',
+      returnRecords: returnRecordsAvailable ? 'return-ledger' : 'none',
       batchDetail: Boolean(PREVIEW_SIMULATION.batchDetail),
     },
     warehouses: PREVIEW_WAREHOUSES,
@@ -305,6 +338,7 @@ export function buildSlotBoardData({
     gradeTiers: spuGrades.tiers.map(({ key, label }) => ({ key, label })),
     rows,
     rowsBySku,
+    returnsBySku,
     flowsBySku,
   }
 }

@@ -156,9 +156,6 @@ function openArea(areaCode) {
               <td>{{ area.subWarehouseName || '—' }}</td>
               <td>
                 <strong>{{ area.areaCode }}</strong>
-                <span v-if="area.aliases?.length" class="sb-muted capacity-drawer__alias">
-                  别名 {{ area.aliases.join('、') }}
-                </span>
               </td>
               <td class="sb-num">{{ formatInt(area.capacitySlots) }}</td>
               <td class="sb-num">{{ formatSlot(area.usedSlots) }}</td>
@@ -218,11 +215,6 @@ function openArea(areaCode) {
 .capacity-drawer__table .sb-table th {
   height: 29px;
   font-size: 10.5px;
-}
-
-.capacity-drawer__alias {
-  margin-left: 5px;
-  font-size: 11px;
 }
 
 .capacity-drawer__util--tight {

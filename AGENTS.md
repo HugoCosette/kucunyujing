@@ -33,7 +33,7 @@
 
 ## 1. 硬约束（改了会出事，别改回去）
 
-1. **面板范围**：四个主面板 —— 主面板 `/`（导航名「需求表」）、采购下单 `/purchase`、销售表 `/sales`、设置 `/config`（导航名「配置板块」）+ 辅助页屏蔽列表 `/hidden`；采购下单页内分两个子面板 `/purchase` 下单面板与 `/purchase/history` 下单历史（只读，共用 `PurchaseOrderView.vue` 靠 `.purchase-tabs` 与 `route.name` 切换）；销售表页内分两个子面板 `/sales/ledger` 销售明细湖与 `/sales/dict` 缺出码率（共用 `SalesTabs`）。服务端模式另有三个 serverOnly 页面：登录 `/login`、操作历史 `/audit`（只读可导出）、账号管理 `/users`。顶部主导航按 需求表 → 采购下单 → 销售表 → 配置板块 排；导航入口只认 `src/data/panels.js`（`mainNavEntries` + `utilityNavEntries`，显示名取 `MAIN_PANEL.label` / `configLabel`），代码标识与路由不跟着改名；旧 `/purchase/settings`、旧 `/orders` 只保留跳转。
+1. **面板范围**：四个业务面板 —— 主面板 `/`（导航名「需求表」）、采购下单 `/purchase`、销售表 `/sales`、设置 `/config`（导航名「配置板块」）；另有库位看板预览 `/slot-board-preview` + 辅助页屏蔽列表 `/hidden`。采购下单页内分两个子面板 `/purchase` 下单面板与 `/purchase/history` 下单历史（只读，共用 `PurchaseOrderView.vue` 靠 `.purchase-tabs` 与 `route.name` 切换）；销售表页内分两个子面板 `/sales/ledger` 销售明细湖与 `/sales/dict` 缺出码率（共用 `SalesTabs`）。服务端模式另有三个 serverOnly 页面：登录 `/login`、操作历史 `/audit`（只读可导出）、账号管理 `/users`。顶部主导航按 需求表 → 采购下单 → 销售表 → 库位看板 → 配置板块 排；导航入口只认 `src/data/panels.js`（`mainNavEntries` + `utilityNavEntries`，名称与路径在 `MAIN_PANEL` 定义），代码标识与路由不跟着改名；旧 `/purchase/settings`、旧 `/orders` 只保留跳转。
 2. **一类口径只有一份实现**，改口径只改这一份，别在页面里再算一遍：
 
    | 口径 | 唯一实现 | 文档 |

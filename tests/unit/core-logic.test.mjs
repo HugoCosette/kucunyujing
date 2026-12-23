@@ -19,11 +19,22 @@ import { createEvaluator, summarizeEvaluation } from '../../src/stocking/engine.
 import { createDefaultConfig } from '../../src/stocking/defaults.js'
 import {
   buildLedgerOutboundFlows,
+  buildReturnInboundFlows,
+  buildReturnRecordsBySku,
   buildStockRollMap,
   mergeFlowMaps,
 } from '../../src/slotBoard/realData.js'
 import { simulateSlotBoardRows } from '../../src/slotBoard/simulation.js'
-import { computeGradeTabs, filterDetailRows, selectScopeRows } from '../../src/slotBoard/engine.js'
+import {
+  aggregateSubWarehouseStats,
+  buildBalanceView,
+  computeAreaStats,
+  computeGradeTabs,
+  filterDetailRows,
+  filterSpuRows,
+  groupSpuRows,
+  selectScopeRows,
+} from '../../src/slotBoard/engine.js'
 import {
   PREVIEW_AREA_PLAN,
   PREVIEW_END_DATE,
@@ -439,13 +450,167 @@ ok('TC-H09', '分仓分组：3号仓合并为 1 个分仓，不设楼层分组',
   eq(PREVIEW_AREA_PLAN.every((area) => !area.levelLabel), true)
 })
 
-ok('TC-H08', '红色预警 SKU 搜索只按品名 / 颜色匹配', () => {
+ok('TC-H13', '分仓汇总：合并区域容量与占坑，利用率按总量重算而不是平均', () => {
+  const rows = [
+    {
+      skuId: 'a', areaCode: 'AB', stockKg: 100, inRolls: 10, usedSlots: 2,
+      transitKg: 50, trRolls: 5, needSlots: 1, inflowKg: 30, outflowKg: 10,
+      urgencyTone: 'green',
+    },
+    {
+      skuId: 'b', areaCode: 'CE', stockKg: 200, inRolls: 20, usedSlots: 4,
+      transitKg: 0, trRolls: 0, needSlots: 0, inflowKg: 0, outflowKg: 20,
+      urgencyTone: 'red',
+    },
+  ]
+  const areas = computeAreaStats(
+    rows,
+    [
+      { areaKey: 'W1-AB', areaCode: 'AB', subWarehouseId: 'W1', subWarehouseName: '1号仓', warehouseName: '广州仓', capacitySlots: 5 },
+      { areaKey: 'W1-CE', areaCode: 'CE', subWarehouseId: 'W1', subWarehouseName: '1号仓', warehouseName: '广州仓', capacitySlots: 10 },
+      { areaKey: 'W1-FK', areaCode: 'FK', subWarehouseId: 'W1', subWarehouseName: '1号仓', warehouseName: '广州仓', capacitySlots: 5 },
+    ],
+    20,
+  )
+  const groups = aggregateSubWarehouseStats(areas)
+  eq(groups.length, 1)
+  const group = groups[0]
+  eq(group.subWarehouseName, '1号仓')
+  eq(group.warehouseName, '广州仓')
+  eq(group.capacitySlots, 20)
+  eq(group.areaCodes, ['AB', 'CE', 'FK'])
+  eq(group.areaCount, 3)
+  eq(group.rows.length, 2)
+  eq(group.usedSlots, 6)
+  eq(group.needSlots, 1)
+  eq(group.totalSlots, 7)
+  eq(group.utilization, 0.35, '7 ÷ 20，不是 (2/5 + 4/10 + 0/5) ÷ 3')
+  eq(group.remaining, 13)
+  eq(group.status.key, 'ok')
+  eq(group.stockKg, 300)
+  eq(group.inRolls, 30)
+  eq(group.transitKg, 50)
+  eq(group.trRolls, 5)
+  eq(group.totalStockKg, 350)
+  eq(group.totalRolls, 35)
+  eq(group.inflowKg, 30)
+  eq(group.outflowKg, 30)
+  eq(group.netKg, 0)
+  eq(group.warningCount, 1)
+})
+
+ok('TC-H08', '备货明细搜索只按品名 / 颜色匹配，预警筛选保留紧急 / 常规', () => {
   const rows = [
     { skuId: 'a', product: '网A', color: '本白', areaCode: 'AB', stockKg: 10 },
     { skuId: 'b', product: '网B', color: '黑色', areaCode: 'CE', stockKg: 20 },
   ]
   eq(filterDetailRows(rows, { search: 'AB' }).length, 0, '不按库位搜索')
   eq(filterDetailRows(rows, { search: '黑色' }).map((row) => row.skuId), ['b'])
+  const warnRows = [
+    { skuId: 'r', product: '网R', color: '红', areaCode: 'AB', stockKg: 10, urgencyTone: 'red' },
+    { skuId: 'y', product: '网Y', color: '黄', areaCode: 'AB', stockKg: 20, urgencyTone: 'yellow' },
+    { skuId: 'g', product: '网G', color: '绿', areaCode: 'AB', stockKg: 30, urgencyTone: 'green' },
+  ]
+  eq(filterDetailRows(warnRows, { warn: 'warn' }).map((row) => row.skuId).sort(), ['r', 'y'], '仅缺货预警 = 紧急 / 常规')
+  eq(filterDetailRows(warnRows, { warn: '' }).length, 3, '全部预警')
+})
+
+ok('TC-H12', '备货明细主表按 SPU（品名）聚合全部颜色，再按颜色下钻', () => {
+  const rows = [
+    { skuId: 'A|白', product: '网A', color: '本白', areaCode: 'AB', stockKg: 10, inRolls: 1, usedSlots: 1, transitKg: 2, trRolls: 1, needSlots: 1, gapKg: 3, normalStock: 10, urgencyTone: 'red', gradeKey: 's', gradeLabel: 'S' },
+    { skuId: 'A|黑', product: '网A', color: '黑色', areaCode: 'CE', stockKg: 5, inRolls: 1, usedSlots: 1, transitKg: 1, trRolls: 0, needSlots: 0, gapKg: 0, normalStock: 5, urgencyTone: 'green', gradeKey: 's', gradeLabel: 'S' },
+    { skuId: 'B|白', product: '网B', color: '本白', areaCode: 'AB', stockKg: 7, inRolls: 1, usedSlots: 1, transitKg: 0, trRolls: 0, needSlots: 0, gapKg: 0, normalStock: 0, urgencyTone: 'green', gradeKey: 'a', gradeLabel: 'A' },
+  ]
+  const grouped = groupSpuRows(rows, {
+    areaRemainingByCode: new Map([
+      ['AB', 100],
+      ['CE', 50],
+    ]),
+  })
+  eq(grouped.length, 2, '同品名多颜色合并为一行')
+  const first = grouped.find((row) => row.product === '网A')
+  eq(first.colorCount, 2)
+  eq(first.colors, ['本白', '黑色'])
+  eq(first.stockKg, 15)
+  eq(first.inRolls, 2)
+  eq(first.areaDisplay, '2 个区')
+  eq(first.areaRemaining, 150, '涉及区域剩余合计')
+  eq(first.gapKg, 3)
+  eq(first.warningCount, 1)
+  eq(filterSpuRows(grouped, { warn: 'warn' }).map((row) => row.product), ['网A'])
+  eq(filterSpuRows(grouped, { search: '黑色' }).map((row) => row.product), ['网A'], '颜色搜索命中所在 SPU')
+  eq(filterSpuRows(grouped, { area: 'AB' }).map((row) => row.product), ['网A', '网B'])
+  eq(filterSpuRows(grouped, { area: 'CE' }).map((row) => row.product), ['网A'])
+})
+
+ok('TC-H10', '回货表按 SKU / 回货日期汇总为真实流入', () => {
+  const returnRows = [
+    ['品名A', '1#黑', '2026-07-03', 120.5, 'C1', 'T1', '染厂A', '供应商A', '跟单A', '2026-06-30', 3, 'A+', '备注1'],
+    ['品名A', '1#黑', '2026-07-03', 80, 'C2', 'T2', '染厂A', '供应商A', '跟单A', '2026-06-29', 4, 'A', '备注2'],
+    ['品名B', '2#红', '2026-07-04', 50, '', '', '染厂B', '供应商B', '跟单B', '', null, '', ''],
+    ['未知品', '3#白', '2026-07-05', 10, '', '', '', '', '', '', null, '', ''],
+    ['品名A', '1#黑', '2026-12-10', 99, '', '', '', '', '', '', null, '', ''],
+  ]
+  const rows = [{ skuId: '品名A|1#黑' }, { skuId: '品名B|2#红' }]
+  const result = buildReturnInboundFlows(returnRows, rows, {
+    dateFrom: '2026-07-01',
+    dateTo: '2026-12-09',
+  })
+  const events = result.flowsBySku.get('品名A|1#黑') ?? []
+  eq(events.length, 1)
+  eq(events[0].date, '2026-07-03')
+  eq(events[0].qtyKg, 200.5)
+  eq(events[0].direction, 'in')
+  eq(events[0].simulated, false)
+  eq(events[0].source, 'return-ledger')
+  eq(result.stats.sourceRows, 4)
+  eq(result.stats.matchedRows, 3)
+  eq(result.stats.unmatchedRows, 1)
+  eq(result.stats.outsideRangeRows, 1)
+  eq(result.stats.aggregatedEvents, 2)
+})
+
+ok('TC-H11', '回货记录按 SKU 分组、倒序排列并可用于回货明细', () => {
+  const returnRows = [
+    ['品名A', '1#黑', '2026-07-03', 120.5, 'C1', 'T1', '染厂A', '供应商A', '跟单A', '2026-06-30', 3, 'A+', '备注1'],
+    ['品名A', '1#黑', '2026-07-04', 80, 'C2', 'T2', '染厂A', '供应商A', '跟单A', '2026-06-29', 4, 'A', '备注2'],
+    ['未知品', '3#白', '2026-07-05', 10, '', '', '', '', '', '', null, '', ''],
+  ]
+  const rows = [{ skuId: '品名A|1#黑' }]
+  const result = buildReturnRecordsBySku(returnRows, rows)
+  const records = result.bySku.get('品名A|1#黑') ?? []
+  eq(records.length, 2)
+  eq(records[0].returnDate, '2026-07-04')
+  eq(records[0].qtyKg, 80)
+  eq(records[0].cardNo, 'C2')
+  eq(records[0].factory, '染厂A')
+  eq(records[0].durationDays, 4)
+  eq(records[0].simulated, false)
+  eq(result.stats.unmatchedRows, 1)
+
+  const balance = buildBalanceView(
+    [
+      {
+        skuId: '品名A|1#黑',
+        product: '品名A',
+        color: '1#黑',
+        gradeKey: 'a',
+        gradeLabel: 'A',
+        warehouseId: 'GZ',
+        warehouseName: '广州仓',
+        areaCode: 'AB',
+      },
+    ],
+    { mode: 'batch' },
+    {
+      batchDetail: true,
+      returnsBySku: result.bySku,
+      returnRecordsAvailable: true,
+    },
+  )
+  eq(balance.source, 'return-ledger')
+  eq(balance.rows.length, 2)
+  eq(balance.summary.qtyKg, 200.5)
 })
 
 console.log('\n================ TEST SUMMARY ================')

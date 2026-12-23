@@ -13,12 +13,14 @@ import {
 } from '@/slotBoard/config'
 import { simulateBatches } from '@/slotBoard/simulation'
 import {
+  aggregateSubWarehouseStats,
   applyPeriodFlows,
   buildBalanceView,
   collectBalanceOptions,
   computeAreaStats,
   computeGradeTabs,
-  filterDetailRows,
+  filterSpuRows,
+  groupSpuRows,
   selectScopeRows,
   summarizeRows,
 } from '@/slotBoard/engine'
@@ -44,6 +46,7 @@ export const useSlotBoardStore = defineStore('slot-board', () => {
     dateTo: PREVIEW_END_DATE,
     search: '',
     area: '',
+    warn: '',
   })
 
   // 库存结存视图独立筛选，不受库位总览的分级 / 仓库 / 流量区间影响。
@@ -195,6 +198,7 @@ export const useSlotBoardStore = defineStore('slot-board', () => {
   function resetDetailFilters() {
     board.search = ''
     board.area = ''
+    board.warn = ''
   }
 
   function resetBalanceFilters() {
@@ -214,6 +218,7 @@ export const useSlotBoardStore = defineStore('slot-board', () => {
         stockRolls: '',
         inboundFlows: '',
         outboundFlows: '',
+        returnRecords: '',
         batchDetail: false,
       },
   )
@@ -261,6 +266,10 @@ export const useSlotBoardStore = defineStore('slot-board', () => {
     }),
   )
 
+  const scopeSpuCount = computed(
+    () => new Set(scopeRows.value.map((row) => row.product)).size,
+  )
+
   const summary = computed(() =>
     summarizeRows(scopeRows.value, totalCapacity.value),
   )
@@ -273,28 +282,47 @@ export const useSlotBoardStore = defineStore('slot-board', () => {
     () => new Map(areaStats.value.map((stat) => [stat.areaCode, stat])),
   )
 
-  const redWarningRows = computed(() =>
-    scopeRows.value.filter((row) => row.urgencyTone === 'red'),
+  // 分仓汇总：区域列表里点「分仓」单元格打开同一套区域抽屉，数字按分仓整体聚合。
+  const subWarehouseStats = computed(() => aggregateSubWarehouseStats(areaStats.value))
+  const subWarehouseStatByKey = computed(
+    () => new Map(subWarehouseStats.value.map((stat) => [stat.subWarehouseKey, stat])),
+  )
+
+  const detailColorRows = computed(() =>
+    board.area
+      ? scopeRows.value.filter((row) => row.areaCode === board.area)
+      : scopeRows.value,
   )
 
   const detailRows = computed(() =>
-    filterDetailRows(redWarningRows.value, {
-      search: board.search,
-      area: board.area,
-    }),
+    filterSpuRows(
+      groupSpuRows(detailColorRows.value, {
+        totalCapacity: totalCapacity.value,
+        areaRemainingByCode: new Map(
+          areaStats.value.map((area) => [area.areaCode, area.remaining]),
+        ),
+      }),
+      { search: board.search, warn: board.warn },
+    ),
   )
 
   const detailSummary = computed(() =>
     summarizeRows(detailRows.value, totalCapacity.value),
   )
 
+  const detailWarningCount = computed(
+    () => detailRows.value.filter((row) => (row.warningCount || 0) > 0).length,
+  )
+
   const detailAreaSummary = computed(() => {
     const codes = new Set()
     let remaining = 0
     for (const row of detailRows.value) {
-      if (codes.has(row.areaCode)) continue
-      codes.add(row.areaCode)
-      remaining += areaStatByCode.value.get(row.areaCode)?.remaining ?? 0
+      for (const code of row.areaCodes ?? []) {
+        if (codes.has(code)) continue
+        codes.add(code)
+        remaining += areaStatByCode.value.get(code)?.remaining ?? 0
+      }
     }
     return { count: codes.size, remaining }
   })
@@ -315,26 +343,20 @@ export const useSlotBoardStore = defineStore('slot-board', () => {
       totalCapacity: totalCapacity.value,
       dataDate: meta.value?.rangeEnd || PREVIEW_END_DATE,
       batchDetail: capabilities.value.batchDetail,
+      returnsBySku: dataset.value?.returnsBySku ?? new Map(),
+      returnRecordsAvailable: capabilities.value.returnRecords === 'return-ledger',
     }),
   )
 
-  // 打开 SKU 抽屉时，按当前库位总览的流量区间补上该 SKU 的流入 / 流出。
-  function resolveSku(skuId) {
-    const base = dataset.value?.rowsBySku?.get(String(skuId ?? ''))
-    if (!base) return null
-    return applyPeriodFlows(
-      [base],
-      flowsBySku.value,
-      board.dateFrom,
-      board.dateTo,
-      { rollsPerSlot: rollsPerSlot.value },
-    )[0]
-  }
-
-  // SKU 抽屉里的批次明细：沿用同一份确定性模拟，不写入现有库存或批次。
+  // 颜色明细里的批次 / 回货记录：
+  // 有回货表时显示真实历史回货记录；没有时才退回确定性模拟批次。
   function batchesOf(skuId) {
-    const base = dataset.value?.rowsBySku?.get(String(skuId ?? ''))
+    const id = String(skuId ?? '')
+    const base = dataset.value?.rowsBySku?.get(id)
     if (!base) return []
+    if (dataset.value?.capabilities?.returnRecords === 'return-ledger') {
+      return dataset.value?.returnsBySku?.get(id) ?? []
+    }
     return simulateBatches(base, {
       dataDate: meta.value?.dataDate || PREVIEW_END_DATE,
     })
@@ -356,7 +378,6 @@ export const useSlotBoardStore = defineStore('slot-board', () => {
     setBoardDateRange,
     resetDetailFilters,
     resetBalanceFilters,
-    resolveSku,
     batchesOf,
     meta,
     capabilities,
@@ -372,12 +393,15 @@ export const useSlotBoardStore = defineStore('slot-board', () => {
     gradeTabs,
     periodRows,
     scopeRows,
+    scopeSpuCount,
     summary,
     areaStats,
     areaStatByCode,
-    redWarningRows,
+    subWarehouseStats,
+    subWarehouseStatByKey,
     detailRows,
     detailSummary,
+    detailWarningCount,
     detailAreaSummary,
     balanceOptions,
     fullAreaStats,

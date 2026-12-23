@@ -8,6 +8,9 @@ export const MAIN_PANEL = {
   allLabel: '销售表',
   allPath: '/sales',
   allRouteName: 'sales',
+  slotBoardLabel: '库位看板',
+  slotBoardPath: '/slot-board-preview',
+  slotBoardRouteName: 'slotBoardPreview',
   // 销售表的两个子面板：销售表（主表）/ 销售明细湖（日期监测清单 + 缺天忽略 + 月分片）。
   // 与「采购下单 → 下单面板 / 下单历史」同模式：顶部导航仍只有四个入口，子面板只在页内切换。
   salesTabLabel: '销售表',
@@ -48,7 +51,7 @@ export const MAIN_PANEL = {
   usersRouteName: 'users',
 }
 
-// 顶部导航入口：需求表 → 采购下单 → 销售表 → 配置板块（备货配置 + 下单配置）。
+// 顶部导航入口：需求表 → 采购下单 → 销售表 → 库位看板 → 配置板块。
 export const mainNavEntries = [
   { key: MAIN_PANEL.key, label: MAIN_PANEL.label, path: MAIN_PANEL.path },
   {
@@ -57,6 +60,11 @@ export const mainNavEntries = [
     path: MAIN_PANEL.purchasePath,
   },
   { key: `${MAIN_PANEL.key}-all`, label: MAIN_PANEL.allLabel, path: MAIN_PANEL.allPath },
+  {
+    key: `${MAIN_PANEL.key}-slot-board`,
+    label: MAIN_PANEL.slotBoardLabel,
+    path: MAIN_PANEL.slotBoardPath,
+  },
   {
     key: `${MAIN_PANEL.key}-config`,
     label: MAIN_PANEL.configLabel,

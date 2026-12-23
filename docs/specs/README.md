@@ -25,6 +25,7 @@
 | [数据持久化方案.md](./数据持久化方案.md) | 快照 / 计划层 / 订单 / 手工层 / 明细湖 / 服务端写入与同步 / 备份恢复 | `src/data/repo.js`、`persistence.js`、`httpRepo.js`、`server/*` | [04-数据存储与恢复](../guides/04-数据存储与恢复.md) |
 | [服务端部署与多人协作.md](./服务端部署与多人协作.md) | 服务器部署与运行形态、账号登录与权限、操作历史审计、危险操作密码、SSE 同步、导入锁、备份恢复与运维 | `server/app.js`、`server/auth.js`、`server/imports.js`、`server/transfer.js`、`server/seed.js` | [04-数据存储与恢复](../guides/04-数据存储与恢复.md) |
 | [前端视图与交互.md](./前端视图与交互.md) | 面板、列、筛选、弹窗、导入、屏蔽 | `src/views/`、`src/components/` | [05-界面与操作](../guides/05-界面与操作.md) |
+| [库位看板.md](./库位看板.md) | 库位看板预览入口、页面边界与数据来源 | `src/views/SlotBoardView.vue`、`src/slotBoard/` | — |
 | [主面板性能优化.md](./主面板性能优化.md) | 行缓存、虚拟滚动、Worker | `src/views/InventoryPanelView.vue` | [05-界面与操作](../guides/05-界面与操作.md) |
 | [开发迭代记录.md](./开发迭代记录.md) | 里程碑索引（详细历史看 `git log`） | — | — |
 | [文档规范.md](./文档规范.md) | **文档怎么写、怎么维护**（含 guides 的写法与更新要求） | — | — |

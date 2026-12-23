@@ -7,47 +7,42 @@ const rawNumber = (value) => {
   return Number.isFinite(number) ? number : null
 }
 
+// 看板所有数字统一四舍五入到整数；负数按绝对值取整后再带符号。
+const roundWhole = (number) => {
+  const rounded = Math.round(Math.abs(number))
+  if (rounded === 0) return 0
+  return number < 0 ? -rounded : rounded
+}
+
 export function formatInt(value) {
   const number = rawNumber(value)
   if (number === null) return '—'
-  return Math.round(number).toLocaleString('zh-CN')
+  return roundWhole(number).toLocaleString('zh-CN')
 }
 
 export function formatQty(value) {
   const number = rawNumber(value)
   if (number === null) return '—'
-  if (number === 0) return '0'
-  const absolute = Math.abs(number)
-  const digits = absolute >= 100 ? 0 : absolute >= 10 ? 1 : 2
-  return number.toLocaleString('zh-CN', {
-    minimumFractionDigits: 0,
-    maximumFractionDigits: digits,
-  })
+  return roundWhole(number).toLocaleString('zh-CN')
 }
 
 export function formatSlot(value) {
   const number = rawNumber(value)
   if (number === null) return '—'
-  const rounded = Number(number.toFixed(1))
-  if (Math.abs(rounded - Math.round(rounded)) < 0.05) {
-    return Math.round(rounded).toLocaleString('zh-CN')
-  }
-  return rounded.toLocaleString('zh-CN', {
-    minimumFractionDigits: 1,
-    maximumFractionDigits: 1,
-  })
+  return roundWhole(number).toLocaleString('zh-CN')
 }
 
-export function formatPercent(value, digits = 1) {
+export function formatPercent(value, digits = 0) {
   const number = rawNumber(value)
   if (number === null) return '—'
+  if (digits <= 0) return `${roundWhole(number * 100)}%`
   return `${(number * 100).toFixed(digits)}%`
 }
 
 export function formatSignedInt(value) {
   const number = rawNumber(value)
   if (number === null) return '—'
-  const rounded = Math.round(number)
+  const rounded = roundWhole(number)
   if (rounded === 0) return '0'
   const text = Math.abs(rounded).toLocaleString('zh-CN')
   return `${rounded > 0 ? '+' : '-'}${text}`
@@ -56,16 +51,13 @@ export function formatSignedInt(value) {
 export function formatSignedQty(value) {
   const number = rawNumber(value)
   if (number === null) return '—'
-  if (Math.abs(number) < 0.005) return '0'
-  return `${number > 0 ? '+' : '-'}${formatQty(Math.abs(number))}`
+  const rounded = roundWhole(number)
+  if (rounded === 0) return '0'
+  return `${rounded > 0 ? '+' : '-'}${Math.abs(rounded).toLocaleString('zh-CN')}`
 }
 
 export function formatSignedSlot(value) {
-  const number = rawNumber(value)
-  if (number === null) return '—'
-  const rounded = Number(number.toFixed(1))
-  if (Math.abs(rounded) < 0.05) return '0'
-  return `${rounded > 0 ? '+' : '-'}${formatSlot(Math.abs(rounded))}`
+  return formatSignedQty(value)
 }
 
 export function formatShortDate(value) {
@@ -108,5 +100,5 @@ export function statusLabel(status) {
 
 export function formatRuleValue(rule) {
   const keyword = String(rule?.keyword ?? '').trim()
-  return `${keyword || '默认'}：${Number(rule?.kgPerRoll) || 0} 公斤/条`
+  return `${keyword || '默认'}：${formatInt(Number(rule?.kgPerRoll) || 0)} 公斤/条`
 }

@@ -22,7 +22,7 @@ export function statusFor(utilization) {
   return { key: 'ok', label: '正常' }
 }
 
-// 预警沿用现有系统；页面底部红色预警只看 urgencyTone = red（紧急补货）。
+// 预警沿用现有系统；备货明细的「仅缺货预警」筛选按需补货预警（紧急 / 常规）。
 export function isReplenishWarning(row) {
   return row?.urgencyTone === 'red' || row?.urgencyTone === 'yellow'
 }
@@ -142,12 +142,18 @@ export function computeGradeTabs(rows, gradeTiers = [], warehouse = '') {
   const scoped = warehouse
     ? (rows ?? []).filter((row) => row.warehouseId === warehouse)
     : (rows ?? [])
-  const counts = new Map()
+  const productsByGrade = new Map()
+  const products = new Set()
+  let index = 0
   for (const row of scoped) {
+    const identity = row.product || row.skuId || `#${index}`
+    index += 1
+    products.add(identity)
     const key = row.gradeKey || 'ungraded'
-    counts.set(key, (counts.get(key) || 0) + 1)
+    if (!productsByGrade.has(key)) productsByGrade.set(key, new Set())
+    productsByGrade.get(key).add(identity)
   }
-  const total = scoped.length
+  const total = products.size
   const withShare = (tab) => ({
     ...tab,
     share: total > 0 ? tab.count / total : 0,
@@ -158,13 +164,17 @@ export function computeGradeTabs(rows, gradeTiers = [], warehouse = '') {
       withShare({
         key: tier.key,
         label: tier.label,
-        count: counts.get(tier.key) || 0,
+        count: productsByGrade.get(tier.key)?.size || 0,
       }),
     )
   }
-  if ((counts.get('ungraded') || 0) > 0) {
+  if ((productsByGrade.get('ungraded')?.size || 0) > 0) {
     tabs.push(
-      withShare({ key: 'ungraded', label: '未分级', count: counts.get('ungraded') || 0 }),
+      withShare({
+        key: 'ungraded',
+        label: '未分级',
+        count: productsByGrade.get('ungraded').size,
+      }),
     )
   }
   return tabs
@@ -217,6 +227,61 @@ export function computeAreaStats(
   })
 }
 
+// 分仓汇总：把同一分仓下的区域合并成与区域同形的汇总对象，复用区域抽屉。
+// 利用率按 总占坑 ÷ 总容量 重算，不能拿各区域利用率取平均。
+export function aggregateSubWarehouseStats(areaStats) {
+  const groups = new Map()
+  for (const area of areaStats ?? []) {
+    const key = String(area.subWarehouseId || area.subWarehouseName || '其他分仓')
+    if (!groups.has(key)) {
+      groups.set(key, {
+        subWarehouseKey: key,
+        subWarehouseId: area.subWarehouseId || '',
+        subWarehouseName: area.subWarehouseName || '其他分仓',
+        warehouseName: area.warehouseName || '',
+        areas: [],
+      })
+    }
+    groups.get(key).areas.push(area)
+  }
+  return [...groups.values()].map((group) => {
+    const areas = group.areas
+    const rows = areas.flatMap((area) => area.rows ?? [])
+    const capacitySlots = areas.reduce(
+      (sum, area) => sum + (Number(area.capacitySlots) || 0),
+      0,
+    )
+    const summary = summarizeRows(rows, capacitySlots)
+    const areaCodes = areas.map((area) => area.areaCode).filter(Boolean)
+    return {
+      ...group,
+      areaKey: `sub-${group.subWarehouseKey}`,
+      areaCode: `sub-${group.subWarehouseKey}`,
+      areaCodes,
+      areaCount: areas.length,
+      rows,
+      rowCount: rows.length,
+      capacitySlots,
+      stockKg: summary.stockKg,
+      inRolls: summary.inRolls,
+      usedSlots: summary.usedSlots,
+      transitKg: summary.transitKg,
+      trRolls: summary.trRolls,
+      needSlots: summary.needSlots,
+      totalStockKg: summary.totalStockKg,
+      totalRolls: summary.totalRolls,
+      totalSlots: summary.totalSlots,
+      remaining: summary.remaining,
+      utilization: summary.utilization,
+      status: summary.status,
+      warningCount: summary.warningCount,
+      inflowKg: summary.inflowKg,
+      outflowKg: summary.outflowKg,
+      netKg: summary.netKg,
+    }
+  })
+}
+
 function rowSearchText(row) {
   // 结存搜索按品名 / 颜色 / 库位（区域、分仓、仓库）匹配。
   return [row.product, row.color, row.areaCode, row.floorName, row.warehouseName]
@@ -252,6 +317,117 @@ export function filterDetailRows(
   })
 }
 
+/**
+ * 主备货明细按 SPU（品名）聚合：同一品名的全部颜色合并成一行。
+ * 行内保留 colorRows，供「品名明细 → 颜色维度 → 颜色批次」下钻使用。
+ */
+export function groupSpuRows(
+  rows,
+  { totalCapacity = PREVIEW_TOTAL_CAPACITY, areaRemainingByCode = null } = {},
+) {
+  const groups = new Map()
+  for (const row of rows ?? []) {
+    const product = String(row.product ?? '').trim() || '—'
+    let group = groups.get(product)
+    if (!group) {
+      group = { product, colorRows: [], colors: [], areaCodes: [], modeLabels: [] }
+      groups.set(product, group)
+    }
+    group.colorRows.push(row)
+    if (row.color && !group.colors.includes(row.color)) group.colors.push(row.color)
+    if (row.areaCode && !group.areaCodes.includes(row.areaCode)) {
+      group.areaCodes.push(row.areaCode)
+    }
+    if (row.modeLabel && !group.modeLabels.includes(row.modeLabel)) {
+      group.modeLabels.push(row.modeLabel)
+    }
+  }
+
+  return [...groups.values()].map((group) => {
+    const colorRows = group.colorRows
+    const summary = summarizeRows(colorRows, totalCapacity)
+    let gapKg = 0
+    let normalKg = 0
+    let warningRankValue = 0
+    for (const row of colorRows) {
+      gapKg += Number(row.gapKg) || 0
+      const normal = Number(row.normalStock)
+      if (Number.isFinite(normal) && normal > 0) normalKg += normal
+      warningRankValue = Math.max(warningRankValue, warningRank(row))
+    }
+    const first = colorRows[0] ?? {}
+    const areas = group.areaCodes
+    const areaRemaining = areas.reduce((sum, code) => {
+      const value = Number(areaRemainingByCode?.get?.(code))
+      return sum + (Number.isFinite(value) ? value : 0)
+    }, 0)
+    const areaDisplay = !areas.length
+      ? '—'
+      : areas.length === 1
+        ? areas[0]
+        : `${areas.length} 个区`
+    return {
+      isSpu: true,
+      product: group.product,
+      colorRows,
+      colorCount: colorRows.length,
+      colors: group.colors,
+      gradeKey: first.gradeKey || 'ungraded',
+      gradeLabel: first.gradeLabel || '未分级',
+      modeLabels: group.modeLabels,
+      modeLabel: group.modeLabels.join(' / '),
+      areaCodes: areas,
+      areaDisplay,
+      areaRemaining: areas.length ? areaRemaining : 0,
+      stockKg: summary.stockKg,
+      inRolls: summary.inRolls,
+      usedSlots: summary.usedSlots,
+      transitKg: summary.transitKg,
+      trRolls: summary.trRolls,
+      needSlots: summary.needSlots,
+      inflowKg: summary.inflowKg,
+      outflowKg: summary.outflowKg,
+      inflowRolls: summary.inflowRolls,
+      outflowRolls: summary.outflowRolls,
+      inflowSlots: summary.inflowSlots,
+      outflowSlots: summary.outflowSlots,
+      netKg: summary.netKg,
+      deltaRolls: summary.deltaRolls,
+      deltaSlots: summary.deltaSlots,
+      gapKg,
+      normalKg,
+      gapRate: normalKg > 0 ? gapKg / normalKg : 0,
+      warningCount: summary.warningCount,
+      warningRank: warningRankValue,
+      negativeStock: colorRows.some((row) => row.negativeStock),
+      stockRollsAnomaly: colorRows.some((row) => row.stockRollsAnomaly),
+    }
+  })
+}
+
+export function filterSpuRows(
+  rows,
+  { search = '', area = '', warn = '' } = {},
+) {
+  const query = String(search ?? '').trim().toLowerCase()
+  const filtered = (rows ?? []).filter((row) => {
+    if (area && !(row.areaCodes ?? []).includes(area)) return false
+    if (warn === 'warn' && !(row.warningCount > 0)) return false
+    if (query) {
+      const haystack = `${row.product ?? ''} ${(row.colors ?? []).join(' ')}`.toLowerCase()
+      if (!haystack.includes(query)) return false
+    }
+    return true
+  })
+  return filtered.sort((first, second) => {
+    const warnDiff = (second.warningRank || 0) - (first.warningRank || 0)
+    if (warnDiff !== 0) return warnDiff
+    const stockDiff = (Number(second.stockKg) || 0) - (Number(first.stockKg) || 0)
+    if (stockDiff !== 0) return stockDiff
+    return textCollator.compare(first.product, second.product)
+  })
+}
+
 export function collectBalanceOptions(rows) {
   const names = new Set()
   const colors = new Set()
@@ -268,6 +444,7 @@ export function collectBalanceOptions(rows) {
 /**
  * 库存结存（全仓台账口径）的筛选、分组和批次展开。
  * 不读取库位总览的分级 / 库存仓 / 流量日期，只使用传入的平衡视图筛选。
+ * `batch` 模式有回货表时展开真实历史回货记录；没有时才退回模拟批次。
  */
 export function buildBalanceView(allRows, filters = {}, options = {}) {
   const sourceRows = Array.isArray(allRows) ? allRows : []
@@ -289,52 +466,99 @@ export function buildBalanceView(allRows, filters = {}, options = {}) {
   })
 
   if (mode === 'batch') {
+    const returnRecordsAvailable = Boolean(options.returnRecordsAvailable)
     let batchRows = []
-    for (const row of baseRows) {
-      const batches = simulateBatches(row, {
-        dataDate: options.dataDate || PREVIEW_END_DATE,
-      })
-      for (const batch of batches) {
-        batchRows.push({
-          ...batch,
-          skuId: row.skuId,
-          modeKey: row.gradeKey,
-          modeLabel: row.gradeLabel,
-          warehouseId: row.warehouseId,
-          warehouseName: row.warehouseName,
-          areaRemaining: options.areaRemainingByCode?.get(row.areaCode) ?? 0,
+    if (returnRecordsAvailable) {
+      const recordsBySku =
+        options.returnsBySku instanceof Map ? options.returnsBySku : new Map()
+      for (const row of baseRows) {
+        for (const record of recordsBySku.get(row.skuId) ?? []) {
+          batchRows.push({
+            ...record,
+            skuId: row.skuId,
+            modeKey: row.gradeKey,
+            modeLabel: row.gradeLabel,
+            warehouseId: row.warehouseId,
+            warehouseName: row.warehouseName,
+            areaRemaining: options.areaRemainingByCode?.get(row.areaCode) ?? 0,
+          })
+        }
+      }
+    } else {
+      for (const row of baseRows) {
+        const batches = simulateBatches(row, {
+          dataDate: options.dataDate || PREVIEW_END_DATE,
         })
+        for (const batch of batches) {
+          batchRows.push({
+            ...batch,
+            skuId: row.skuId,
+            modeKey: row.gradeKey,
+            modeLabel: row.gradeLabel,
+            warehouseId: row.warehouseId,
+            warehouseName: row.warehouseName,
+            areaRemaining: options.areaRemainingByCode?.get(row.areaCode) ?? 0,
+          })
+        }
       }
     }
     if (query) {
       batchRows = batchRows.filter((batch) =>
-        [
-          batch.product,
-          batch.color,
-          batch.areaCode,
-          batch.floorName,
-          batch.batchNo,
-          batch.status,
-          batch.slot,
-          batch.warehouseName,
-          batch.specPack,
-          batch.memo,
-        ]
+        (returnRecordsAvailable
+          ? [
+              batch.product,
+              batch.color,
+              batch.cardNo,
+              batch.tankNo,
+              batch.factory,
+              batch.supplier,
+              batch.follower,
+              batch.grade,
+              batch.note,
+              batch.returnDate,
+              batch.orderDate,
+            ]
+          : [
+              batch.product,
+              batch.color,
+              batch.areaCode,
+              batch.floorName,
+              batch.batchNo,
+              batch.status,
+              batch.slot,
+              batch.warehouseName,
+              batch.specPack,
+              batch.memo,
+            ]
+        )
           .filter(Boolean)
           .join(' ')
           .toLowerCase()
           .includes(query),
       )
     }
-    batchRows.sort(
-      (first, second) =>
-        (Number(second.qtyKg) || 0) - (Number(first.qtyKg) || 0) ||
-        textCollator.compare(first.batchNo, second.batchNo),
-    )
+    if (returnRecordsAvailable) {
+      batchRows.sort(
+        (first, second) =>
+          String(second.returnDate || '').localeCompare(String(first.returnDate || '')) ||
+          textCollator.compare(first.product, second.product) ||
+          textCollator.compare(first.color, second.color) ||
+          String(first.recordKey || '').localeCompare(String(second.recordKey || '')),
+      )
+    } else {
+      batchRows.sort(
+        (first, second) =>
+          (Number(second.qtyKg) || 0) - (Number(first.qtyKg) || 0) ||
+          textCollator.compare(first.batchNo, second.batchNo),
+      )
+    }
     const qtyKg = batchRows.reduce((sum, batch) => sum + (Number(batch.qtyKg) || 0), 0)
-    const rolls = batchRows.reduce((sum, batch) => sum + (Number(batch.rolls) || 0), 0)
+    const rolls = returnRecordsAvailable
+      ? 0
+      : batchRows.reduce((sum, batch) => sum + (Number(batch.rolls) || 0), 0)
     return {
       mode,
+      source: returnRecordsAvailable ? 'return-ledger' : 'simulation',
       rows: batchRows,
       totalCount: sourceRows.length,
       sourceCount: baseRows.length,
