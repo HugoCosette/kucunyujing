@@ -1,8 +1,11 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
-import { ElButton, ElDialog, ElInput } from 'element-plus'
+import { ElButton, ElDialog, ElInput, ElMessageBox } from 'element-plus'
 import { saveWorkbook } from '@/utils/xlsxWrite'
 import { parseProductColorSkuId } from '@/utils/inventory'
+import { loadCleaningCache } from '@/utils/cleaningCache'
+import { normalizeDiffKey } from '@/utils/dictDiff'
+import { useDictionaryRateWrite } from '@/composables/useDictionaryRateWrite'
 
 // 「SKU 数据变动」：每次导入后跟上一份比出来的「生产中」迁移，回答「这批货从哪挪到了哪」。
 // 全表只看生产排期快照：生产中 ↓ = 进仓，生产中 ↑ = 生产（今日已下单 / 外部）；在仓不参与核对。
@@ -17,7 +20,8 @@ const FILTERS = [
   { key: 'toProducing', label: '→生产中' },
   { key: 'toStock', label: '→回货' },
   { key: 'voided', label: '→作废' },
-  { key: 'io', label: '新增 / 消失' },
+  { key: 'added', label: '新增SKU' },
+  { key: 'missingRate', label: '新增缺出码率' },
 ]
 
 // 状态键 → 文案；改文案不用迁移已存的 diff。
@@ -34,14 +38,13 @@ const STATE_LABELS = {
 
 const KIND_LABELS = {
   added: '新增',
-  removed: '消失',
   toProducing: '→生产中',
   toStock: '→回货',
   voided: '→作废',
 }
 
 // 父行分项标签与同 SKU 子行的排列顺序：异常/待处理在前，回货在后。
-const KIND_SUMMARY_ORDER = ['voided', 'toProducing', 'toStock', 'added', 'removed']
+const KIND_SUMMARY_ORDER = ['voided', 'toProducing', 'toStock', 'added']
 
 // 「外部」只有一个来源：本系统昨天没登记这张单，今天排期里却出现了这个 SKU 的量。
 const EXTERNAL_HINT = '该单未在本系统昨日下单登记，今天新增进排期表，来源未知'
@@ -56,6 +59,34 @@ const filter = ref('all')
 const keyword = ref('')
 const collapsedProducts = ref(new Set())
 
+const MISSING_RATE_PAGE_SIZE = 30
+const rateDraft = ref({})
+const appliedRateNames = ref(new Set())
+const dictRateNames = ref(new Set())
+const ratePage = ref(1)
+const {
+  busy: rateBusy,
+  hasSnapshot,
+  recomputeProgress,
+  syncSnapshot,
+  applyRates,
+} = useDictionaryRateWrite()
+
+async function refreshDictionaryRates() {
+  try {
+    const cache = await loadCleaningCache()
+    const names = new Set()
+    for (const row of cache.rates ?? []) {
+      const name = normalizeDiffKey(row?.['品名'])
+      const rate = Number(row?.['出码率'])
+      if (name && rate > 0) names.add(name)
+    }
+    dictRateNames.value = names
+  } catch (error) {
+    console.warn('读取清洗字典出码率失败', error)
+  }
+}
+
 watch(
   () => props.modelValue,
   (open) => {
@@ -64,22 +95,130 @@ watch(
     filter.value = 'all'
     keyword.value = ''
     collapsedProducts.value = new Set()
+    rateDraft.value = {}
+    appliedRateNames.value = new Set()
+    ratePage.value = 1
+    void syncSnapshot()
+    void refreshDictionaryRates()
   },
 )
+
+watch(index, () => {
+  rateDraft.value = {}
+  appliedRateNames.value = new Set()
+  ratePage.value = 1
+})
 
 const current = computed(() => props.entries[index.value] ?? null)
 const summary = computed(() => current.value?.summary ?? null)
 // 老报表里的「新增」行可能只存了唯一标识（排期有、库存总表没有的 SKU），
 // 名称与颜色从「品名|颜色」还原，避免界面上只剩一个「—」。
 const rows = computed(() =>
-  (current.value?.rows ?? []).map((row) => {
-    const product = String(row?.product ?? '').trim()
-    const color = String(row?.color ?? '').trim()
-    if (product && color) return row
-    const parts = parseProductColorSkuId(row?.skuId)
-    return { ...row, product: product || parts.product, color: color || parts.color }
-  }),
+  (current.value?.rows ?? [])
+    .filter((row) => row?.kind !== 'removed')
+    .map((row) => {
+      const product = String(row?.product ?? '').trim()
+      const color = String(row?.color ?? '').trim()
+      if (product && color) return row
+      const parts = parseProductColorSkuId(row?.skuId)
+      return { ...row, product: product || parts.product, color: color || parts.color }
+    }),
 )
+
+// 「新增缺出码率」：本次导入引擎回传的缺率新 SKU（按 SPU 分组；已补过 / 字典已有率的剔除）。
+const allMissingRateGroups = computed(() => {
+  const groups = new Map()
+  for (const item of current.value?.missingRateSkus ?? []) {
+    const name = String(item?.product ?? '').trim()
+    const color = String(item?.color ?? '').trim()
+    if (!name || !color) continue
+    const key = normalizeDiffKey(name)
+    if (dictRateNames.value.has(key) || appliedRateNames.value.has(key)) continue
+    let group = groups.get(name)
+    if (!group) {
+      group = { name, colors: [], treeCategory: '' }
+      groups.set(name, group)
+    }
+    if (!group.colors.includes(color)) group.colors.push(color)
+    if (!group.treeCategory && item?.treeCategory) {
+      group.treeCategory = String(item.treeCategory).trim()
+    }
+  }
+  return [...groups.values()].sort((a, b) => compareNatural(a.name, b.name))
+})
+
+const missingRateSkuCount = computed(() =>
+  allMissingRateGroups.value.reduce((sum, group) => sum + group.colors.length, 0),
+)
+
+const filteredMissingRateGroups = computed(() => {
+  const word = keyword.value.trim().toLocaleLowerCase('zh-CN')
+  if (!word) return allMissingRateGroups.value
+  return allMissingRateGroups.value.filter((group) =>
+    group.name.toLocaleLowerCase('zh-CN').includes(word),
+  )
+})
+
+const missingRatePageCount = computed(() =>
+  Math.max(1, Math.ceil(filteredMissingRateGroups.value.length / MISSING_RATE_PAGE_SIZE)),
+)
+
+const pagedMissingRateGroups = computed(() => {
+  const start = (ratePage.value - 1) * MISSING_RATE_PAGE_SIZE
+  return filteredMissingRateGroups.value.slice(start, start + MISSING_RATE_PAGE_SIZE)
+})
+
+const filledRateRows = computed(() =>
+  allMissingRateGroups.value
+    .map((group) => ({ name: group.name, rate: Number(rateDraft.value[group.name]) || 0 }))
+    .filter((row) => row.rate > 0),
+)
+
+watch(keyword, () => {
+  ratePage.value = 1
+})
+watch(missingRatePageCount, (count) => {
+  if (ratePage.value > count) ratePage.value = count
+})
+
+async function applyRateDrafts() {
+  if (rateBusy.value) return
+  const filled = filledRateRows.value
+  if (!filled.length) return
+  const selected = new Set(filled.map((row) => row.name))
+  const colors = allMissingRateGroups.value
+    .filter((group) => selected.has(group.name))
+    .flatMap((group) =>
+      group.colors.map((color) => ({
+        品名: group.name,
+        颜色: color,
+        单位: '码',
+        树形分类: group.treeCategory || '',
+      })),
+    )
+  try {
+    await ElMessageBox.confirm(
+      `将补入 ${filled.length} 个品名的产品资料并写入出码率，随后按新系数重算。`,
+      '应用出码率',
+      { type: 'warning', confirmButtonText: '确定', cancelButtonText: '取消' },
+    )
+  } catch {
+    return
+  }
+  const applied = await applyRates({
+    rates: filled.map((row) => ({ 品名: row.name, 出码率: row.rate })),
+    colors,
+    sourceFiles: ['新增缺出码率'],
+    successText: (result) => `已写入 ${result.addedSku} 个 SKU / ${result.addedRate} 条出码率`,
+  })
+  if (!applied) return
+  const nextNames = new Set(appliedRateNames.value)
+  for (const row of filled) nextNames.add(normalizeDiffKey(row.name))
+  appliedRateNames.value = nextNames
+  const nextDraft = { ...rateDraft.value }
+  for (const row of filled) delete nextDraft[row.name]
+  rateDraft.value = nextDraft
+}
 
 // 页头只留两段：数据日 20261025 · 业务日 20261026，日期一律 YYYYMMDD。
 const headMeta = computed(() => {
@@ -106,19 +245,25 @@ function entryLabel(entry) {
 
 function matchesFilter(row, key) {
   if (key === 'all') return true
-  if (key === 'io') return row.kind === 'added' || row.kind === 'removed'
+  if (key === 'added') return row.kind === 'added'
+  if (key === 'missingRate') return false
   return row.kind === key
 }
 
 const counts = computed(() => {
   const result = {}
   for (const item of FILTERS) {
+    if (item.key === 'missingRate') {
+      result[item.key] = allMissingRateGroups.value.length
+      continue
+    }
     result[item.key] = rows.value.filter((row) => matchesFilter(row, item.key)).length
   }
   return result
 })
 
 const filteredRows = computed(() => {
+  if (filter.value === 'missingRate') return []
   const key = filter.value
   const word = keyword.value.trim().toLocaleLowerCase('zh-CN')
   return rows.value.filter((row) => {
@@ -287,19 +432,17 @@ function exportRows() {
         ? '排期行无法唯一匹配（重复行，或上一份快照没有排期明细），待核实，未自动作废'
         : row.kind === 'added'
           ? '导入后进入主面板（导入前没有这个 SKU）'
-          : row.kind === 'removed'
-            ? '导入后已不在主面板（导入前有这个 SKU）'
-            : row.kind === 'voided'
-              ? `未进排期，整单作废${row.cancelledKg > 0 ? `（已取消 ${formatValue(row.cancelledKg)} 公斤）` : ''}`
-              : row.shortKg > 0
-                ? `少下 ${formatValue(row.shortKg)} 公斤，差额已回到需安排`
-                : row.extraKg > 0
-                  ? `多下 ${formatValue(row.extraKg)} 公斤（工厂实际进排期多于下单），按实际量走`
-                  : row.manualKg > 0
-                    ? `未匹配整单 ${formatValue(row.manualKg)} 公斤，请人工核对`
-                    : row.from === 'external'
-                      ? EXTERNAL_HINT
-                      : '',
+          : row.kind === 'voided'
+            ? `未进排期，整单作废${row.cancelledKg > 0 ? `（已取消 ${formatValue(row.cancelledKg)} 公斤）` : ''}`
+            : row.shortKg > 0
+              ? `少下 ${formatValue(row.shortKg)} 公斤，差额已回到需安排`
+              : row.extraKg > 0
+                ? `多下 ${formatValue(row.extraKg)} 公斤（工厂实际进排期多于下单），按实际量走`
+                : row.manualKg > 0
+                  ? `未匹配整单 ${formatValue(row.manualKg)} 公斤，请人工核对`
+                  : row.from === 'external'
+                    ? EXTERNAL_HINT
+                    : '',
     ])
   }
   saveWorkbook(
@@ -361,12 +504,106 @@ function exportRows() {
             v-model="keyword"
             class="diff-search"
             size="small"
-            placeholder="品名 / 颜色 / SKU"
-            aria-label="按品名、颜色或 SKU 搜索变动"
+            :placeholder="filter === 'missingRate' ? '搜索品名' : '品名 / 颜色 / SKU'"
+            :aria-label="filter === 'missingRate' ? '按品名搜索' : '按品名、颜色或 SKU 搜索变动'"
             clearable
           />
         </div>
 
+        <template v-if="filter === 'missingRate'">
+          <div class="rate-gap">
+            <div v-if="recomputeProgress.running || rateBusy" class="rate-gap__progress" role="status">
+              正在按新出码率重算 {{ recomputeProgress.percent }}%<span v-if="recomputeProgress.message">
+                · {{ recomputeProgress.message }}</span
+              >
+            </div>
+            <div class="diff-table-wrap">
+              <table class="diff-table rate-gap__table">
+                <colgroup>
+                  <col style="width: 38%" />
+                  <col style="width: 12%" />
+                  <col style="width: 28%" />
+                  <col style="width: 22%" />
+                </colgroup>
+                <thead>
+                  <tr>
+                    <th scope="col">品名（SPU）</th>
+                    <th scope="col" class="diff-cell-center">颜色数</th>
+                    <th scope="col">颜色</th>
+                    <th scope="col">出码率</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="group in pagedMissingRateGroups" :key="group.name">
+                    <td :title="group.name">{{ group.name }}</td>
+                    <td class="diff-cell-center">{{ group.colors.length }}</td>
+                    <td class="rate-gap__colors" :title="group.colors.join('、')">
+                      {{ group.colors.join('、') }}
+                    </td>
+                    <td>
+                      <input
+                        v-model="rateDraft[group.name]"
+                        class="rate-gap__input"
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        placeholder="待填"
+                        :aria-label="`${group.name} 的出码率`"
+                      />
+                    </td>
+                  </tr>
+                  <tr v-if="!pagedMissingRateGroups.length">
+                    <td colspan="4" class="diff-empty">
+                      {{ keyword ? '没有匹配的品名' : '本次导入没有新增缺出码率的 SPU' }}
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="diff-foot">
+              <span class="diff-foot__meta">
+                <span>{{ allMissingRateGroups.length }} 个 SPU / {{ missingRateSkuCount }} 个 SKU</span>
+                <template v-if="missingRatePageCount > 1">
+                  <button
+                    type="button"
+                    class="diff-foot__toggle"
+                    :disabled="ratePage <= 1"
+                    @click="ratePage -= 1"
+                  >
+                    上一页
+                  </button>
+                  <span>{{ ratePage }} / {{ missingRatePageCount }}</span>
+                  <button
+                    type="button"
+                    class="diff-foot__toggle"
+                    :disabled="ratePage >= missingRatePageCount"
+                    @click="ratePage += 1"
+                  >
+                    下一页
+                  </button>
+                </template>
+              </span>
+              <span class="rate-gap__actions">
+                <span class="rate-gap__hint">{{
+                  hasSnapshot
+                    ? '填完点确定，写入字典并重算主面板'
+                    : '还没有分表快照：写入字典后下次正常导入生效'
+                }}</span>
+                <ElButton
+                  type="primary"
+                  size="small"
+                  :loading="rateBusy"
+                  :disabled="!filledRateRows.length || rateBusy"
+                  @click="applyRateDrafts"
+                >
+                  确定{{ filledRateRows.length ? `（应用 ${filledRateRows.length} 个）` : '' }}
+                </ElButton>
+              </span>
+            </div>
+          </div>
+        </template>
+
+        <template v-else>
         <div class="diff-table-wrap">
           <table class="diff-table">
             <colgroup>
@@ -454,7 +691,6 @@ function exportRows() {
                     <td class="diff-to" :class="toClass(row)" :title="rowLabel(row)">
                       <span class="diff-state-text">{{ rowLabel(row) }}</span>
                       <span v-if="row.kind === 'added'" class="diff-badge diff-badge--new">新增</span>
-                      <span v-else-if="row.kind === 'removed'" class="diff-badge diff-badge--gone">消失</span>
                       <span
                         v-else-if="row.review && row.to !== 'voided'"
                         class="diff-badge diff-badge--review"
@@ -508,6 +744,7 @@ function exportRows() {
             导出 Excel
           </ElButton>
         </div>
+        </template>
       </template>
     </div>
     <div v-else class="diff-empty diff-empty--page">还没有导入记录，导入一次分表后这里会有变动明细</div>
@@ -965,5 +1202,47 @@ function exportRows() {
 
 .diff-foot__toggle:hover {
   text-decoration: underline;
+}
+
+.rate-gap {
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+  flex-direction: column;
+}
+
+.rate-gap__progress {
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--industrial-grid-light);
+  background: #f5f9fa;
+  color: var(--industrial-primary);
+  font-size: 11.5px;
+}
+
+.rate-gap__colors {
+  color: var(--industrial-muted);
+}
+
+.rate-gap__input {
+  width: 100%;
+  height: 24px;
+  padding: 0 6px;
+  border: 1px solid var(--industrial-grid);
+  border-radius: 2px;
+  background: var(--industrial-surface);
+  font: inherit;
+  font-size: 12px;
+}
+
+.rate-gap__actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
+.rate-gap__hint {
+  color: var(--industrial-muted);
 }
 </style>

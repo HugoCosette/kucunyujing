@@ -85,7 +85,7 @@ function confirm() {
         </table>
         <div class="tbl-foot">
           <span class="tbl-foot__hint">
-            只改「紧急 / 常规」筛选结果与紧急补货清单，全部列表、预警计数之外的数据一行不动
+            只改「紧急 / 常规」筛选结果，全部列表、预警计数之外的数据一行不动
           </span>
           <button type="button" class="btn btn--sm" @click="dialogVisible = true">编辑</button>
         </div>
@@ -107,7 +107,7 @@ function confirm() {
           <div class="form__row-ctrl">
             <ElSwitch v-model="draft.enabled" aria-label="启用小额补货门槛" />
             <p class="form__row-hint">
-              关闭后「紧急 / 常规」恢复显示全部补货行，紧急补货清单也不再排除小额行。
+              关闭后「紧急 / 常规」恢复显示全部补货行。
             </p>
           </div>
         </div>

@@ -1,6 +1,6 @@
 import { clearSession } from './session.js'
 import { invalidateServerRepo, loadServerRepo } from './httpRepo.js'
-import { lastCommittedFactVersion } from './importCommit.js'
+import { isOwnCommitPending, lastCommittedFactVersion } from './importCommit.js'
 import { isServerMode } from './repo.js'
 import { applyPlanLayer, undoHistoryForPlans } from './serialize.js'
 import { getConfig, refreshProfiles } from '@/stocking/persistence'
@@ -26,17 +26,18 @@ export async function applyServerSnapshot(data, stores, { fetchedAt = 0 } = {}) 
   const { inventory, purchase } = stores ?? {}
   if (!inventory || !purchase) return
 
-  // 别人导入了新事实层 / 清空了工作区：本端内存里还是旧数据，整页重开最稳。
-  // 自己刚提交的那次不刷新，免得把「导入成功」的提示打断。
   const factVersion = Number(data.workspace?.factVersion ?? 0)
   if (appliedFactVersion === null) {
     appliedFactVersion = factVersion
   } else if (factVersion !== appliedFactVersion) {
     appliedFactVersion = factVersion
-    // 一律整页重开：不再区分「是不是自己提交的」。
-    // 之前为了不打断成功提示跳过了自己提交的场景，结果导入端停在旧数据，得不偿失。
-    window.location.reload()
-    return
+    // 别人的导入 / 切快照 / 清空 / 恢复备份：本端内存还是旧数据，整页重开最稳。
+    // 自己刚提交的导入不重开：内存已是新数据（提交与 SSE 广播可能同时在途），
+    // 重开会冲掉成功提示和「SKU 数据变动」弹窗；继续往下走完这次同步即可。
+    if (factVersion !== lastCommittedFactVersion && !isOwnCommitPending()) {
+      window.location.reload()
+      return
+    }
   }
 
   const plans = data.plans ?? {}

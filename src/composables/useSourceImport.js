@@ -4,6 +4,7 @@ import { usePurchaseStore } from '@/stores/purchase'
 import { showImportToast } from '@/composables/useImportToast'
 import { writeSplitSourceSnapshot } from '@/data/splitSourceSnapshot'
 import { applySourceImport } from '@/utils/applySourceImport'
+import { applyDictionaryPatch } from '@/utils/dictionaryPatch'
 import { debugMode, setDebugMode } from '@/data/debugMode'
 import { readSalesLedgerSummary } from '@/data/salesLedger'
 import { readLedgerGaps } from '@/data/ledgerGaps'
@@ -144,6 +145,30 @@ export function useSourceImport({ onApplied }) {
       ledgerShards: summary.ledgerShards ?? null,
       ledgerKeepFrom: summary.ledgerKeepFrom ?? '',
     })
+
+    // 基准外的新 SKU：可换算的自动补进系统字典覆盖（不改内置 JSON），从下次导入起就是正式字典 SKU。
+    // 码单位缺出码率 / 拿不到单位的不能写（否则「缺出码率」面板看不到它）；写失败不影响本次导入。
+    const acceptedNewSkus = Array.isArray(summary.newSkus?.accepted) ? summary.newSkus.accepted : []
+    if (acceptedNewSkus.length) {
+      try {
+        const applied = await applyDictionaryPatch({
+          colors: acceptedNewSkus.map((item) => ({
+            品名: item.product,
+            颜色: item.color,
+            单位: item.unit || '公斤',
+            树形分类: item.treeCategory || '',
+          })),
+          sourceFiles: ['导入自动补入'],
+        })
+        summary.dictionaryWrite = { ok: true, count: applied.addedSku }
+      } catch (error) {
+        summary.dictionaryWrite = {
+          ok: false,
+          count: 0,
+          error: error instanceof Error ? error.message : String(error),
+        }
+      }
+    }
 
     // 启用窗口里还缺的天：这些天按 0 计，会让加权月销量偏低，导入结果里要说出来
     summary.ledgerGaps = await readLedgerGaps(summary.dataDate)

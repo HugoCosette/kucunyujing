@@ -23,6 +23,7 @@
 | 生成内置明细湖种子（读 `tools/cleaning/data/<目录>/出库明细表*.xlsx`，写 `cache/ledgerSeed.json.gz` + `ledgerSeedMeta.json`，16 个月） | `cd tools/cleaning; node --max-old-space-size=6144 build-ledger-seed.mjs --data-date YYYY-MM-DD` |
 | 生成真实 11 月 10 天滚动演示（真实明细 + 反推结存 + 剧本排期，含自检） | `cd tools/demo-data; node --max-old-space-size=6144 build-real-rolling-demo.mjs` |
 | 生产中按行比对自检（停留 / 退出 / 新进 / 分批 / 重复行待核实） | `node tools/checks/check-production-diff.mjs` |
+| 导表新 SKU 自检（公斤 / 码+出码率进总表 / 缺出码率 / 无单位 / 同品名继承 / 明细湖回放不误报 / 字典缺率不误报） | `node tools/checks/check-new-skus.mjs` |
 | 滚动导入回放（1000 SKU × 7 天，验在途口径） | `cd tools/demo-data; node simulate-rolling.mjs` |
 | 日增量造数（N 天 × 每天只含当天的三张表，真实表当底座，验明细湖随导入日期变化） | `cd tools/demo-data; node --max-old-space-size=6144 simulate-daily.mjs --days 10` |
 | 真实体量演示数据（2 万 SKU × 7 天，读 `tools/cleaning/data`） | `cd tools/demo-data; node --max-old-space-size=6144 simulate-real-rolling.mjs --skus 20000 --days 7` |
@@ -54,8 +55,8 @@
    | 操作历史（审计读写） | `server/audit.js` + `src/views/AuditLogView.vue` | [需求文档2.0](./docs/需求文档/需求文档2.0服务器版本改造.md) §3.13 |
    | 危险操作二次确认 | `server/danger.js` + `src/utils/dangerConfirm.js` | 同上 §3.7 |
 
-3. **主面板只有「需安排」可编辑**（另有采购下单页的分订单数量、紧急补货弹窗的数量）。品名 / 颜色 / 库存 / 销量这类导入值一律纯文本只读，不要改回 `ElInput` / `ElInputNumber`；要改数据就重新导入或改源表。
-4. **缸只在采购下单生效**：主面板「需安排」与批量 / 紧急补货的默认量始终是 `getSuggestedPlanned()` 的精准公斤数，不做缸取整；一张分订单只用一种缸型，不拼缸。分订单一律按缸规则**先带值再让人改**：进 SKU 面板（`/purchase` 选中行，含主面板采纳 / 确认补货跳转后自动选中的那条）若还没有分订单，自动带出一张按缸规则换算的建议单（同一 SKU 只自动带一次，删掉不再补；只有人点选的行才自动带，筛选导致的自动回落不预填，否则一开「未填单」筛选会把整张清单连锁填满），点「添加分订单」也带默认值。破坏性动作不在弹窗里问：左列表 SKU 行、树形分类行、SPU 行的「撤销」与分订单末列的「删除」都是**就地两段确认**（首点变「确认撤销」/「确认删除」，再点才执行，点别处自动取消）；分类 / SPU 撤销只作用于搜索与筛选后当前可见的下级 SKU，`⋯` 菜单里的入口才用 `ElMessageBox`。
+3. **主面板只有「需安排」可编辑**（另有采购下单页的分订单数量）。品名 / 颜色 / 库存 / 销量这类导入值一律纯文本只读，不要改回 `ElInput` / `ElInputNumber`；要改数据就重新导入或改源表。
+4. **缸只在采购下单生效**：主面板「需安排」与批量补货的默认量始终是 `getSuggestedPlanned()` 的精准公斤数，不做缸取整；一张分订单只用一种缸型，不拼缸。分订单一律按缸规则**先带值再让人改**：进 SKU 面板（`/purchase` 选中行，含主面板采纳 / 确认补货跳转后自动选中的那条）若还没有分订单，自动带出一张按缸规则换算的建议单（同一 SKU 只自动带一次，删掉不再补；只有人点选的行才自动带，筛选导致的自动回落不预填，否则一开「未填单」筛选会把整张清单连锁填满），点「添加分订单」也带默认值。破坏性动作不在弹窗里问：左列表 SKU 行、树形分类行、SPU 行的「撤销」与分订单末列的「删除」都是**就地两段确认**（首点变「确认撤销」/「确认删除」，再点才执行，点别处自动取消）；分类 / SPU 撤销只作用于搜索与筛选后当前可见的下级 SKU，`⋯` 菜单里的入口才用 `ElMessageBox`。
 5. **同一批货只能算一次**：预计库存的「在途」只来自 `src/purchase/inTransit.js`（`在途 = 生产中（排期快照未回货） + 今日已下单（当前业务日确认、未登记到货）`）。排期表是当日快照，回仓当天就从导出里消失、同时进库存结存表，**不要再恢复回货明细分表或「排单累计 − 回货累计」的流水相消，也不要恢复切换日基线**；但允许保留上一份排期明细（快照里的 `productionRows`）做按行比对，它不是回货流水。业务日 = 导入数据日 + 1（排期「下单日期」最大值，缺列退回明细「做账日期」），不读系统时间；累计下单只留在订单流水（已到仓判据 / 订单详情入口），主面板不展示；数据日确认的分订单没进下个数据日的排期即自动作废。**在仓只来自库存结存表，不与出入库明细勾稽**（调拨 / 领用 / 盘亏 / 线下发货不在明细里），所以预计库存会「无缘无故」跳一下——这是口径本身，不许加对账、基线或补偿去"修"它（见 [滚动备货策略.md](./docs/specs/滚动备货策略.md) 口径 5 与边界）。
 6. **「删除」是屏蔽**：写屏蔽清单 `hiddenSkus`（经 `repo.settings`，本机存 localStorage、服务端存文档），源表与销售数据不动，解除在 `/hidden`。
 7. **跨导入一律按 `skuId` 关联**：需安排 / 撤销快照存 `meta.workspace`，分订单以唯一标识为键；不要用行 `id`（导入后会重排）。
@@ -81,7 +82,7 @@
 | `src/workers/` | `cleanMergeWorker`（清洗）、`persistWorker`（快照 gzip） |
 | `tools/` | 离线工具总目录（不参与构建），[README.md](./tools/README.md) 是索引；分 `cleaning/`（清洗口径）、`checks/`（口径自检）、`demo-data/`（造数），三者不要混放 |
 | `tools/cleaning/` | 清洗引擎 `engine.mjs` + 命令行 `clean-merge.js` + 种子构建 `build-ledger-seed.mjs` + `cache/` 字典 + `data/` 原始表；自包含目录，可单独复制走，不参与网页构建但**不要删除或改名** |
-| `tools/checks/` | 口径自检：`check-stocking.mjs`（备货）、`check-ledger.mjs`（销售明细湖）、`check-production-diff.mjs`（生产中按行比对）；只断言不落盘，任意目录可跑 |
+| `tools/checks/` | 口径自检：`check-stocking.mjs`（备货）、`check-ledger.mjs`（销售明细湖）、`check-production-diff.mjs`（生产中按行比对）、`check-new-skus.mjs`（导表新 SKU 自动进总表）；只断言不落盘，任意目录可跑 |
 | `tools/demo-data/` | 造数与演示数据生成器（`simulate-*` / `build-real-rolling-demo`），读 `../cleaning/data` 与 `src/` 口径，写 `demo-data/output/` 或 `docs/测试数据/`；自带 `package.json` |
 | `tests/` | `unit/core-logic.test.mjs`：核心逻辑断言；`unit/repo-contract.test.mjs`：repo 契约（结构 + 行为 + 只有 `indexedDbRepo` 可碰 `db.js`）。两套都零依赖，`npm test` 一起跑，CI 必跑；改口径后先跑它，再跑 `tools/checks/*` |
 | `docs/` | 入口见 [`docs/README.md`](./docs/README.md)：`specs/` 是各域口径（**以它为准**）、`guides/` 是给人读的功能指南（业务与数据流，不含公式，**不是事实源**）、`架构图.md` 是模块全景、`需求文档/` 是现行与近期需求（状态见其 README，**不是事实源**）、`reports/` 是一次性汇报与版本对比、`archive/需求文档/` 是已被取代的原文（1.1~1.6，**不要当现状读**）。演示数据的 Excel **一律不入库**，用 `tools/demo-data/` 生成剧本：`滚动导入演示2.0/` 是 16 个纯模拟 SKU × 9 天的教学数据（场景 A/B 阶梯、场景 C 六色覆盖外单 / 没下成 / 少排 / 多排 / 分批 / 新老交替），`滚动导入-真实11月/` 是真实 12 个月销售 + 反推结存 + 剧本排期的 10 天（数据日 11-23 → 12-02，12 个演员 SKU） |

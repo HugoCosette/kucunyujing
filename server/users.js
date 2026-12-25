@@ -5,7 +5,7 @@ import { env } from './env.js'
 // 账号管理（本期单角色 admin）：账号必须分开建，操作历史才知道「谁」。
 // 停用 / 改密一律注销该账号的全部会话——下一次写操作就是 401，不会留着旧页面继续改数据。
 
-export const MIN_PASSWORD_LENGTH = 8
+export const MIN_PASSWORD_LENGTH = 6
 const USERNAME_PATTERN = /^[a-zA-Z0-9._-]{3,32}$/
 const ALLOWED_ROLES = new Set(['admin'])
 

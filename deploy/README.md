@@ -70,7 +70,7 @@ sudo -u kucun env DATA_DIR=/opt/kucun/data DB_PATH=/opt/kucun/data/kucun.db \
 # 交互输入密码（≥12 位）
 ```
 
-> 网页「账号管理」里新建 / 重置密码要求 ≥ 8 位；`ensure-users.mjs --password` 是按传入值直接写库，
+> 网页「账号管理」里新建 / 重置密码要求 ≥ 6 位；`ensure-users.mjs --password` 是按传入值直接写库，
 > 所以可以用较短的统一初始密码，建议各人首次登录后在右上角账号菜单里改成自己的密码。
 
 ## 4. 首次访问

@@ -240,21 +240,17 @@ function kinds(diff) {
   check('新增无排期 · 变化数量留空', added?.amount, null)
 }
 
-// 9.2 消失 = 导入前主面板有、本次总表没有，同样不看排期 / 生产中量
+// 9.2 只监控新增：主面板少的 SKU 不再产出「消失」行
 {
   const baseline = captureImportBaseline([item('A'), item('B')], null, [row('A', 'C1', 1000)])
   const diff = buildImportDiff(baseline, [item('A')], {
     productionRows: [row('A', 'C1', 1000)],
   })
-  const removed = diff.rows.find((entry) => entry.kind === 'removed')
-  check('消失 · 记消失', removed?.skuId, 'B')
-  check('消失 · 原状态主面板', removed?.from, 'panel')
-  check('消失 · 新状态为空', removed?.to, 'gone')
-  check('消失 · 变化数量留空', removed?.amount, null)
-  check('消失 · summary.removed = 1', diff.summary.removed, 1)
+  check('消失 · 不再产出消失行', diff.rows.some((entry) => entry.kind === 'removed'), false)
+  check('消失 · summary.removed 恒 0', diff.summary.removed, 0)
 }
 
-// 9.3 消失 SKU 带昨日已下单、今天排期也没出现：既记消失，也照常记作废并取消订单
+// 9.3 不再有消失行，但昨日已下单没进排期的作废提示照常（订单自动取消不受影响）
 {
   const baseline = captureImportBaseline(
     [
@@ -268,10 +264,9 @@ function kinds(diff) {
     dataDate: '2026-01-02',
     productionRows: [row('A', 'C1', 1000)],
   })
-  const removed = diff.rows.find((entry) => entry.kind === 'removed' && entry.skuId === 'B')
+  check('消失场景 · 无消失行', diff.rows.some((entry) => entry.kind === 'removed'), false)
   const voided = diff.rows.find((entry) => entry.kind === 'voided' && entry.skuId === 'B')
-  check('消失+作废 · 两条都在', `${Boolean(removed)}/${Boolean(voided)}`, 'true/true')
-  near('消失+作废 · 作废量 1200', voided?.amount, 1200)
+  near('消失场景 · 作废量 1200', voided?.amount, 1200)
   const cancelled = []
   applyAutoVoid(diff, {
     orders: [
@@ -288,10 +283,10 @@ function kinds(diff) {
     to: '2026-01-02T00:00:00.000Z',
     cancelOrders: (ids) => cancelled.push(...ids),
   })
-  check('消失+作废 · 自动取消订单', cancelled.join(','), 'o3')
+  check('消失场景 · 自动取消订单', cancelled.join(','), 'o3')
 }
 
-// 9.4 手工添加的 SKU（MANUAL-####）不是分表来的，不参与新增 / 消失
+// 9.4 手工添加的 SKU（MANUAL-####）不是分表来的，不参与新增（也不产消失行）
 {
   const baseline = captureImportBaseline(
     [
@@ -310,17 +305,17 @@ function kinds(diff) {
     { productionRows: [] },
   )
   check('手工 SKU · 不进新增', diff.rows.some((entry) => entry.kind === 'added'), false)
-  check('手工 SKU · 不进消失', diff.rows.some((entry) => entry.kind === 'removed'), false)
+  check('手工 SKU · 无消失行', diff.rows.some((entry) => entry.kind === 'removed'), false)
 }
 
-// 9.5 SKU 集合不变：普通一天导入不报新增 / 消失（即使排期有进出）
+// 9.5 SKU 集合不变：普通一天导入不报新增（即使排期有进出），也不产消失行
 {
   const baseline = captureImportBaseline([item('A')], null, [row('A', 'C1', 1000)])
   const diff = buildImportDiff(baseline, [item('A')], {
     productionRows: [row('A', 'C2', 1200)],
   })
   check('集合不变 · 无新增', diff.rows.some((entry) => entry.kind === 'added'), false)
-  check('集合不变 · 无消失', diff.rows.some((entry) => entry.kind === 'removed'), false)
+  check('集合不变 · 无消失行', diff.rows.some((entry) => entry.kind === 'removed'), false)
 }
 
 // 10. 上一份快照没有排期明细（升级前的旧快照）：聚合口径的作废不自动执行
@@ -456,6 +451,26 @@ function kinds(diff) {
   )
   check('排期未知 SKU · 不算新增', diff.rows.some((entry) => entry.kind === 'added'), false)
   check('排期未知 SKU · 也不另列生产中', diff.rows.some((entry) => entry.kind === 'toProducing'), false)
+}
+
+// 13. diff 记录本次导入缺出码率的新 SKU 名单（给弹窗「新增缺出码率」用；按品名+颜色去重）
+{
+  const diff = buildImportDiff(
+    { items: new Map([['A', item('A')]]), productionRows: [] },
+    [item('A')],
+    {
+      missingRateSkus: [
+        { product: '新品G', color: '测试色G', treeCategory: '新分类', inLedger: true },
+        { product: '新品G', color: '测试色G', treeCategory: '新分类' },
+        { product: ' ', color: 'x' },
+      ],
+    },
+  )
+  check('缺出码率名单 · 去重 1 条', diff.missingRateSkus.length, 1)
+  check('缺出码率名单 · 品名', diff.missingRateSkus[0].product, '新品G')
+  check('缺出码率名单 · 颜色', diff.missingRateSkus[0].color, '测试色G')
+  check('缺出码率名单 · 分类', diff.missingRateSkus[0].treeCategory, '新分类')
+  check('缺出码率名单 · 空品名剔除', diff.missingRateSkus.some((entry) => !entry.product), false)
 }
 
 if (failures.length) {

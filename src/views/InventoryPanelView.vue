@@ -5,7 +5,6 @@ import { useRouter } from 'vue-router'
 import {
   ElButton,
   ElCheckbox,
-  ElDialog,
   ElInput,
   ElInputNumber,
   ElMessage,
@@ -22,7 +21,6 @@ import PurchaseOrderRecordsDialog from '@/components/PurchaseOrderRecordsDialog.
 import SkuDetailDialog from '@/components/SkuDetailDialog.vue'
 import SkuDetailTrigger from '@/components/SkuDetailTrigger.vue'
 import TableHeaderHint from '@/components/TableHeaderHint.vue'
-import VirtualList from '@/components/VirtualList.vue'
 import { useSourceImport } from '@/composables/useSourceImport'
 import { useSplitImport } from '@/composables/useSplitImport'
 import { showImportToast } from '@/composables/useImportToast'
@@ -201,7 +199,7 @@ const categoryFilterSummary = computed(() =>
     .join('、'),
 )
 const categoryFilterTitle = computed(() => {
-  const basis = '树形分类来自产品资料，按 SKU 行匹配；品名父行会随命中的子行保留'
+  const basis = '树形分类来自产品资料（新 SKU 取库存结存表 / 同品名继承），按 SKU 行匹配；品名父行会随命中的子行保留'
   const count = selectedCategories.value.length
   return count
     ? `已选 ${categoryFilterSummary.value}（共 ${count} 项），下面的预警计数已按此收窄；${basis}`
@@ -360,10 +358,6 @@ function handleSkuAdded(item) {
     scheduleRevealSkuRow(item)
   })
 }
-const urgentPlanDialogVisible = ref(false)
-const urgentPlanRows = ref([])
-// 弹窗里的长列表按虚拟滚动渲染：上万个紧急 SKU 时直接 v-for 会把主线程卡住十几秒。
-const URGENT_PLAN_ROW_HEIGHT = 48
 
 // 主面板与销售表共用同一条导入流程：分表清洗出总表 + 销售表后直接写入，不再弹预览确认框。
 const sourceImport = useSourceImport({
@@ -500,7 +494,7 @@ const categoryFilterOptions = computed(() => {
   }
   const options = names.map((name) => ({ value: name, label: name }))
   if (hasUncategorized) {
-    options.push({ value: UNCATEGORIZED_CATEGORY_KEY, label: '未分类' })
+    options.push({ value: UNCATEGORIZED_CATEGORY_KEY, label: '无树形分类' })
   }
   return options
 })
@@ -804,7 +798,7 @@ function getPlannedTone(row) {
 // 预警的两个态，别混：
 // - 数据态（dataStateOf / dataTone）：把需安排清零重算，只由导入数据 + 订单派生；
 // - 预计展示态（getPlannedTone）：把需安排（草稿或已采纳）算进去，只负责显示。
-// 筛选、计数、紧急补货清单只认数据态：采纳后行不会从「紧急 / 常规」里掉出去，灯变绿表示预计已补；
+// 筛选、计数只认数据态：采纳后行不会从「紧急 / 常规」里掉出去，灯变绿表示预计已补；
 // 在采购下单确认下单（需安排清零、数字转到累计下单）之后才按订单数据换档。
 function dataStateOf(row) {
   if (!row || row.isProductGroup) return row
@@ -993,6 +987,30 @@ const orderingCount = computed(
   () => scopedInventoryLeafRows.value.filter((row) => isPlannedLocked(row)).length,
 )
 
+// 「无树形分类」筛选 chip：与树形分类多选里的未分类项共用 selectedCategories。
+const uncategorizedCount = computed(() => {
+  const scope = scopeFilters()
+  let count = 0
+  for (const row of inventoryLeafRows.value) {
+    if (!matchesScope(row, scope, { includeCategories: false })) continue
+    if (String(row.treeCategory ?? '').trim()) continue
+    count += 1
+  }
+  return count
+})
+const uncategorizedFilterTitle = computed(
+  () =>
+    `只看没有树形分类的 SKU（当前筛选内 ${uncategorizedCount.value} 个）；新出现的 SKU 若资料里没有分类会落在这里，采购下单分单也拿不到分类`,
+)
+
+function toggleUncategorizedFilter() {
+  const has = selectedCategories.value.includes(UNCATEGORIZED_CATEGORY_KEY)
+  if (!has && uncategorizedCount.value === 0) return
+  selectedCategories.value = has
+    ? selectedCategories.value.filter((value) => value !== UNCATEGORIZED_CATEGORY_KEY)
+    : [...selectedCategories.value, UNCATEGORIZED_CATEGORY_KEY]
+}
+
 function toggleOrderingFilter() {
   const isSelected = onlyOrdering.value
   selectedWarningTones.value = []
@@ -1026,38 +1044,49 @@ watch([productFilter, colorFilter], () => {
 // 「资料类」筛选结果（品名 / 颜色 / SPU 模式 / SKU 模式）：两组 chip 的计数都按它算。
 // 采购状态与预警色互斥、点任一个会清掉另一组，所以计数不把自己所在组的选择算进去，
 // 数字正好等于「点下去能看到的行数」，也不会因为选了自己而越点越小。
-const scopedInventoryLeafRows = computed(() => {
-  const product = appliedProductFilter.value
-  const color = appliedColorFilter.value
+function scopeFilters() {
   const modes = selectedModeLabels.value
   const gradeKeys = selectedSpuGradeKeys.value
   const categories = selectedCategories.value
+  return {
+    product: appliedProductFilter.value,
+    color: appliedColorFilter.value,
+    modeSet: modes.length > 0 ? new Set(modes) : null,
+    gradeSet: gradeKeys.length > 0 ? new Set(gradeKeys) : null,
+    categorySet: categories.length > 0 ? new Set(categories) : null,
+    grades: productGradeKeys.value,
+  }
+}
+
+function matchesScope(row, scope, { includeCategories = true } = {}) {
+  if (scope.product && !row.searchProduct.includes(scope.product)) return false
+  if (scope.color && !row.searchColor.includes(scope.color)) return false
+  if (scope.modeSet && !scope.modeSet.has(row.modeLabel)) return false
   if (
-    !product &&
-    !color &&
-    modes.length === 0 &&
-    gradeKeys.length === 0 &&
-    categories.length === 0
+    scope.gradeSet &&
+    !scope.gradeSet.has(scope.grades.get(row.product) ?? UNGRADED_SPU_GRADE_KEY)
+  ) {
+    return false
+  }
+  if (includeCategories && scope.categorySet) {
+    const categoryKey = String(row.treeCategory ?? '').trim() || UNCATEGORIZED_CATEGORY_KEY
+    if (!scope.categorySet.has(categoryKey)) return false
+  }
+  return true
+}
+
+const scopedInventoryLeafRows = computed(() => {
+  const scope = scopeFilters()
+  if (
+    !scope.product &&
+    !scope.color &&
+    !scope.modeSet &&
+    !scope.gradeSet &&
+    !scope.categorySet
   ) {
     return inventoryLeafRows.value
   }
-
-  const modeSet = modes.length > 0 ? new Set(modes) : null
-  const gradeSet = gradeKeys.length > 0 ? new Set(gradeKeys) : null
-  const categorySet = categories.length > 0 ? new Set(categories) : null
-  const grades = productGradeKeys.value
-  return inventoryLeafRows.value.filter(
-    (row) =>
-      (!product || row.searchProduct.includes(product)) &&
-      (!color || row.searchColor.includes(color)) &&
-      (!modeSet || modeSet.has(row.modeLabel)) &&
-      (!gradeSet ||
-        gradeSet.has(grades.get(row.product) ?? UNGRADED_SPU_GRADE_KEY)) &&
-      (!categorySet ||
-        categorySet.has(
-          String(row.treeCategory ?? '').trim() || UNCATEGORIZED_CATEGORY_KEY,
-        )),
-  )
+  return inventoryLeafRows.value.filter((row) => matchesScope(row, scope))
 })
 
 const filteredInventoryLeafRows = computed(() => {
@@ -1522,57 +1551,6 @@ onBeforeUnmount(() => {
   tableResizeObserver?.disconnect()
 })
 
-// 紧急补货清单也按小额门槛过滤：补几公斤不值得单独开单；被排除了多少个在弹窗里说明，需要时去设置里关掉门槛。
-// 成员同样按数据态判定：已采纳的紧急 SKU 仍在清单里，追加量按「补到正常库存」重算（已覆盖的推荐 0）。
-const urgentRows = computed(() =>
-  inventoryLeafRows.value.filter((row) => dataTone(row) === 'red' && !isLowPlanned(row)),
-)
-// 紧急补货清单是全量口径（不受筛选影响），被门槛排除的数量也必须按全量算，
-// 不能复用 chips 的「当前筛选内」计数，否则弹窗里的排除数与清单对不上。
-const excludedUrgentCount = computed(
-  () =>
-    inventoryLeafRows.value.filter((row) => dataTone(row) === 'red' && isLowPlanned(row)).length,
-)
-const hasUrgentPlan = computed(() =>
-  urgentPlanRows.value.some((row) => row.additionalPlan > 0),
-)
-
-function openUrgentPlanDialog() {
-  urgentPlanRows.value = urgentRows.value.map((row) => ({
-    id: row.id,
-    product: row.product,
-    color: row.color,
-    currentPlanned: row.planned ?? 0,
-    additionalPlan: 0,
-    // 主面板只给精准公斤数，缸数换算在采购下单页做。
-    recommendedPlan: Math.max(0, Math.ceil(row.normalStock - row.projectedStock)),
-  }))
-  urgentPlanDialogVisible.value = true
-}
-
-function submitUrgentPlans() {
-  const accepted = []
-  for (const planRow of urgentPlanRows.value) {
-    if (planRow.additionalPlan <= 0) continue
-
-    const item = itemById.value.get(planRow.id)
-    if (item) {
-      // 紧急补货是「在现有需安排上追加」，批量补货是「覆盖」，这里先换算成绝对值再统一写入。
-      accepted.push({ id: item.id, planned: (item.planned ?? 0) + planRow.additionalPlan })
-    }
-  }
-
-  writePlanned(accepted)
-  urgentPlanDialogVisible.value = false
-  urgentPlanRows.value = []
-}
-
-function applyAllRecommendedPlans() {
-  urgentPlanRows.value.forEach((row) => {
-    row.additionalPlan = row.recommendedPlan
-  })
-}
-
 // 需安排的唯一写入路径：同一 SKU 只保留一条绝对值（覆盖），
 // 采购下单页直接按「需安排 > 0」列出待下单的 SKU，不再另存一份采购清单。
 // plans 里的 planned 是「需安排」的绝对值（公斤），返回真正写进去的行。
@@ -1584,8 +1562,8 @@ function writePlanned(plans) {
     const planned = Math.round(Number(plan.planned))
     if (!item || !(planned > 0)) continue
 
-    // 撤销快照只记第一次采纳前的原值：紧急补货 / 再次采纳是追加，不能把原快照覆盖成
-    // 「追加前的已采纳值」——否则撤销会把旧值当原值恢复，留下一行没有撤销快照的需安排
+    // 撤销快照只记第一次采纳前的原值：后续覆盖写入不能把原快照覆盖成
+    // 「覆盖前的已采纳值」——否则撤销会把旧值当原值恢复，留下一行没有撤销快照的需安排
     // （输入框可编辑，清空后右侧预览还挂着旧值）。
     if (!plannedUndoHistory[item.id]) {
       plannedUndoHistory[item.id] = { previousPlanned: item.planned }
@@ -1768,7 +1746,7 @@ function undoPlannedAcceptance(row) {
   }
   delete plannedDrafts[row.id]
   if (restored > 0) {
-    // 老快照恢复出的原值本身就是一份已采纳（追加前的值）：留着可再撤销的快照，
+    // 老快照恢复出的原值本身就是一份已采纳（被覆盖前的值）：留着可再撤销的快照，
     // 不能让 planned > 0 的行脱离锁定态（输入框能编辑，清空后预览还挂着旧值）。
     plannedUndoHistory[row.id] = { previousPlanned: 0 }
   } else {
@@ -2138,81 +2116,41 @@ async function handleSourcesImported(summary, diff) {
   tableScrollTop.value = 0
   if (tableScrollRef.value) tableScrollRef.value.scrollTop = 0
 
-  const messages = []
+  const lines = []
+  const head = ['成功导入']
+  if (diff?.dataDate) head.push(`数据日 ${diff.dataDate}`, `业务日 ${diff.businessDate}`)
+  lines.push(head.join(' · '))
+
+  const totals = []
   if (summary.inventory) {
-    const { items, errors, blankRows } = summary.inventory
+    const { items } = summary.inventory
     const spuCount = new Set(items.map((item) => item.product)).size
-    const skippedRows = errors.length + blankRows
-    messages.push(
-      `总表 ${items.length} 行（${spuCount} 个SPU）${skippedRows > 0 ? `，跳过 ${skippedRows} 行` : ''}`,
-    )
+    totals.push(`总表 ${items.length} 行（${spuCount} SPU）`)
   }
   if (summary.sales) {
-    const { merge, errors, blankRows } = summary.sales
-    const skippedRows = merge.unmatched + errors.length + blankRows
-    messages.push(
-      `销售表 ${merge.matched} 个SKU${skippedRows > 0 ? `，跳过 ${skippedRows} 行` : ''}`,
-    )
+    totals.push(`销售表 ${summary.sales.merge.matched} SKU`)
   }
-  if (diff?.dataDate) {
-    messages.unshift(`数据截至 ${diff.dataDate} · 业务日 ${diff.businessDate}`)
+  if (totals.length) lines.push(`· ${totals.join('｜')}`)
+
+  const acceptedNew = Array.isArray(summary.newSkus?.accepted) ? summary.newSkus.accepted : []
+  if (acceptedNew.length > 0) {
+    const dictText =
+      summary.dictionaryWrite && summary.dictionaryWrite.ok === false
+        ? '（字典写入失败，下次重试）'
+        : '（已补入字典）'
+    lines.push(`· 新增 ${acceptedNew.length} 个 SKU 已进主面板${dictText}`)
   }
-  const ledger = summary.ledger
-  if (ledger && (ledger.addedDays > 0 || ledger.replacedDays > 0)) {
-    const months = Array.isArray(ledger.addedMonths) && ledger.addedMonths.length
-      ? `（${ledger.addedMonths.join('、')}）`
-      : ''
-    const replaced = ledger.replacedDays > 0 ? `，覆盖 ${ledger.replacedDays} 天` : ''
-    messages.push(`明细湖补入 ${ledger.addedDays} 天${months}${replaced}`)
-  }
-  // 数据日之后的行是「导出那一刻还没结束的那天」，剔除掉，明天整天导入时再进来
+
+  // 只留数据异常类提示（少见）；常规明细湖 / 缺出码率详情去对应页面看。
   const cutoff = summary.ledgerCutoff
-  if (cutoff?.droppedRows > 0) {
-    const days = (cutoff.droppedDays ?? []).join('、')
-    messages.push(
-      `已跳过 ${days} 的 ${cutoff.droppedRows} 行（当天未结束，明天导入自动补全）`,
-    )
-  }
-  // 湖存 16 个月、只算 13 个月：更早的明细只存档，说清楚为什么它们不影响数字
-  const window = summary.ledgerWindow
-  if (window?.archivedRows > 0) {
-    messages.push(
-      `另有 ${window.archivedRows} 行早于 ${window.activeFrom} 的明细已存档，不参与计算`,
-    )
-  }
-  // 隔几天才导一次时，启用窗口里可能还缺几天：它们按 0 计，会压低加权月销量
-  const gaps = summary.ledgerGaps
-  if (gaps?.count > 0) {
-    messages.push(
-      `启用窗口内仍缺 ${gaps.count} 天（${gaps.from} ~ ${gaps.to}），这些天按 0 计；` +
-        '可到「销售表 → 销售明细湖 → 补导销售表」补上',
-    )
-  }
-  // 湖里比数据日新的天（种子 / 补导带上来的）只存档，数据日追平后才参与计算
-  if (Array.isArray(gaps?.lateDays) && gaps.lateDays.length) {
-    messages.push(
-      `湖内另有 ${gaps.lateDays.length} 天晚于数据日（至 ${gaps.lateDays[gaps.lateDays.length - 1]}），只存档、不参与计算`,
-    )
-  }
-  // 调试模式下放行了一次回退：把「数据日 X → Y」写进提示，避免人以为数据导错了
   if (summary.dataDateRollback) {
-    messages.push(`调试模式：数据日 ${summary.dataDateRollback.from} → ${summary.dataDateRollback.to}`)
+    lines.push(`· 调试模式：数据日 ${summary.dataDateRollback.from} → ${summary.dataDateRollback.to}`)
   }
-  // 排期里出现今天 / 未来的下单日期属于异常：明细会被收紧到昨天，说清楚为什么少了
   if (cutoff?.cappedByToday) {
-    messages.push(`排期里有今天之后的安排，明细只收到 ${cutoff.day}`)
+    lines.push(`· 排期含今日后日期，明细收至 ${cutoff.day}`)
   }
-  // 码单位但缺出码率的 SKU 会被剔除：这是「少了几个 SKU」的唯一解释，必须说出来并给出跳转。
-  const missingRateSkuCount = Number(summary.stats?.rates?.missingSkuCount) || 0
-  if (missingRateSkuCount > 0) {
-    messages.push(`${missingRateSkuCount} 个「码」单位 SKU 缺出码率，已剔除`)
-  }
-  showImportToast(
-    `成功导入：${messages.join('；')}`,
-    missingRateSkuCount > 0
-      ? { label: '去配置板块更新出码率', handler: openDictionaryPanel }
-      : null,
-  )
+
+  showImportToast(lines.join('\n'))
   // 这次导入把明细湖补到了哪一天，页头胶囊立刻跟上（不等下次进页面）。
   void refreshSalesCoverage()
 
@@ -2272,15 +2210,6 @@ async function handleSourcesImported(summary, diff) {
             @click="addSkuDialogVisible = true"
           >
             添加SKU
-          </ElButton>
-          <ElButton
-            class="urgent-plan-button"
-            size="small"
-            :disabled="urgentRows.length === 0"
-            :title="`全量 ${urgentRows.length} 个紧急 SKU（不受筛选影响，已按小额补货门槛排除；当前筛选内 ${warningCounts.red} 个）`"
-            @click="openUrgentPlanDialog"
-          >
-            紧急补货 <span class="urgent-count">{{ urgentRows.length }}</span>
           </ElButton>
         </div>
       </div>
@@ -2372,6 +2301,19 @@ async function handleSourcesImported(summary, diff) {
                 </span>
               </template>
             </ElSelect>
+            <button
+              type="button"
+              class="warning-filter category-uncategorized"
+              :class="{
+                'warning-filter--active': selectedCategories.includes(UNCATEGORIZED_CATEGORY_KEY),
+              }"
+              :aria-pressed="selectedCategories.includes(UNCATEGORIZED_CATEGORY_KEY)"
+              :title="uncategorizedFilterTitle"
+              @click="toggleUncategorizedFilter"
+            >
+              无树形分类
+              <span class="warning-filter-count">{{ uncategorizedCount }}</span>
+            </button>
           </div>
           <div class="filter-row__end">
             <span class="meta inventory-filters__count">{{ filteredSkuCount }} 个 SKU</span>
@@ -2872,90 +2814,6 @@ async function handleSourcesImported(summary, diff) {
       </ElButton>
     </div>
 
-    <ElDialog
-      v-model="urgentPlanDialogVisible"
-      title="紧急补货计划"
-      width="820px"
-      class="urgent-plan-dialog"
-      :close-on-click-modal="false"
-      destroy-on-close
-      align-center
-    >
-      <p class="urgent-plan-hint">
-        填写新增计划数量，提交后将累加到主表“需安排”。推荐计划数按补至绿色带中位（正常库存）的数量计算。<template
-          v-if="excludedUrgentCount > 0"
-        >
-          已按小额补货门槛排除需安排低于 {{ lowPlannedThreshold }} 公斤的 {{ excludedUrgentCount }} 个紧急 SKU（可在设置 → 备货配置 → 主面板显示过滤里调整）。</template>
-      </p>
-      <div class="urgent-plan-table" role="table" aria-label="紧急补货计划">
-        <VirtualList
-          v-if="urgentPlanRows.length > 0"
-          :items="urgentPlanRows"
-          :item-height="URGENT_PLAN_ROW_HEIGHT"
-          class="urgent-plan-list"
-        >
-          <template #header>
-            <div class="urgent-plan-header" role="row">
-              <span role="columnheader">商品信息</span>
-              <span role="columnheader">目前需安排</span>
-              <span role="columnheader">新增计划</span>
-              <span role="columnheader">推荐计划数</span>
-            </div>
-          </template>
-          <template #default="{ item: row }">
-            <div class="urgent-plan-row" role="row">
-              <div class="urgent-plan-product" role="cell">
-                <strong>{{ row.product }}</strong>
-                <span>{{ row.color }}</span>
-              </div>
-              <span role="cell">{{ formatQuantity(row.currentPlanned) }}</span>
-              <div role="cell">
-                <ElInputNumber
-                  v-model="row.additionalPlan"
-                  v-quantity-digits
-                  :min="0"
-                  :max="QUANTITY_MAX"
-                  :precision="0"
-                  :controls="false"
-                  size="small"
-                  class="urgent-plan-input"
-                  :aria-label="`${row.product} ${row.color} 新增计划`"
-                />
-              </div>
-              <div class="urgent-plan-recommendation" role="cell">
-                <strong>{{ formatQuantity(row.recommendedPlan) }}</strong>
-                <ElButton
-                  text
-                  type="primary"
-                  @click="row.additionalPlan = row.recommendedPlan"
-                >
-                  采用
-                </ElButton>
-              </div>
-            </div>
-          </template>
-        </VirtualList>
-        <div v-if="urgentPlanRows.length === 0" class="urgent-plan-empty">
-          当前没有紧急补货商品
-        </div>
-      </div>
-      <template #footer>
-        <div class="dialog-footer">
-          <ElButton @click="urgentPlanDialogVisible = false">取消</ElButton>
-          <ElButton
-            class="apply-all-button"
-            :disabled="urgentPlanRows.length === 0"
-            @click="applyAllRecommendedPlans"
-          >
-            全部采用
-          </ElButton>
-          <ElButton type="primary" :disabled="!hasUrgentPlan" @click="submitUrgentPlans">
-            确认提交
-          </ElButton>
-        </div>
-      </template>
-    </ElDialog>
-
     <ImportSplitTablesDialog
       v-model="splitImportDialogVisible"
       :roles="splitImportRoles"
@@ -3018,29 +2876,32 @@ async function handleSourcesImported(summary, diff) {
 
 .page-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
+  gap: 6px 8px;
   min-height: 30px;
   margin-bottom: 8px;
 }
 
 .page-title {
-  margin: 0;
+  margin: 0 4px 0 0;
   font-size: 16px;
   font-weight: 600;
+  line-height: 26px;
   white-space: nowrap;
+}
+
+.page-head :deep(.el-button) {
+  height: 26px;
+  margin-left: 0;
 }
 
 .page-head__actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   margin-left: auto;
-}
-
-.page-head__actions :deep(.el-button) {
-  margin-left: 0;
 }
 
 .table-actions {
@@ -3261,6 +3122,10 @@ async function handleSourcesImported(summary, diff) {
   outline-offset: 2px;
 }
 
+.category-uncategorized {
+  margin-left: 4px;
+}
+
 .warning-filter-indicator {
   width: 8px;
   height: 8px;
@@ -3296,30 +3161,6 @@ async function handleSourcesImported(summary, diff) {
 .warning-filter:hover .warning-filter-count,
 .warning-filter--active .warning-filter-count {
   color: inherit;
-}
-
-.urgent-plan-button {
-  --el-button-text-color: #fff;
-  --el-button-bg-color: var(--industrial-danger);
-  --el-button-border-color: var(--industrial-danger);
-  --el-button-hover-text-color: #fff;
-  --el-button-hover-bg-color: var(--industrial-danger-hover);
-  --el-button-hover-border-color: var(--industrial-danger-hover);
-  --el-button-active-bg-color: var(--industrial-danger-active);
-  --el-button-active-border-color: var(--industrial-danger-active);
-}
-
-.urgent-count {
-  min-width: 16px;
-  margin-left: 2px;
-  padding: 0 4px;
-  border-radius: 2px;
-  background: rgba(0, 0, 0, 0.16);
-  font-size: 11.5px;
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
-  line-height: 16px;
-  text-align: center;
 }
 
 .import-split-button {
@@ -3380,110 +3221,6 @@ async function handleSourcesImported(summary, diff) {
 .ledger-pill.is-muted {
   border-left-color: var(--industrial-grid-light);
   color: var(--industrial-muted);
-}
-
-.dialog-footer {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-}
-
-:global(.el-dialog.urgent-plan-dialog) {
-  --el-color-primary: var(--industrial-primary);
-  --el-dialog-bg-color: var(--industrial-surface);
-  --el-text-color-primary: var(--industrial-text);
-  --el-text-color-regular: var(--industrial-text);
-  --el-border-color: var(--industrial-grid);
-  --el-border-color-light: var(--industrial-grid-light);
-  --el-fill-color-blank: var(--industrial-surface);
-  /* 窄屏 / 分屏时收窄，弹窗不超出视口 */
-  width: min(820px, calc(100vw - 32px));
-  max-height: calc(100vh - 32px);
-  display: flex;
-  flex-direction: column;
-}
-
-/* 内容高于视口时只让正文滚动，标题栏与按钮始终可见 */
-:global(.el-dialog.urgent-plan-dialog .el-dialog__body) {
-  min-height: 0;
-  overflow: auto;
-}
-
-.urgent-plan-hint {
-  margin: 0 0 16px;
-  color: var(--industrial-muted);
-  font-size: 13px;
-  line-height: 1.6;
-}
-
-.urgent-plan-table {
-  display: flex;
-  flex-direction: column;
-  /* 紧急 SKU 可能上万条：只渲染视口内的行 */
-  max-height: min(55vh, 480px);
-  overflow: hidden;
-  border: 1px solid var(--industrial-grid);
-  border-radius: 4px;
-}
-
-.urgent-plan-header,
-.urgent-plan-row {
-  display: grid;
-  grid-template-columns: minmax(190px, 1.5fr) repeat(3, minmax(120px, 1fr));
-  align-items: center;
-  gap: 12px;
-  min-height: 48px;
-  padding: 6px 12px;
-  text-align: center;
-}
-
-.urgent-plan-header {
-  color: var(--industrial-text);
-  background: var(--industrial-header);
-  font-weight: 600;
-}
-
-.urgent-plan-row {
-  height: 100%;
-  border-top: 1px solid var(--industrial-grid-light);
-  color: var(--industrial-text);
-}
-
-.urgent-plan-product {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  min-width: 0;
-  text-align: left;
-}
-
-.urgent-plan-product strong {
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-
-.urgent-plan-product span {
-  color: var(--industrial-muted);
-}
-
-.urgent-plan-input {
-  width: 100%;
-}
-
-.urgent-plan-recommendation {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  color: var(--industrial-primary);
-}
-
-.urgent-plan-empty {
-  padding: 28px 12px;
-  color: var(--industrial-muted);
-  text-align: center;
 }
 
 /* 批量补货浮动操作条：选中即出现，不占表格布局 */

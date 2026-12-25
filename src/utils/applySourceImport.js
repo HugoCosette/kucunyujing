@@ -1,7 +1,7 @@
 import { applyImportedInventory } from '@/utils/inventoryApply'
 import { resolveBaseMonthIndex } from '@/stocking'
 import { buildFactSnapshot, persistFactLayer, writeImportState } from '@/data/persistence'
-import { commitImportBundle, markCommitted } from '@/data/importCommit'
+import { commitImportBundle } from '@/data/importCommit'
 import { isServerMode } from '@/data/repo'
 import { refreshSalesCoverage } from '@/data/salesCoverage'
 import { buildImportDiff, captureImportBaseline, saveImportDiff } from '@/data/importDiff'
@@ -26,6 +26,7 @@ export function applySourceImport(
     salesDataDate = '',
     productionRows = [],
     salesRange = null,
+    newSkus = null,
   },
   { purchaseStore, recompute = false, ledgerShards = null, ledgerKeepFrom = '', splitSource = undefined } = {},
 ) {
@@ -103,6 +104,8 @@ export function applySourceImport(
         settlement: shouldSettle
           ? { from: settlementFrom, to: dataDate, skippedDays }
           : null,
+        // 本次导入缺出码率的新 SKU 名单：弹窗「新增缺出码率」卡片据此列出待补的 SPU
+        missingRateSkus: newSkus?.missingRate ?? [],
       })
 
   // 把新一份排期明细写回 store，随下面的快照一起落盘；切历史快照时同步回滚。
@@ -157,7 +160,6 @@ export function applySourceImport(
           importState: importState ?? undefined,
           autoVoidOrderIds,
         })
-        markCommitted(result)
         // 本端也要重算日历：否则「缺 N 天」停在导入前的数字，和对端（重载过）对不上
         try {
           await refreshSalesCoverage()

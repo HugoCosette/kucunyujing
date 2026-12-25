@@ -44,8 +44,8 @@ async function savePassword() {
     ElMessage.warning('当前密码与新密码都要填')
     return
   }
-  if (newPassword.length < 8) {
-    ElMessage.warning('新密码至少 8 位')
+  if (newPassword.length < 6) {
+    ElMessage.warning('新密码至少 6 位')
     return
   }
   if (newPassword !== confirmPassword) {
@@ -112,7 +112,7 @@ function openPage(name) {
           class="input user-menu__input"
           type="password"
           autocomplete="new-password"
-          placeholder="新密码（至少 8 位）"
+          placeholder="新密码（至少 6 位）"
         />
         <input
           v-model="form.confirmPassword"

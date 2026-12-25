@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url'
 //
 // 与网页「账号管理」的区别：这里按参数直接写库，用于首次下发 / 一次性铺开一批账号；
 // 账号已存在时重置密码并启用（不会重复建），可选把名单以外的账号停用（踢掉它们的会话）。
-// 注意：接口与网页要求新密码 ≥ 8 位，这里是管理员在服务器上直接设定的初始密码，按传入值写入，
+// 注意：接口与网页要求新密码 ≥ 6 位，这里是管理员在服务器上直接设定的初始密码，按传入值写入，
 //       建议这批人第一次登录后各自改成自己的密码（顶部账号菜单 → 修改我的密码）。
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
@@ -45,7 +45,7 @@ const { db, migrate, nowIso } = await import('../db.js')
 const { ensureDirs, ensureWorkspace, audit } = await import('../store.js')
 
 const USERNAME_PATTERN = /^[a-zA-Z0-9._-]{3,32}$/
-const WEAK_PASSWORD = 8
+const WEAK_PASSWORD = 6
 
 function arg(name, fallback = '') {
   const index = process.argv.indexOf(name)

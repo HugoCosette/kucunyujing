@@ -51,6 +51,10 @@ async function handleCreate() {
     ElMessage.warning('账号与初始密码都要填')
     return
   }
+  if (form.password.length < 6) {
+    ElMessage.warning('初始密码至少 6 位')
+    return
+  }
   submitting.value = true
   try {
     await createUser({
@@ -96,7 +100,7 @@ async function handleResetPassword(user) {
   let value = ''
   try {
     const result = await ElMessageBox.prompt(
-      `给 ${user.username} 设一个新的初始密码（至少 8 位）。保存后 TA 会被立即踢下线，用新密码重新登录。`,
+      `给 ${user.username} 设一个新的初始密码（至少 6 位）。保存后 TA 会被立即踢下线，用新密码重新登录。`,
       '重置密码',
       {
         confirmButtonText: '重置',
@@ -104,7 +108,7 @@ async function handleResetPassword(user) {
         inputType: 'password',
         inputPlaceholder: '新密码',
         inputValidator: (input) =>
-          String(input ?? '').length >= 8 ? true : '密码至少 8 位',
+          String(input ?? '').length >= 6 ? true : '密码至少 6 位',
       },
     )
     value = String(result.value ?? '')
@@ -184,7 +188,7 @@ onMounted(() => {
               class="input"
               type="password"
               autocomplete="new-password"
-              placeholder="至少 8 位"
+              placeholder="至少 6 位"
             />
           </label>
           <button type="submit" class="btn btn--sm btn--primary" :disabled="submitting">新建账号</button>

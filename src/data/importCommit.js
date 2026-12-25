@@ -22,6 +22,13 @@ export async function getImportLock() {
 /** 本端刚提交过的版本号：SSE 回推时据此判断「是不是我自己导的」 */
 export let lastCommittedFactVersion = 0
 
+/** 本端正在等响应的导入提交数：SSE 广播可能比 POST 响应先到，这时也算「自己导的」 */
+let pendingCommits = 0
+
+export function isOwnCommitPending() {
+  return pendingCommits > 0
+}
+
 /** 开始清洗就占锁（别人此时点导入会立刻被拦） */
 export async function acquireImportLock() {
   const response = await fetch('/api/v1/imports/lock', {
@@ -78,26 +85,31 @@ export async function commitImportBundle({
     autoVoidOrderIds,
   }
 
-  const response = await fetch('/api/v1/imports', {
-    method: 'POST',
-    credentials: 'same-origin',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  })
+  pendingCommits += 1
+  try {
+    const response = await fetch('/api/v1/imports', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    })
 
-  if (!response.ok) {
-    let message = `导入写入失败（${response.status}）`
-    try {
-      const payload = await response.json()
-      message = payload?.error?.message ?? message
-    } catch {
-      // 非 JSON 错误体
+    if (!response.ok) {
+      let message = `导入写入失败（${response.status}）`
+      try {
+        const payload = await response.json()
+        message = payload?.error?.message ?? message
+      } catch {
+        // 非 JSON 错误体
+      }
+      const error = new Error(message)
+      error.code = response.status
+      throw error
     }
-    const error = new Error(message)
-    error.code = response.status
-    throw error
+    return markCommitted(await response.json())
+  } finally {
+    pendingCommits -= 1
   }
-  return response.json()
 }
 
 /** 提交成功后记下版本号（避免自己导入后又被自己触发的刷新打断） */

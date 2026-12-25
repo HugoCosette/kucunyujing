@@ -125,6 +125,8 @@ const JOINS = [
     rowFilter: (row) => toNumber(row[OUTBOUND_FIELD]) > 0,
     // 数据日候选：明细里最大的做账日期（真实发生日），排期没有「下单日期」时用它
     dataDateField: DAY_FIELD,
+    // 新 SKU 补全用：单位（不输出到总表）——基准外新 SKU 靠它判断能不能换算公斤
+    metaFields: ['单位'],
     columns: [
       { field: '出库数量', as: '总出库数量' },
       // 累积条数 = 总出库数量 ÷ 单位换算系数（码→100、公斤→20；件/条等无规则的记 0），只用于判定模式与 SPU 展示
@@ -218,6 +220,8 @@ const JOINS = [
     label: '库存结存表',
     // 导出名可能写成「库存结存表20261203」或「库存结余表」，只要含「库存」就认领
     keywords: ['库存'],
+    // 新 SKU 补全用：库存结存表自带单位与树形分类（不输出到总表），新品名出现时优先用它
+    metaFields: ['单位', '树形分类'],
     columns: [
       { field: '数量', as: '在仓库存' },
       // 供库位看板读取真实库存条数；老导出缺这两列时不影响主表口径
@@ -231,7 +235,7 @@ const JOINS = [
     optional: true,
     skipIncompleteKey: true, // 品名/颜色为空的行归不到 SKU，忽略
     mergeSimilarKeys: true, // 颜色尾部多符号/英文的并入基准同一 SKU
-    appendUnmatched: true, // 基准里完全没有的欠货 SKU 才追加成新行
+    // 基准里完全没有的欠货 SKU 也进新 SKU 候选（能否进行看单位 / 出码率，见 runCleaning）
     // 欠货数量是「数字 + 单位」混排：130 KG 原值，380 Y / 380码 按出码率折公斤。
     columns: [
       {
@@ -256,7 +260,7 @@ const JOINS = [
     // 历史回货流水只有「回货日期 + 供应商」，没有这一列，会被表头校验直接拒绝
     skipIncompleteKey: true, // 颜色为空的行无法定位 SKU，忽略
     mergeSimilarKeys: true,
-    appendUnmatched: true,
+    // 基准里完全没有的新 SKU 也进新 SKU 候选（能否进行看单位 / 出码率，见 runCleaning）
     filterFields: [SCHEDULE_RETURNED_FIELD],
     rowFilter: (row) => !hasReturned(row),
     // 数据日首选：排期里最大的「下单日期」= 这份快照覆盖到的那一天（进仓日期可能是未来计划日）
@@ -383,6 +387,7 @@ function normalizeSource(sourceConfig, role) {
     id: sourceConfig.id ?? sourceConfig.label,
     role,
     optional: Boolean(sourceConfig.optional),
+    metaFields: Array.isArray(sourceConfig.metaFields) ? sourceConfig.metaFields : [],
     match: sourceConfig.match ?? [sourceConfig.label],
     keyFields: normalizeKeyFields(sourceConfig.keyFields ?? CONFIG.keyFields),
     columns: [
@@ -897,6 +902,8 @@ function sourceFields(source) {
   }
   // 行过滤要用到的列（如排期表的「回货日期」）：不参与汇总，但必须读进来
   for (const name of source.filterFields ?? []) fields.add(name)
+  // 新 SKU 补全用的元信息列（单位 / 树形分类）：只读、不输出
+  for (const name of source.metaFields ?? []) fields.add(name)
   // 数据日判断列（排期「下单日期」/ 明细「做账日期」）：缺列时读到空值即可，不报错
   if (source.dataDateField) fields.add(source.dataDateField)
   // 排期明细字段（生产卡号 / 下单日期 / 进仓日期 / 染厂）：只进明细，不参与聚合
@@ -980,6 +987,7 @@ function createBaseBuilder(source) {
   const looseIndex = new Map()
   let duplicatedRows = 0
   let skippedRows = 0
+  const skippedKeys = new Set() // 字典里明确有、但换算不出公斤被剔除的（不是新 SKU）
 
   const add = (row) => {
     const key = makeKey(row, source.keyFields)
@@ -987,6 +995,7 @@ function createBaseBuilder(source) {
     if (source.rowFilter && !source.rowFilter(row)) {
       // 例如缺出码率的「码」单位 SKU：无法换算成公斤，直接从基准里剔除
       skippedRows += 1
+      skippedKeys.add(normalizeKeyText(key))
       return
     }
     if (index.has(key)) {
@@ -1017,7 +1026,7 @@ function createBaseBuilder(source) {
       if (!looseIndex.has(prefix)) looseIndex.set(prefix, [])
       looseIndex.get(prefix).push({ key, tail: parts[parts.length - 1] })
     }
-    return { keys, index, lookup, looseIndex, duplicatedRows, skippedRows }
+    return { keys, index, lookup, looseIndex, duplicatedRows, skippedRows, skippedKeys }
   }
 
   return { add, finish }
@@ -1079,6 +1088,10 @@ function createAggregator(source, base) {
   const cumulativeTotals = new Map() // `${口径}|${key}` → 全历史值（逐行累加，末月与卡片同值）
   const cumulativeByMonth = new Map() // `${口径}|${key}` → Map(月索引 年*12+月 → 值)
   const contexts = new Map() // key → { 换算依据列名: 值 }，供 divideBy 使用
+  // 新 SKU 补全用：新 SKU 的单位 / 树形分类元信息只从当前文件行收集（不拿明细湖回放的旧行当新 SKU）
+  const metaFields = Array.isArray(source.metaFields) ? source.metaFields : []
+  const metaByKey = new Map() // key → { 单位, 树形分类 }
+  const fileKeys = new Set() // 本次文件行出现过的 key（回放湖行不计）
   // 窗口列（近 N 天合计）：按日分桶，finish 时再按「数据里最后一天」取窗口
   const windowColumns = source.columns.filter((column) => column.windowDays > 0)
   const windowValues = new Map() // `${as}|${key}` → Map(天序号 → 值)
@@ -1102,7 +1115,7 @@ function createAggregator(source, base) {
     return !gate || gate(row)
   }
 
-  const add = (row) => {
+  const add = (row, fromFile = false) => {
     if (source.dataDateField) {
       const day = toDaySerial(row[source.dataDateField])
       if (day !== null && (dataDay === null || day > dataDay)) dataDay = day
@@ -1117,6 +1130,18 @@ function createAggregator(source, base) {
 
     const rawKey = parts.join('|')
     const key = resolver.resolve(rawKey) || rawKey // 已对上基准的用基准标识归集
+
+    if (fromFile) fileKeys.add(key)
+    if (metaFields.length) {
+      let meta = metaByKey.get(key)
+      if (!meta) {
+        meta = {}
+        metaByKey.set(key, meta)
+      }
+      for (const name of metaFields) {
+        if (!meta[name]) meta[name] = textValue(row[name])
+      }
+    }
 
     if (detailConfig) {
       const weightKg = detailWeightColumn ? round(toKilogram(row, detailWeightColumn), 2) : 0
@@ -1378,14 +1403,19 @@ function createAggregator(source, base) {
       salesRange,
       dataDay,
       details,
+      meta: metaByKey,
+      fileKeys,
     }
   }
 
   return { add, finish }
 }
 
-/** 以基准表为全集左连接所有分表；未匹配且 appendUnmatched 的分表 SKU 追加为最后的新行 */
-function joinSources(base, baseColumns, joins, columnOrder) {
+/**
+ * 以基准表为全集左连接所有分表；新 SKU（基准外、本次分表里出现且可换算公斤）追加为最后的新行。
+ * newSkuExtras = [{ key, values: { 单位, 树形分类, 出码率 } }]（由 runCleaning 判定可换算的候选）。
+ */
+function joinSources(base, baseColumns, joins, columnOrder, newSkuExtras = []) {
   const joinColumn = new Map() // 列名 → { entry, column }
   const summaryOf = new Map() // entry → 汇总结果
   for (const { entry, summary, monthlyColumns } of joins) {
@@ -1427,8 +1457,7 @@ function joinSources(base, baseColumns, joins, columnOrder) {
     )
   }
 
-  // 基准里没有的 SKU：只对配置了 appendUnmatched 的分表追加新行
-  const extras = new Map() // 归一化标识 → { key, entry }
+  // 基准里没有的新 SKU：可换算公斤的由 runCleaning 判定后传入，追加为最后的新行。
   const normalizedValues = new Map() // entry → Map(归一化标识 → 汇总值)
   for (const { entry, summary } of joins) {
     const map = new Map()
@@ -1436,16 +1465,9 @@ function joinSources(base, baseColumns, joins, columnOrder) {
     normalizedValues.set(entry, map)
   }
 
-  for (const { entry, summary } of joins) {
-    if (!entry.source.appendUnmatched) continue
-    for (const key of summary.keys()) {
-      if (base.index.has(key)) continue
-      const normalized = normalizeKeyText(key)
-      if (!extras.has(normalized)) extras.set(normalized, { key, entry })
-    }
-  }
-
-  for (const [normalized, { key, entry }] of extras) {
+  for (const extra of newSkuExtras) {
+    const key = extra.key
+    const normalized = normalizeKeyText(key)
     const parts = key.split('|')
     const baseValues = {}
     for (const column of baseColumns) {
@@ -1453,16 +1475,20 @@ function joinSources(base, baseColumns, joins, columnOrder) {
         baseValues[column.as] = textValue(column.derive({ key, values: baseValues }))
         continue
       }
-      // 基准列若是主键的一部分（品名/颜色），用该分表里的原文
-      const index = entry.source.keyFields.findIndex(
-        (keyField) => keyField.field === column.as || keyField.aliases.includes(column.as),
+      if (Object.prototype.hasOwnProperty.call(extra.values, column.as)) {
+        baseValues[column.as] = extra.values[column.as]
+        continue
+      }
+      // 基准列若是主键的一部分（品名/颜色），用候选里的原文
+      const index = CONFIG.keyFields.findIndex(
+        (keyField) => keyField.field === column.as || (keyField.aliases ?? []).includes(column.as),
       )
       baseValues[column.as] =
         index >= 0 ? textValue(parts[index]) : column.type === 'number' ? 0 : ''
     }
     rows.push(
       buildLine(key, baseValues, (target, name) => {
-        const values = normalizedValues.get(target.entry).get(normalized)
+        const values = normalizedValues.get(target.entry)?.get(normalized)
         return values ? values[name] : undefined
       }),
     )
@@ -1584,9 +1610,25 @@ export async function runCleaning({ readRecords, onProgress, ledger } = {}) {
   const base = baseBuilder.finish()
   step += 1
 
+  // 品名维度的字典兜底：新 SKU 没写单位 / 树形分类时（新颜色场景）继承同品名已有字典行。
+  const baseByProduct = new Map()
+  for (const key of base.keys) {
+    const nameKey = normalizeKeyText(key.split('|')[0])
+    let entry = baseByProduct.get(nameKey)
+    if (!entry) {
+      entry = { unit: '', treeCategory: '' }
+      baseByProduct.set(nameKey, entry)
+    }
+    const values = base.index.get(key) ?? {}
+    if (!entry.unit) entry.unit = cellText(values['单位'])
+    if (!entry.treeCategory) entry.treeCategory = cellText(values['树形分类'])
+  }
+
   // 2. 分表：逐张按唯一标识汇总（单次读取；按月列的统计年份在汇总完成时取最新一年）
   const joins = []
   const joinStats = []
+  // 基准外的新 SKU 候选：归一化标识 → { key, product, color, unit, treeCategory, inLedger }
+  const newSkuCandidates = new Map()
   const dataDays = new Map()
   // 销售窗口（由出入库明细的出库行决定）：界面据此判断「不足一年」，计算据此取基准月
   let salesRange = null
@@ -1635,7 +1677,7 @@ export async function runCleaning({ readRecords, onProgress, ledger } = {}) {
             collectedDays.add(day)
             ledgered && ledger.collect(row, day)
           }
-          if (accept(row)) aggregator.add(row)
+          if (accept(row)) aggregator.add(row, true)
         },
         (ratio) => report(source, ratio, `汇总 ${source.label}`),
       )
@@ -1667,7 +1709,7 @@ export async function runCleaning({ readRecords, onProgress, ledger } = {}) {
       await readWithRate(
         source,
         sourceFields(source),
-        aggregator.add,
+        (row) => aggregator.add(row, true),
         (ratio) => report(source, ratio, `汇总 ${source.label}`),
       )
     }
@@ -1678,6 +1720,35 @@ export async function runCleaning({ readRecords, onProgress, ledger } = {}) {
     let unmatchedKeys = 0
     for (const key of result.summary.keys()) {
       if (!base.index.has(key)) unmatchedKeys += 1
+    }
+    // 新 SKU 只从本次文件行里发现（明细湖回放的旧行不算）；单位 / 树形分类从元信息列收集。
+    const fileMeta = result.meta ?? null
+    for (const key of result.fileKeys ?? []) {
+      if (base.index.has(key)) continue
+      const normalized = normalizeKeyText(key)
+      if (base.skippedKeys?.has(normalized)) continue // 字典里有、只是缺出码率被剔除的，不算新 SKU
+      let candidate = newSkuCandidates.get(normalized)
+      if (!candidate) {
+        const parts = key.split('|')
+        const product = parts[0] ?? ''
+        const color = parts.slice(1).join('|')
+        if (!product || !color) continue // 品名 / 颜色缺一不成 SKU
+        candidate = {
+          key,
+          product,
+          color,
+          unit: '',
+          treeCategory: '',
+          inLedger: false,
+        }
+        newSkuCandidates.set(normalized, candidate)
+      }
+      if (source.ledger) candidate.inLedger = true
+      const meta = fileMeta?.get(key)
+      if (meta) {
+        if (!candidate.unit) candidate.unit = cellText(meta['单位'])
+        if (!candidate.treeCategory) candidate.treeCategory = cellText(meta['树形分类'])
+      }
     }
     const expandedMonthlyColumns = [
       ...result.monthlyColumns,
@@ -1694,6 +1765,43 @@ export async function runCleaning({ readRecords, onProgress, ledger } = {}) {
       salesRange: result.salesRange,
     })
     step += 1
+  }
+
+  // 基准外的新 SKU：能换算成公斤（公斤；或码 + 品名有出码率）才追加成总表新行；
+  // 码单位缺出码率 / 拿不到单位的都不进行，回传给导入提示（不写字典，留在缺出码率 / 配置板块补）。
+  const newSkuExtras = []
+  const newSkus = { accepted: [], missingRate: [], unknownUnit: [] }
+  for (const candidate of newSkuCandidates.values()) {
+    const nameKey = normalizeKeyText(candidate.product)
+    const inherited = baseByProduct.get(nameKey)
+    const unit = candidate.unit || inherited?.unit || ''
+    const treeCategory = candidate.treeCategory || inherited?.treeCategory || ''
+    const rate = ratesByProduct.get(nameKey) ?? 0
+    if (unit === '公斤' || (unit === '码' && rate > 0)) {
+      newSkuExtras.push({
+        key: candidate.key,
+        values: { 单位: unit, 树形分类: treeCategory, 出码率: rate },
+      })
+      newSkus.accepted.push({
+        product: candidate.product,
+        color: candidate.color,
+        unit,
+        treeCategory,
+      })
+    } else if (unit === '码') {
+      newSkus.missingRate.push({
+        product: candidate.product,
+        color: candidate.color,
+        treeCategory,
+        inLedger: candidate.inLedger,
+      })
+    } else {
+      newSkus.unknownUnit.push({
+        product: candidate.product,
+        color: candidate.color,
+        inLedger: candidate.inLedger,
+      })
+    }
   }
 
   // 3. 关联成一张宽表，再按输出配置拆成总表 / 销售表
@@ -1713,10 +1821,9 @@ export async function runCleaning({ readRecords, onProgress, ledger } = {}) {
 
   report(null, 1, '按唯一标识关联总表')
   const header = ['唯一标识', ...columnOrder]
-  const lines = joinSources(base, baseSource.columns, joins, columnOrder)
+  const lines = joinSources(base, baseSource.columns, joins, columnOrder, newSkuExtras)
 
-  // 兜底：欠货 / 生产排单会追加基准里没有的 SKU，无法换算成公斤的一并剔除，
-  // 保证总表里每一行都能算出公斤（公斤单位或带出码率的码单位）。
+  // 兜底：保证总表里每一行都能算出公斤（公斤单位或带出码率的码单位）。
   const factorAt = header.indexOf('公斤系数')
   let appendedDropped = 0
   const keptLines =
@@ -1741,7 +1848,7 @@ export async function runCleaning({ readRecords, onProgress, ledger } = {}) {
     }
   }
 
-  // 被剔除的 SKU 都发生在基准阶段（追加行另有 appendedDropped 兜底）
+  // 被剔除的 SKU 都发生在基准阶段（字典内缺出码率的码单位 / 单位不支持）
   const missingRateSkuCount = base.skippedRows
 
   // 数据日：排期「下单日期」优先（快照覆盖到的那天），没有就退回明细「做账日期」。
@@ -1759,6 +1866,8 @@ export async function runCleaning({ readRecords, onProgress, ledger } = {}) {
     salesDataDate,
     salesRange,
     productionRows,
+    // 基准外的新 SKU：可换算已进总表的 / 码单位缺出码率 / 拿不到单位的（导入提示与自动写字典用）
+    newSkus,
     // 本次文件覆盖的业务日（有明细湖时才非空）：导入结果与日期清单据此算「补入 / 覆盖」
     ledgerDays,
     ledgerDayCount: ledgerDays.length,
@@ -1776,10 +1885,15 @@ export async function runCleaning({ readRecords, onProgress, ledger } = {}) {
         skippedRows: base.skippedRows,
       },
       joins: joinStats,
-      // 基准里没有、被追加成新行的 SKU 数量
+      // 基准里没有、本次分表里出现且可换算公斤、被追加成新行的 SKU 数量
       appendedRows: keptLines.length - base.keys.length,
-      // 追加行里因为无法换算成公斤又被剔除的数量
+      // 追加行里因为无法换算成公斤又被剔除的数量（正常为 0：不可换算的候选不会进追加行）
       appendedDropped,
+      newSkus: {
+        accepted: newSkus.accepted.length,
+        missingRate: newSkus.missingRate.length,
+        unknownUnit: newSkus.unknownUnit.length,
+      },
       // 出码率：命中品名数 + 需要换算但没有出码率的 SKU 数
       rates: { productCount: ratesByProduct.size, missingSkuCount: missingRateSkuCount },
     },

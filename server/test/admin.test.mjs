@@ -141,9 +141,16 @@ test('账号管理：建号、校验、停用即踢下线，不能停自己', as
   const shortPassword = await call('POST', '/api/v1/users', {
     username: 'buyer2',
     displayName: '采购二号',
-    password: '123',
+    password: '12345',
   })
   assert.equal(shortPassword.status, 400)
+
+  const minPassword = await call('POST', '/api/v1/users', {
+    username: 'buyer2',
+    displayName: '采购二号',
+    password: 'abc123',
+  })
+  assert.equal(minPassword.status, 201, JSON.stringify(minPassword.body))
 
   const badName = await call('POST', '/api/v1/users', {
     username: '买',
@@ -153,10 +160,10 @@ test('账号管理：建号、校验、停用即踢下线，不能停自己', as
   assert.equal(badName.status, 400)
 
   const list = await call('GET', '/api/v1/users')
-  assert.equal(list.body.users.length, 2)
+  assert.equal(list.body.users.length, 3)
   assert.deepEqual(
     list.body.users.map((user) => user.username).sort(),
-    ['admin', 'buyer1'],
+    ['admin', 'buyer1', 'buyer2'],
   )
 
   // 停用后该账号立刻登不上、旧会话也失效
@@ -291,7 +298,7 @@ test('本人改密码：旧密码错 403，成功后其它会话失效、当前�
 
   const short = await call('POST', '/api/v1/auth/password', {
     currentPassword: PASSWORD,
-    newPassword: '123',
+    newPassword: '12345',
   })
   assert.equal(short.status, 400)
 

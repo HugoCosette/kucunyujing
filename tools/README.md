@@ -19,6 +19,7 @@ cd tools/cleaning && npm install && npm run clean     # 读 cleaning/data/，写
 node tools/checks/check-stocking.mjs
 node tools/checks/check-ledger.mjs
 node tools/checks/check-production-diff.mjs
+node tools/checks/check-new-skus.mjs
 
 # 造数
 cd tools/demo-data && npm install

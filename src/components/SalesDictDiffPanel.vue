@@ -16,7 +16,7 @@ import { MAIN_PANEL } from '@/data/panels'
 
 const PAGE_SIZE = 30
 const router = useRouter()
-const { result, loading, error, progress, meta, refresh } = useDictionaryDiff()
+const { result, loading, error, progress, refresh } = useDictionaryDiff()
 const { busy, hasSnapshot, recomputeProgress, syncSnapshot, applyRates } =
   useDictionaryRateWrite({ onApplied: () => refresh({ force: true }) })
 
@@ -31,9 +31,7 @@ const lakeEmpty = computed(() => !result.value?.stats?.lakeSkuCount)
 const gapSpus = computed(() =>
   (result.value?.spus ?? []).filter((spu) => spu.kind === DIFF_KIND.newSpuRate),
 )
-const gapSkuCount = computed(() => gapSpus.value.reduce((sum, spu) => sum + spu.colors, 0))
 const missingRateCount = computed(() => gapSpus.value.filter((spu) => !spu.hasRate).length)
-const gapQty = computed(() => gapSpus.value.reduce((sum, spu) => sum + (spu.qty || 0), 0))
 const knownRateCount = computed(() => gapSpus.value.length - missingRateCount.value)
 
 const filtered = computed(() => {
@@ -150,14 +148,8 @@ const percentText = computed(() => {
         <span class="gap-status__chip">
           <template v-if="lakeEmpty">○ 明细湖为空</template>
           <template v-else-if="!missingRateCount">✓ 出码率已齐</template>
-          <template v-else>▲ 缺出码率 {{ missingRateCount }} 个品名</template>
+          <template v-else>▲ 缺出码率 {{ missingRateCount }} 个 SPU</template>
         </span>
-        <template v-if="!lakeEmpty">
-          <span class="gap-status__dot">·</span>
-          <span><b>{{ gapSkuCount.toLocaleString('zh-CN') }}</b> 个 SKU</span>
-          <span class="gap-status__dot">·</span>
-          <span>出库量 <b>{{ Math.round(gapQty).toLocaleString('zh-CN') }}</b></span>
-        </template>
         <span class="gap-status__spacer"></span>
         <button type="button" class="btn btn--text btn--sm" :disabled="loading" @click="handleRefresh">
           重算
@@ -165,13 +157,6 @@ const percentText = computed(() => {
         <button type="button" class="btn btn--text btn--sm" :disabled="!gapSpus.length" @click="handleExport">
           导出清单
         </button>
-      </div>
-      <div v-if="!lakeEmpty" class="gap-status__meta">
-        明细湖 {{ (result?.stats.lakeSkuCount ?? 0).toLocaleString('zh-CN') }} 个 SKU ↔ 字典
-        {{ (result?.stats.dictSkuCount ?? 0).toLocaleString('zh-CN') }} 条
-        <template v-if="meta.dictSource">
-          · 来源 {{ meta.dictSource === 'override' ? '本机覆盖' : '内置字典' }}
-        </template>
       </div>
       <div v-if="percentText" class="gap-status__meter">
         <i :style="{ width: `${progress.percent}%` }"></i>
@@ -334,24 +319,8 @@ const percentText = computed(() => {
   font-weight: 600;
 }
 
-.gap-status__dot {
-  color: var(--industrial-muted);
-}
-
 .gap-status__spacer {
   flex: 1 1 auto;
-}
-
-.gap-status__top b {
-  color: var(--industrial-text);
-  font-variant-numeric: tabular-nums;
-}
-
-.gap-status__meta {
-  margin-top: 4px;
-  color: var(--industrial-muted);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
 }
 
 .gap-status__meter {

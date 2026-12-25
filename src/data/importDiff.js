@@ -21,9 +21,9 @@ import { DOC_KEY_IMPORT_DIFF, isIndexedDbAvailable, readDocument, writeDocument 
 import { isManualSkuId, parseProductColorSkuId } from '../utils/inventory.js'
 
 // v7 起按排期明细行比对；v8 起「上一份没有明细」时用排期行的下单日期认领昨日订单；
-// v9 起「新增 / 消失」改为主面板 SKU 集合差（不再按排期进入 / 退出判定），旧报表整份丢弃。
+// v9 起「新增 / 消失」改为主面板 SKU 集合差；v10 起只记新增（不再记消失）并带本次缺出码率的新 SKU 名单。
 // v6 及更早的整表聚合口径读取时整份丢弃。
-export const IMPORT_DIFF_VERSION = 9
+export const IMPORT_DIFF_VERSION = 10
 // 留最近几份就够回看：每份只存变动的行，20 万级数据滚动导入时也不至于占满空间。
 const MAX_IMPORT_DIFFS = 6
 
@@ -139,9 +139,9 @@ function itemOf(item) {
   }
 }
 
-// 主面板 SKU 集合差（新增 / 消失的唯一口径）：
-//   新增 = 导入后总表里有、导入前主面板没有；消失 = 导入前主面板有、导入后总表没有。
-// 只看 skuId 在不在，不要求排期 / 生产中 / 库存有量；手工 SKU 不是三张分表带来的，两边都排除。
+// 主面板 SKU 集合差（新增的唯一口径）：只监控新增，不再产消失行——
+//   新增 = 导入后总表里有、导入前主面板没有。只看 skuId 在不在，不要求排期 / 生产中 / 库存有量；
+//   手工 SKU 不是三张分表带来的，排除。
 function buildSkuSetDiff(previousItems, items) {
   const currentItems = new Map()
   for (const item of items ?? []) {
@@ -149,42 +149,62 @@ function buildSkuSetDiff(previousItems, items) {
     if (snapshot.skuId) currentItems.set(snapshot.skuId, snapshot)
   }
   const added = []
-  const removed = []
   for (const [skuId, snapshot] of currentItems) {
     if (!isManualSkuId(skuId) && !previousItems.has(skuId)) added.push(snapshot)
   }
-  for (const [skuId, snapshot] of previousItems) {
-    if (!isManualSkuId(skuId) && !currentItems.has(skuId)) removed.push(snapshot)
-  }
-  return { currentItems, added, removed }
+  return { currentItems, added }
 }
 
-// 集合差 → 报表行：新增（— → 主面板）/ 消失（主面板 → —），不带公斤数。
+// 集合差 → 报表行：新增（— → 主面板），不带公斤数。
 function skuSetRows(skuChanges) {
   const rows = []
   for (const snapshot of skuChanges.added) {
     rows.push(rowOf(snapshot, DIFF_KIND.ADDED, DIFF_STATE.NEW, DIFF_STATE.PANEL))
   }
-  for (const snapshot of skuChanges.removed) {
-    rows.push(rowOf(snapshot, DIFF_KIND.REMOVED, DIFF_STATE.PANEL, DIFF_STATE.GONE))
-  }
   return rows
+}
+
+// 本次导入缺出码率的新 SKU 名单（按品名 / 颜色去重，给弹窗「新增缺出码率」用）。
+function normalizeMissingRateSkus(list) {
+  if (!Array.isArray(list)) return []
+  const seen = new Set()
+  const result = []
+  for (const item of list) {
+    const product = String(item?.product ?? '').trim()
+    const color = String(item?.color ?? '').trim()
+    if (!product || !color) continue
+    const key = `${product}|${color}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    result.push({
+      product,
+      color,
+      treeCategory: String(item?.treeCategory ?? '').trim(),
+    })
+  }
+  return result
 }
 
 /**
  * 有排期明细时的按行比对：
  *   进仓 = 消失 / 变小的旧批次；进入生产 = 新出现 / 变大的批次。
  *   「昨日已下单」用新进入批次重量结算，老批次退出不参与，避免聚合 delta 互相抵消。
- *   新增 / 消失由主面板 SKU 集合差统一产出，这里只对导入前后都在主面板的 SKU 判生产迁移。
+ *   新增由主面板 SKU 集合差统一产出，这里只对导入前后都在主面板的 SKU 判生产迁移。
  */
 function buildProductionImportDiff(previousItems, previousRows, currentRows, skuChanges, options) {
-  const { at, files, dataDate, businessDate, settlement = null } = options
+  const {
+    at,
+    files,
+    dataDate,
+    businessDate,
+    settlement = null,
+    missingRateSkus = [],
+  } = options
   const { currentItems } = skuChanges
 
   const compared = diffProductionRows(previousRows, currentRows)
   const rows = skuSetRows(skuChanges)
   const added = skuChanges.added.length
-  const removed = skuChanges.removed.length
   let unchanged = 0
   let toProducing = 0
   let toStock = 0
@@ -272,7 +292,7 @@ function buildProductionImportDiff(previousItems, previousRows, currentRows, sku
     summary: {
       total: currentItems.size,
       added,
-      removed,
+      removed: 0,
       toProducing,
       toStock,
       voided,
@@ -282,6 +302,7 @@ function buildProductionImportDiff(previousItems, previousRows, currentRows, sku
       voidedKg: numberOrNull(voidedKg) ?? 0,
       shortKg: numberOrNull(shortTotalKg) ?? 0,
     },
+    missingRateSkus,
     rows,
   }
 }
@@ -304,11 +325,13 @@ export function buildImportDiff(baseline, items, options = {}) {
     businessDate = '',
     productionRows = [],
     settlement = null,
+    missingRateSkus = [],
   } = options
   const normalized = normalizeBaseline(baseline)
   const previousItems = normalized.items
   const previousRows = normalized.productionRows
   const currentRows = Array.isArray(productionRows) ? productionRows : []
+  const normalizedMissingRate = normalizeMissingRateSkus(missingRateSkus)
 
   if (initial || previousItems.size === 0) {
     let total = 0
@@ -324,11 +347,12 @@ export function buildImportDiff(baseline, items, options = {}) {
       files: { inventory: files.inventory ?? '', sales: files.sales ?? '' },
       initial: true,
       summary: emptySummary(total),
+      missingRateSkus: normalizedMissingRate,
       rows: [],
     }
   }
 
-  // 主面板 SKU 集合差（新增 / 消失）：两条比对路径共用这一份。
+  // 主面板 SKU 集合差（只记新增）：两条比对路径共用这一份。
   const skuChanges = buildSkuSetDiff(previousItems, items)
 
   // 有上一份排期明细时走按行比对；首次升级到明细口径时（上一份还没有明细）先退回聚合口径。
@@ -339,6 +363,7 @@ export function buildImportDiff(baseline, items, options = {}) {
       dataDate,
       businessDate,
       settlement,
+      missingRateSkus: normalizedMissingRate,
     })
   }
   return buildAggregateImportDiff(
@@ -352,6 +377,7 @@ export function buildImportDiff(baseline, items, options = {}) {
       businessDate,
       currentRows,
       settlement,
+      missingRateSkus: normalizedMissingRate,
     },
     skuChanges,
   )
@@ -371,6 +397,7 @@ function buildAggregateImportDiff(
     businessDate = '',
     currentRows = [],
     settlement = null,
+    missingRateSkus = [],
   } = {},
   skuChanges,
 ) {
@@ -388,6 +415,7 @@ function buildAggregateImportDiff(
       files: { inventory: files.inventory ?? '', sales: files.sales ?? '' },
       initial: true,
       summary: emptySummary(total),
+      missingRateSkus,
       rows: [],
     }
   }
@@ -491,7 +519,7 @@ function buildAggregateImportDiff(
     summary: {
       total: skuChanges.currentItems.size,
       added: skuChanges.added.length,
-      removed: skuChanges.removed.length,
+      removed: 0,
       toProducing: count(DIFF_KIND.TO_PRODUCING),
       toStock: count(DIFF_KIND.TO_STOCK),
       voided: count(DIFF_KIND.VOIDED),
@@ -501,6 +529,7 @@ function buildAggregateImportDiff(
       voidedKg: numberOrNull(voidedKg) ?? 0,
       shortKg: numberOrNull(shortTotalKg) ?? 0,
     },
+    missingRateSkus,
     rows,
   }
 }
