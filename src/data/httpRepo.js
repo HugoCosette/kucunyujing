@@ -1,4 +1,5 @@
 import { gunzipSync } from 'fflate'
+import { undoHistoryForPlans } from './serialize.js'
 
 export {
   DOC_KEY_CLEANING_DICTIONARY,
@@ -121,10 +122,12 @@ export function isIndexedDbAvailable() {
 export async function readMeta(key) {
   const data = await ensure()
   if (key === 'workspace') {
+    const plans = data.plans ?? {}
     return {
       activeSnapshotId: data.workspace.activeSnapshotId ?? null,
-      plans: data.plans ?? {},
-      undoHistory: {},
+      plans,
+      // 与 SSE 同步同一口径：撤销栈不存服务端，按「已采纳、撤销即清零」重建
+      undoHistory: undoHistoryForPlans(plans),
       updatedAt: data.workspace.updatedAt ?? null,
     }
   }

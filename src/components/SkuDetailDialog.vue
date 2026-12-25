@@ -18,7 +18,6 @@ import {
   createEvaluator,
   evaluateItem,
   evaluateReplenishRisk,
-  getAutoModes,
   getManualModes,
 } from '@/stocking'
 import { orderSummaryOf } from '@/purchase/resolve'
@@ -323,11 +322,6 @@ const calculatedRow = computed(() =>
       })
     : null,
 )
-// 按量模式用专属的两项判定（建议值进销比 / 累积客户数），区间取配置页「按量」模式里的设置。
-const bulkHealthScoring = computed(
-  () =>
-    getAutoModes(stockingStore.config).find((mode) => mode.key === 'bulk')?.healthScoring ?? null,
-)
 // 口径与主面板「评分」列共用 src/utils/skuHealth.js，两边算出的综合评分一定一致。
 const scoring = computed(() => {
   if (!props.item || !calculatedRow.value) return null
@@ -335,7 +329,6 @@ const scoring = computed(() => {
     row: calculatedRow.value,
     salesEntry: salesOfSku.value,
     config: stockingStore.config.scoring,
-    bulkHealthScoring: bulkHealthScoring.value,
     monthKeys: monthKeys.value,
     atKey: businessTodayKey(),
   })
@@ -357,7 +350,7 @@ const orderedDimensions = computed(() => {
       : dimension,
   )
   // 按量模式只有两张判定卡，保持「进销比 → 累积客户数」的原始顺序。
-  if (scoring.value?.mode === 'bulk') return dimensions
+  if (scoring.value?.mode === 'stock') return dimensions
   return [...dimensions].sort(
     (a, b) => SCORE_COLUMN_ORDER.indexOf(a.key) - SCORE_COLUMN_ORDER.indexOf(b.key),
   )
@@ -433,7 +426,6 @@ const replenishRisk = computed(() => {
     previewRow: replenishPreviewRow.value,
     health: scoring.value,
     scoringConfig: stockingStore.config.scoring,
-    bulkHealthScoring: bulkHealthScoring.value,
     cumulativeSales: salesOfSku.value?.cumulativeSales ?? props.item.cumulativeSales,
     suggested: suggestedPlanned.value,
   })
@@ -448,7 +440,6 @@ const suggestedReplenishRisk = computed(() => {
     previewRow: buildReplenishPreviewRow(suggested),
     health: scoring.value,
     scoringConfig: stockingStore.config.scoring,
-    bulkHealthScoring: bulkHealthScoring.value,
     cumulativeSales: salesOfSku.value?.cumulativeSales ?? props.item.cumulativeSales,
     suggested,
   })
@@ -971,39 +962,24 @@ function buildChartOption() {
 }
 
 // ECharts 只在第一次打开弹窗时按需加载（只注册用到的图表与组件），不拖慢表格首屏。
-let echartsLoader = null
-function loadEcharts() {
-  if (!echartsLoader) {
-    echartsLoader = Promise.all([
-      import('echarts/core'),
-      import('echarts/charts'),
-      import('echarts/components'),
-      import('echarts/renderers'),
-    ]).then(([core, charts, components, renderers]) => {
-      core.use([
-        charts.BarChart,
-        charts.LineChart,
-        components.GridComponent,
-        components.LegendComponent,
-        components.TooltipComponent,
-        renderers.CanvasRenderer,
-      ])
-      return core
-    })
-  }
-  return echartsLoader
-}
+// 具体注册逻辑在 src/utils/echartsSetup.js（静态具名导入，可 tree-shake，模块级单例）。
+const chartLoading = ref(false)
 
 async function renderChart() {
   if (!chartHasData.value || !chartRef.value) return
-
-  const { init } = await loadEcharts()
-  // 加载期间弹窗可能已关闭 / 已切到没有数据的视图，此时图表容器已卸载
-  if (!chartHasData.value || !chartRef.value) return
-  if (!chart) chart = init(chartRef.value)
-  chart.setOption(buildChartOption(), true)
-  window.removeEventListener('resize', resizeChart)
-  window.addEventListener('resize', resizeChart)
+  if (chartLoading.value) return
+  chartLoading.value = true
+  try {
+    const { init } = await import('@/utils/echartsSetup')
+    // 加载期间弹窗可能已关闭 / 已切到没有数据的视图，此时图表容器已卸载
+    if (!chartHasData.value || !chartRef.value) return
+    if (!chart) chart = init(chartRef.value)
+    chart.setOption(buildChartOption(), true)
+    window.removeEventListener('resize', resizeChart)
+    window.addEventListener('resize', resizeChart)
+  } finally {
+    chartLoading.value = false
+  }
 }
 
 function resizeChart() {
@@ -1014,11 +990,6 @@ function disposeChart() {
   window.removeEventListener('resize', resizeChart)
   chart?.dispose()
   chart = null
-}
-
-async function handleOpened() {
-  await nextTick()
-  renderChart()
 }
 
 // 关闭弹窗时回到默认的月度销量图：下次打开不会停在上次点的那张图上。
@@ -1056,7 +1027,6 @@ onBeforeUnmount(disposeChart)
     align-center
     modal-class="sku-detail-overlay"
     :show-close="false"
-    @opened="handleOpened"
     @closed="handleClosed"
   >
     <template #header>
@@ -1165,10 +1135,10 @@ onBeforeUnmount(disposeChart)
       <div
         v-else-if="scoring"
         class="sku-score"
-        :class="{ 'sku-score--bulk': scoring.mode === 'bulk' }"
+        :class="{ 'sku-score--bulk': scoring.mode === 'stock' }"
       >
         <div
-          v-if="scoring.mode !== 'bulk'"
+          v-if="scoring.mode !== 'stock'"
           class="sku-score__total"
           :class="`sku-score__tone--${scoring.tone}`"
         >
@@ -1194,7 +1164,7 @@ onBeforeUnmount(disposeChart)
                     {{ dimension.tierLabel }}
                   </span>
                 </div>
-                <div v-if="scoring.mode === 'bulk' && dimension.ruleText" class="sku-score-tip__row">
+                <div v-if="scoring.mode === 'stock' && dimension.ruleText" class="sku-score-tip__row">
                   <span>判定规则</span><span>{{ dimension.ruleText }}</span>
                 </div>
                 <template v-else-if="dimension.available">

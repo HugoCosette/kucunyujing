@@ -212,7 +212,6 @@ async function handleExport() {
 }
 
 onMounted(async () => {
-  document.title = '操作历史 · 备货决策系统'
   void load(true)
   try {
     const result = await fetchUsers()

@@ -2,9 +2,9 @@ import {
   CATEGORIES,
   CUSTOMER_EXCLUSIVE,
   CUSTOMER_FLOW,
-  MODE_KEYS,
   SALES_WINDOW_DEFAULTS,
   SALES_WINDOW_MAX_MONTHS,
+  modeTypeOf,
   createDefaultSalesWeights,
 } from './constants.js'
 import {
@@ -15,6 +15,7 @@ import {
   EXCLUSIVE_CUSTOMER_LIMIT_MAX,
   MANUAL_BEHAVIOR_NAMES,
   PROFILE_FILE_VERSION,
+  createAutoModeTemplate,
   createDefaultAutoModes,
   createDefaultConfig,
   createDefaultManualMode,
@@ -93,38 +94,60 @@ function normalizeModeRange(input, fallback) {
   return legacy === null ? { ...fallback.range } : { from: legacy, to: null }
 }
 
-function normalizeMode(source, fallback) {
+// 模式类型：不参与（participates=false / metric=none）、按量（stock）、其余按天（days）。
+function normalizeModeType(input, fallback) {
+  if (input.participates === false || input.metric === 'none') return 'none'
+  if (input.metric === 'stock') return 'stock'
+  if (input.metric === 'days') return 'days'
+  return fallback ? modeTypeOf(fallback) : 'days'
+}
+
+function normalizeMode(source, fallback, key) {
   const input = isPlainObject(source) ? source : {}
-  const splitByCustomer = input.splitByCustomer ?? fallback.splitByCustomer
-  const participates = input.participates ?? fallback.participates
+  const type = normalizeModeType(input, fallback)
+  // 只有内置 key 且类型未改时才沿用旧配置做兜底；改成别的备货方式就按新类型的默认模板补空字段。
+  const template = fallback && modeTypeOf(fallback) === type ? fallback : createAutoModeTemplate(type)
+  const resolvedKey = String(key ?? fallback?.key ?? input.key ?? '').trim()
+  const participates = type !== 'none'
+  const splitByCustomer =
+    type === 'none' ? false : (input.splitByCustomer ?? template.splitByCustomer ?? true)
   return {
-    key: fallback.key,
-    name: String(input.name ?? '').trim() || fallback.name,
-    range: normalizeModeRange(input, fallback),
-    metric: participates ? fallback.metric : 'none',
-    participates: Boolean(participates),
+    key: resolvedKey,
+    name: String(input.name ?? '').trim() || template.name || fallback?.name || '新模式',
+    range: normalizeModeRange(input, template),
+    metric: type === 'none' ? 'none' : type,
+    participates,
     splitByCustomer: Boolean(splitByCustomer),
     coefficients: participates
-      ? normalizeModeCoefficients(input.coefficients ?? fallback.coefficients, splitByCustomer)
+      ? normalizeModeCoefficients(input.coefficients ?? template.coefficients, splitByCustomer)
       : null,
-    // 按量模式的弹窗专属健康度区间（进销比 / 累计客户数），其它模式没有这一段。
-    ...(fallback.key === 'bulk'
-      ? { healthScoring: normalizeBulkScoring(input.healthScoring) }
+    // 每个按量备货模式各自拥有健康度判定区间（进销比 / 累计客户数），不再只认内置 bulk。
+    ...(type === 'stock'
+      ? { healthScoring: normalizeBulkScoring(input.healthScoring ?? template.healthScoring) }
       : {}),
   }
 }
 
 function normalizeAutoModes(modes) {
-  const source = Array.isArray(modes) ? modes : []
-  const byKey = new Map()
-  for (const mode of source) {
-    const key = String(mode?.key ?? '').trim()
-    if (MODE_KEYS.includes(key) && !byKey.has(key)) byKey.set(key, mode)
+  const source = Array.isArray(modes) ? modes.filter(isPlainObject) : []
+  // 缺失/空数组按内置默认 5 个补齐；非空则按原顺序保留，允许任意数量与自定义 key。
+  if (source.length === 0) return createDefaultAutoModes()
+  const builtinFallbacks = new Map(createDefaultAutoModes().map((mode) => [mode.key, mode]))
+  const usedKeys = new Set()
+  const result = []
+  for (const raw of source) {
+    let key = String(raw.key ?? '').trim()
+    if (!key || usedKeys.has(key)) {
+      let index = 1
+      do {
+        key = `mode-${index}`
+        index += 1
+      } while (usedKeys.has(key))
+    }
+    usedKeys.add(key)
+    result.push(normalizeMode(raw, builtinFallbacks.get(key) ?? null, key))
   }
-  // 固定 5 条、固定顺序：缺失的模式按内置默认补齐。
-  return createDefaultAutoModes().map((fallback) =>
-    normalizeMode(byKey.get(fallback.key), fallback),
-  )
+  return result
 }
 
 function normalizeManualMode(mode, index) {
@@ -208,7 +231,7 @@ function normalizeSalesWeights(weights) {
   return entries.length > 0 ? entries : createDefaultSalesWeights()
 }
 
-// 归一化：补全结构、丢弃非法字段、固定 5 个模式及其顺序。
+// 归一化：补全结构、丢弃非法字段；自动模式按原顺序保留（可增删 / 插入 / 调序）。
 // 旧版本（v1/v2/v3）配置整份抛弃，直接回到内置默认。
 export function normalizeConfig(config) {
   if (!isPlainObject(config) || Number(config.version) !== CONFIG_VERSION) {
@@ -245,7 +268,7 @@ export function getManualStrategy(config) {
   )
 }
 
-// 自动策略下的 5 个模式（顺序即判定优先级）。
+// 自动策略下的模式列表（顺序即判定优先级，数量不固定）。
 export function getAutoModes(config) {
   return getAutoStrategy(config)?.modes ?? []
 }
@@ -381,7 +404,7 @@ export function validateConfig(config) {
         message: `${mode.name}：月均条数区间下界不能大于上界（${mode.range.from} > ${mode.range.to}）`,
       })
     }
-    if (mode.key === 'bulk') errors.push(...validateBulkScoring(mode.healthScoring))
+    if (mode.metric === 'stock') errors.push(...validateBulkScoring(mode.healthScoring))
 
     if (!mode.participates) return
     if (mode.metric === 'none') {

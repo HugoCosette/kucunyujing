@@ -13,7 +13,6 @@ const submitting = ref(false)
 const errorText = ref('')
 
 onMounted(() => {
-  document.title = `登录 · 备货决策系统`
   document.body.classList.add('login-page')
 })
 

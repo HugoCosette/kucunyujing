@@ -29,8 +29,27 @@ export const CUSTOMER_EXCLUSIVE = '专属品'
 // 否则下次打开又会被默认值拉回订单货。它不是真实的手动模式，界面要过滤掉。
 export const AUTO_OVERRIDE_MODE_ID = 'auto'
 
-// 模式固定顺序（判定优先级从高到低），模式本身不可增删。
+// 内置默认模式的 key（仅默认模板 / 老配置兼容用）；自动模式列表允许新增、插入、删除、调序，key 不再限定在这五个。
 export const MODE_KEYS = ['hot', 'normal', 'bulk', 'tail', 'slow']
+
+// 自动模式的三种备货方式：按天备货 / 按量备货 / 不参与备货。
+// 判定口径仍由 mode.metric + mode.participates 表达，这里给界面与下游一个统一取值。
+export const MODE_TYPES = [
+  { value: 'days', label: '按天备货', metric: 'days', participates: true },
+  { value: 'stock', label: '按量备货', metric: 'stock', participates: true },
+  { value: 'none', label: '不参与备货', metric: 'none', participates: false },
+]
+
+export const MODE_TYPE_LABELS = {
+  days: '按天备货',
+  stock: '按量备货',
+  none: '不参与备货',
+}
+
+export function modeTypeOf(mode) {
+  if (!mode?.participates || mode?.metric === 'none') return 'none'
+  return mode.metric === 'stock' ? 'stock' : 'days'
+}
 
 export const MODE_METRICS = {
   days: { label: '天', hint: '按「够卖多少天」比较系数' },

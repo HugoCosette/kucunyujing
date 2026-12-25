@@ -482,7 +482,7 @@ export function evaluateScoring({
 // —— 按量模式专属健康度：只判「本次进销比」与「累积客户数」两项，不做综合评分 ——
 // 本次进销比沿用多维评分里的同一口径（建议补货 ÷ 累积销量），按量模式下低于下界低风险、
 // 区间内正常、高于上界高风险；累积客户数少于下界高风险、区间内中风险、多于上界低风险。
-// 两个区间都存在方案里「按量」模式的 healthScoring 段，配置页可改。
+// 每个「按量备货」模式各自带一份 healthScoring 段，配置页可改。
 export const BULK_SCORING_DEFAULTS = {
   ratio: { normalFrom: 40, normalTo: 60 },
   customers: { normalFrom: 5, normalTo: 10 },
@@ -568,7 +568,7 @@ export function evaluateBulkScoring({
 }) {
   if (!participates) {
     return {
-      mode: 'bulk',
+      mode: 'stock',
       participates: false,
       total: null,
       tone: 'unavailable',
@@ -603,7 +603,7 @@ export function evaluateBulkScoring({
   })
 
   return {
-    mode: 'bulk',
+    mode: 'stock',
     participates: true,
     total: null,
     tone: 'unavailable',

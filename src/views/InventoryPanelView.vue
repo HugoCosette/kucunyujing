@@ -82,11 +82,7 @@ const stockingEvaluator = computed(() =>
     baseIndex: baseIndex.value,
   }),
 )
-// 「评分」列直接复用 SKU 弹窗的健康度评分口径：多维加权综合分；按量模式只做 2 项判定，没有综合分。
-const bulkHealthScoring = computed(
-  () =>
-    getAutoModes(stockingStore.config).find((mode) => mode.key === 'bulk')?.healthScoring ?? null,
-)
+// 「评分」列直接复用 SKU 弹窗的健康度评分口径：多维加权综合分；按量备货模式只做 2 项判定，没有综合分。
 // 表头悬停说明里的模式区间 / 评分权重等数字跟着当前方案走，改配置后自动重算。
 const columnHints = computed(() => buildInventoryColumnHints(stockingStore.config))
 // 行对象在导入 / 改配置时整体重建，按行缓存不会读到旧分；salesSheet / scoring 再各校验一次。
@@ -103,7 +99,6 @@ function getRowHealth(row) {
     row,
     salesEntry: row.skuId ? salesSheet?.bySku?.get(row.skuId) ?? null : null,
     config: scoringConfig,
-    bulkHealthScoring: bulkHealthScoring.value,
     monthKeys: salesSheet?.monthKeys ?? [],
     atKey: businessTodayKey(),
   })
@@ -115,13 +110,13 @@ function scoreCellText(row) {
   const health = getRowHealth(row)
   if (!health) return ''
   if (!health.participates) return '不参与'
-  if (health.mode === 'bulk') return '—'
+  if (health.mode === 'stock') return '—'
   return health.totalText ?? '--'
 }
 
 function scoreCellTone(row) {
   const health = getRowHealth(row)
-  if (!health || !health.participates || health.mode === 'bulk') return 'unavailable'
+  if (!health || !health.participates || health.mode === 'stock') return 'unavailable'
   return health.tone
 }
 
@@ -129,7 +124,7 @@ function scoreCellTitle(row) {
   const health = getRowHealth(row)
   if (!health) return ''
   if (!health.participates) return health.toneLabel || '不参与备货计算，不做健康度评分'
-  if (health.mode === 'bulk') return '按量模式：弹窗里只做 2 项判定，不算综合评分'
+  if (health.mode === 'stock') return '按量备货模式：弹窗里只做 2 项判定，不算综合评分'
   return `综合评分 ${health.totalText ?? '--'}（${health.toneLabel}），点颜色旁的详情按钮看逐项明细`
 }
 
@@ -142,7 +137,7 @@ const spuGradeFilterOptions = computed(() => [
   ...spuGrades.value.tiers.map(({ key, label }) => ({ key, label })),
   { key: UNGRADED_SPU_GRADE_KEY, label: '未分级' },
 ])
-// 小额补货门槛（设置 → 备货配置 → 筛选显示规则）：紧急 / 常规两档里「建议需安排不足门槛」的 SKU 不列出来。
+// 小额补货门槛（设置 → 备货配置 → 主面板显示过滤）：紧急 / 常规两档里「建议需安排不足门槛」的 SKU 不列出来。
 // 只改筛选结果与计数，行仍在「全部」里、数据一行不动；口径与「需安排」格的占位提示一致
 // （补到正常库存即绿区中位的建议值），所以采纳前后判断不会跳。
 const displayFilters = computed(() =>
@@ -537,7 +532,7 @@ function spuGradeTitle(row) {
 }
 
 // 模式筛选项取当前数据里实际出现的模式标签，配置改动后自动跟随。
-// 顺序：自动模式（热销 → 常规 → 按量 → 尾货 → 滞销）→ 手动模式 → 「专属品」沉到最后，
+// 顺序：自动模式（按配置顺序）→ 手动模式 → 「专属品」沉到最后，
 // 因为专属品是按客户数动态判出来的规则，不是一条固定的备货模式。
 const modeFilterOrder = computed(() => {
   const normal = getAutoModes(stockingStore.config).map((mode) => mode.name)
@@ -934,7 +929,7 @@ function warningFilterTitle(key) {
   }
   const hidden = warningCounts.value.lowPlanned[key] ?? 0
   return hidden > 0
-    ? `${basis}；已排除需安排 < ${lowPlannedThreshold.value} 公斤的 ${hidden} 个 SKU（设置 → 备货配置 → 筛选显示规则）`
+    ? `${basis}；已排除需安排 < ${lowPlannedThreshold.value} 公斤的 ${hidden} 个 SKU（设置 → 备货配置 → 主面板显示过滤）`
     : `${basis}；小额补货门槛 ${lowPlannedThreshold.value} 公斤，当前没有可排除的行`
 }
 const hasActiveFilters = computed(
@@ -1269,7 +1264,7 @@ const PREVIEW_COLUMNS = [
     value: (row) => row.daysOfStock,
     // 按量模式比的是公斤库存（与「预计库存」重复），没有天数口径，统一显示 --。
     format: (row) =>
-      row.excluded ? '—' : row.modeKey === 'bulk' ? '--' : formatRatio(row.daysOfStock),
+      row.excluded ? '—' : row.modeKind === 'stock' ? '--' : formatRatio(row.daysOfStock),
   },
   {
     key: 'shortage',
@@ -1535,7 +1530,12 @@ function writePlanned(plans) {
     const planned = Math.round(Number(plan.planned))
     if (!item || !(planned > 0)) continue
 
-    plannedUndoHistory[item.id] = { previousPlanned: item.planned }
+    // 撤销快照只记第一次采纳前的原值：紧急补货 / 再次采纳是追加，不能把原快照覆盖成
+    // 「追加前的已采纳值」——否则撤销会把旧值当原值恢复，留下一行没有撤销快照的需安排
+    // （输入框可编辑，清空后右侧预览还挂着旧值）。
+    if (!plannedUndoHistory[item.id]) {
+      plannedUndoHistory[item.id] = { previousPlanned: item.planned }
+    }
     item.planned = planned
     delete plannedDrafts[item.id]
     autoFilledDrafts.delete(item.id)
@@ -1618,9 +1618,20 @@ function updatePlannedDraft(id, value) {
   // 草稿统一存 Number | null（ElInputNumber 只认这两种）：空 / 0 存 null，
   // 但键还留着 —— 显示以草稿为准，底层旧 planned 不会冒回输入框。
   plannedDrafts[id] = quantity > 0 ? quantity : null
+  // 清空输入 = 这行不要需安排了：底层若还压着没有撤销快照的旧需安排（刷新丢了撤销栈 /
+  // 老快照恢复出的旧值），顺手清零并落盘 —— 否则框里空着、右侧预览和父行合计还挂着旧数。
+  if (quantity <= 0) clearLeftoverPlanned(id)
   // 联动：填了正数自动勾选，清空 / 0 自动取消勾选，多选里始终只留有数量的行。
   if (quantity > 0) addSkuToSelection(id)
   else removeSkuFromSelection(id)
+}
+
+function clearLeftoverPlanned(id) {
+  const item = itemById.value.get(id)
+  if (!item || !(Number(item.planned) > 0)) return
+  item.planned = 0
+  refreshLeafRow(id)
+  schedulePlanPersist(inventoryStore)
 }
 
 // 「采纳」：把草稿（或建议值）落成锁定的需安排。
@@ -1694,14 +1705,21 @@ function undoPlannedAcceptance(row) {
   const item = itemById.value.get(row.id)
   if (!item) return
 
-  item.planned = undo.previousPlanned
+  const restored = Number(undo.previousPlanned)
+  item.planned = restored > 0 ? restored : undo.previousPlanned
   // 采纳时下单页可能已经按缸规则自动带过一张建议分单：撤销要连它一起清掉，
   // 否则这个 SKU 下次采纳时会带着上次的草稿回到下单页。
   if (purchaseStore.orderEntries(item.skuId).length > 0) {
     purchaseStore.clearOrderEntries(item.skuId)
   }
   delete plannedDrafts[row.id]
-  delete plannedUndoHistory[row.id]
+  if (restored > 0) {
+    // 老快照恢复出的原值本身就是一份已采纳（追加前的值）：留着可再撤销的快照，
+    // 不能让 planned > 0 的行脱离锁定态（输入框能编辑，清空后预览还挂着旧值）。
+    plannedUndoHistory[row.id] = { previousPlanned: 0 }
+  } else {
+    delete plannedUndoHistory[row.id]
+  }
   refreshLeafRow(row.id)
   schedulePlanPersist(inventoryStore)
 }
@@ -2798,7 +2816,7 @@ async function handleSourcesImported(summary, diff) {
         填写新增计划数量，提交后将累加到主表“需安排”。推荐计划数按补至绿色带中位（正常库存）的数量计算。<template
           v-if="excludedUrgentCount > 0"
         >
-          已按小额补货门槛排除需安排低于 {{ lowPlannedThreshold }} 公斤的 {{ excludedUrgentCount }} 个紧急 SKU（可在设置 → 备货配置 → 筛选显示规则里调整）。</template>
+          已按小额补货门槛排除需安排低于 {{ lowPlannedThreshold }} 公斤的 {{ excludedUrgentCount }} 个紧急 SKU（可在设置 → 备货配置 → 主面板显示过滤里调整）。</template>
       </p>
       <div class="urgent-plan-table" role="table" aria-label="紧急补货计划">
         <VirtualList

@@ -4,6 +4,7 @@ import {
   CUSTOMER_FLOW,
   SALES_WINDOW_DEFAULTS,
   SALES_WINDOW_MAX_MONTHS,
+  modeTypeOf,
 } from './constants.js'
 import { getAutoModes, getManualModes, getSalesWeights, normalizeConfig } from './validate.js'
 
@@ -57,10 +58,16 @@ function matchMode(modes, monthlyAvg) {
     const to = mode.range?.to ?? Number.POSITIVE_INFINITY
     if (monthlyAvg >= from && monthlyAvg <= to) return mode
   }
+  let fallback = null
+  let fallbackFrom = Number.NEGATIVE_INFINITY
   for (const mode of modes) {
-    if (monthlyAvg >= (mode.range?.from ?? 0)) return mode
+    const from = mode.range?.from ?? 0
+    if (monthlyAvg >= from && from > fallbackFrom) {
+      fallback = mode
+      fallbackFrom = from
+    }
   }
-  return modes[modes.length - 1] ?? null
+  return fallback ?? modes[modes.length - 1] ?? null
 }
 
 function createResult(overrides = {}) {
@@ -68,6 +75,10 @@ function createResult(overrides = {}) {
     modeKey: '',
     modeName: '',
     modeLabel: '',
+    // 模式类型：days / stock / none；手动模式记 manual / manual-order。
+    modeKind: '',
+    // 按量备货模式自己的 2 项健康度判定区间；其它模式为 null。
+    modeHealthScoring: null,
     // 专属品默认挂到「订单货模式」上，autoModeKey 保留它本来会落入的自动模式，
     // 供设置页「命中 N 个（专属品 M）」的统计归因。
     autoModeKey: '',
@@ -98,6 +109,7 @@ function evaluateManual(item, mode, override, weights, baseIndex) {
     modeKey: mode.id,
     modeName: mode.name,
     modeLabel: mode.name,
+    modeKind: behavior === 'custom' ? 'manual' : 'manual-order',
     // 手动自定系数模式按库存条数比较（与按量模式同一口径）；订单货不参与备货策略。
     metric: behavior === 'custom' ? 'stock' : 'none',
     participates: behavior === 'custom' && Boolean(coefficients),
@@ -180,6 +192,8 @@ export function createEvaluator(config, options = {}) {
       modeKey: mode.key,
       modeName: mode.name,
       modeLabel: mode.name,
+      modeKind: modeTypeOf(mode),
+      modeHealthScoring: mode.metric === 'stock' ? mode.healthScoring ?? null : null,
       metric: participates ? mode.metric : 'none',
       participates,
       coefficients,
@@ -205,6 +219,8 @@ export function evaluateItem(item, evaluator) {
     modeName: result.modeName,
     modeLabel: result.modeLabel,
     autoModeKey: result.autoModeKey,
+    modeKind: result.modeKind,
+    modeHealthScoring: result.modeHealthScoring,
     modeMetric: result.metric,
     modeParticipates: result.participates,
     stockingCoefficients: result.coefficients,

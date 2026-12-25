@@ -1,6 +1,5 @@
 import { createEvaluator, evaluateItem } from '../stocking/engine.js'
 import { normalizeSpuGrades, resolveSpuGrade } from '../stocking/spuGrades.js'
-import { getAutoModes } from '../stocking/validate.js'
 import {
   calculateInventoryRow,
   composeProductColorSkuId,
@@ -64,11 +63,11 @@ function scoreDisplayOf(health) {
       scoreLabel: health.toneLabel || '不参与备货计算',
     }
   }
-  if (health.mode === 'bulk') {
+  if (health.mode === 'stock') {
     return {
       scoreText: '—',
       scoreTone: 'unavailable',
-      scoreLabel: health.toneLabel || '按量模式只做 2 项判定',
+      scoreLabel: health.toneLabel || '按量备货模式只做 2 项判定',
     }
   }
   return {
@@ -104,8 +103,6 @@ export function buildSlotBoardData({
     baseIndex,
   })
   const spuGrades = normalizeSpuGrades(config?.spuGrades)
-  const bulkHealthScoring =
-    getAutoModes(config || {}).find((mode) => mode.key === 'bulk')?.healthScoring ?? null
   const salesBySku = salesSheet?.bySku
   const monthKeys = Array.isArray(salesSheet?.monthKeys) ? salesSheet.monthKeys : []
   const atKey = businessTodayKey()
@@ -152,7 +149,6 @@ export function buildSlotBoardData({
       row: calculated,
       salesEntry,
       config: config?.scoring,
-      bulkHealthScoring,
       monthKeys,
       atKey,
     })

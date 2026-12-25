@@ -106,6 +106,7 @@ export function summarizeRows(rows, totalCapacity = PREVIEW_TOTAL_CAPACITY) {
     deltaRolls: 0,
     deltaSlots: 0,
     remaining: 0,
+    remainingRate: 0,
     utilization: 0,
     status: statusFor(0),
   }
@@ -134,6 +135,7 @@ export function summarizeRows(rows, totalCapacity = PREVIEW_TOTAL_CAPACITY) {
   const capacity = Number(totalCapacity) > 0 ? Number(totalCapacity) : 0
   summary.remaining = capacity - summary.totalSlots
   summary.utilization = capacity > 0 ? summary.totalSlots / capacity : 0
+  summary.remainingRate = capacity > 0 ? summary.remaining / capacity : 0
   summary.status = statusFor(summary.utilization)
   return summary
 }
@@ -203,6 +205,7 @@ export function computeAreaStats(
     const summary = summarizeRows(areaRows, totalCapacity)
     const capacity = Number(area.capacitySlots) || 0
     const utilization = capacity > 0 ? summary.totalSlots / capacity : 0
+    const remaining = capacity - summary.totalSlots
     return {
       ...area,
       rows: areaRows,
@@ -216,7 +219,8 @@ export function computeAreaStats(
       totalStockKg: summary.totalStockKg,
       totalRolls: summary.totalRolls,
       totalSlots: summary.totalSlots,
-      remaining: capacity - summary.totalSlots,
+      remaining,
+      remainingRate: capacity > 0 ? remaining / capacity : 0,
       utilization,
       status: statusFor(utilization),
       warningCount: summary.warningCount,
@@ -272,6 +276,7 @@ export function aggregateSubWarehouseStats(areaStats) {
       totalRolls: summary.totalRolls,
       totalSlots: summary.totalSlots,
       remaining: summary.remaining,
+      remainingRate: summary.remainingRate,
       utilization: summary.utilization,
       status: summary.status,
       warningCount: summary.warningCount,

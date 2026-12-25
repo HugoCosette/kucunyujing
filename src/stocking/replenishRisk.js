@@ -177,11 +177,11 @@ function buildQuantityFactor(row, state, basis = 'planned') {
   }
 }
 
-// 综合评分因子：多维模式读综合分档位；按量模式没有综合分，取两项判定里更差的一项。
+// 综合评分因子：多维模式读综合分档位；按量备货模式没有综合分，取两项判定里更差的一项。
 function buildHealthFactor(health, scoringConfig) {
   if (!health?.participates) return null
 
-  if (health.mode === 'bulk') {
+  if (health.mode === 'stock') {
     const dimensions = health.dimensions ?? []
     if (!dimensions.length) return null
     const worst = dimensions.reduce(
@@ -340,7 +340,7 @@ function buildCurrentSuggestion({ daysState, level, suggested }) {
  * @param {object} input.previewRow calculateInventoryRow({...item, planned}) 的结果
  * @param {object} input.health evaluateRowHealth 的结果
  * @param {object} input.scoringConfig 方案里的 scoring 段
- * @param {object} input.bulkHealthScoring 按量模式的 healthScoring 段
+ * @param {object} input.bulkHealthScoring 按量备货模式的 healthScoring 段（不传时取 previewRow.modeHealthScoring）
  * @param {number} input.cumulativeSales 累积销量（公斤）
  * @param {number} input.suggested 建议需安排（公斤）
  * @param {'planned'|'current'} [input.basis] 评估基准：planned = 补货后（默认），current = 当前库存
@@ -357,7 +357,7 @@ export function evaluateReplenishRisk({
 }) {
   const isCurrent = basis === 'current'
   const quantity = Number(planned)
-  const isBulk = previewRow?.modeMetric === 'stock'
+  const isBulk = previewRow?.modeKind === 'stock'
   // 补货后口径没有可补的量（建议值为 0 且没填）时不出结论；当前口径不需要填报量。
   if (!isCurrent && (!Number.isFinite(quantity) || quantity <= 0)) return null
 
@@ -372,7 +372,7 @@ export function evaluateReplenishRisk({
         quantity,
         cumulativeSales,
         scoringConfig,
-        bulkHealthScoring,
+        bulkHealthScoring: previewRow?.modeHealthScoring ?? bulkHealthScoring,
         isBulk,
       })
   // 卡面顺序也是结论的阅读顺序：库存天数 → 这次下的注 → SKU 底子

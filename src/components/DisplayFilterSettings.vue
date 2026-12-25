@@ -1,5 +1,5 @@
 <script setup>
-// 筛选显示规则：小额补货门槛的摘要 + 编辑弹窗。口径只在 src/stocking/displayFilters.js。
+// 主面板显示过滤（小额补货门槛）：摘要 + 编辑弹窗。口径只在 src/stocking/displayFilters.js。
 import { computed, reactive, ref, watch } from 'vue'
 import { ElDialog, ElInputNumber, ElSwitch } from 'element-plus'
 import {
@@ -13,11 +13,6 @@ const props = defineProps({
   filters: {
     type: Object,
     default: null,
-  },
-  // 嵌入到「评分与筛选」分组面板时，不渲染自己的面板外壳与标题。
-  embedded: {
-    type: Boolean,
-    default: false,
   },
 })
 
@@ -63,12 +58,12 @@ function confirm() {
 </script>
 
 <template>
-  <section :class="{ panel: !embedded }">
-    <div v-if="!embedded" class="panel__head">
-      <h2 class="panel__title">筛选显示规则</h2>
+  <section class="panel">
+    <div class="panel__head">
+      <h2 class="panel__title">主面板显示过滤</h2>
     </div>
 
-    <div :class="{ panel__body: !embedded }">
+    <div class="panel__body">
       <div class="tbl-block">
         <table class="score-table">
           <thead>
@@ -103,7 +98,7 @@ function confirm() {
       width="520px"
       append-to-body
       align-center
-      title="编辑筛选显示规则"
+      title="编辑主面板显示过滤"
     >
   
       <div class="form">

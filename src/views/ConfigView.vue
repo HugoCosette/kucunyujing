@@ -30,13 +30,17 @@ import {
   MANUAL_BEHAVIOR_LABELS,
   MANUAL_BEHAVIOR_NAMES,
   MODE_METRICS,
+  MODE_TYPES,
+  MODE_TYPE_LABELS,
   SALES_WINDOW_MAX_MONTHS,
+  createAutoModeTemplate,
   createDefaultManualMode,
   createDefaultSalesWeights,
   exportConfigFile,
   findDanglingSkuIds,
   getAutoModes,
   importConfigFile,
+  modeTypeOf,
   normalizeConfig,
   normalizeDisplayFilters,
   normalizeScoring,
@@ -50,7 +54,7 @@ import { useInventoryStore } from '@/stores/inventory'
 import { useStockingConfigStore } from '@/stores/stocking'
 
 // 备货配置只有一份（src/stocking/config.json），改这里即全局生效。
-// 销量权重是「近 N 个月的月均 × 权重」的列表，档位可增删，月数可填 1–12。
+// 加权月销量是「近 N 个月的月均 × 权重」的列表，档位可增删，月数可填 1–12。
 function weightLabel(months) {
   const value = Number(months)
   return value === 1 ? '近 1 个月' : `近 ${value} 个月月均`
@@ -63,7 +67,7 @@ const configLabel = MAIN_PANEL.configLabel
 
 // —— 配置草稿 ——
 const configDraft = ref(normalizeConfig(stockingStore.config))
-// 策略层：自动策略（5 个固定模式）与手动策略（手动模式 + SKU 清单）。
+// 策略层：自动策略（可增删 / 插入 / 调序的模式列表）与手动策略（手动模式 + SKU 清单）。
 // 注意：这里直接读 configDraft 的 strategies，不经过 normalizeConfig，
 // 否则每次读取都会生成新对象，v-model 绑定的输入框在失焦时会被重置。
 const activeStrategy = ref('auto')
@@ -88,9 +92,25 @@ const activeMode = computed(() => {
     null
   )
 })
+// 模式被删除 / 外部替换后，把选中项落回一个存在的模式（专属品卡片选中时不动）。
+watch(
+  () => autoModes.value.map((mode) => mode.key).join('|'),
+  () => {
+    if (isExclusiveMode.value) return
+    if (!autoModes.value.some((mode) => mode.key === activeModeKey.value)) {
+      activeModeKey.value = autoModes.value[0]?.key ?? ''
+    }
+  },
+)
 // 专属品阈值：随 config 走（1~9），命中数在 distribution 声明后统计。
 const exclusiveLimit = computed(() =>
   Math.max(Number(configDraft.value.exclusiveCustomerLimit) || 1, 1),
+)
+const exclusiveModeNames = computed(() =>
+  savedAutoModes.value
+    .filter((mode) => mode.splitByCustomer)
+    .map((mode) => mode.name)
+    .join(' / '),
 )
 const configDirty = computed(
   () =>
@@ -98,7 +118,7 @@ const configDirty = computed(
 )
 const validation = computed(() => validateConfig(configDraft.value))
 
-// —— 销量权重 ——
+// —— 加权月销量 ——
 const salesWeights = computed(
   () => configDraft.value.salesWindow?.weights ?? createDefaultSalesWeights(),
 )
@@ -120,7 +140,7 @@ function shortPercent(value) {
 
 const strategyIntro = computed(() =>
   activeStrategy.value === 'auto'
-    ? '自动策略按「月均条数」判定 5 个模式：热销 / 常规 按「够卖多少天」比较系数，按量按库存公斤数比较，尾货 / 滞销 仅标注不参与计算。判定从上一个模式往下依次进行，先命中先归属。'
+    ? `自动策略按「月均条数」判定 ${autoModes.value.length} 个模式：按天备货按「够卖多少天」比较系数，按量备货按库存公斤数比较，不参与备货只标注不计算。判定从列表顶部往下依次进行，先命中先归属；可在「模式配置」中新增 / 插入 / 调序。`
     : '手动策略是人对单个 SKU 的长期决定：在 SKU 弹窗里切到手动模式即可加入清单，跨导入与刷新保留，不写进配置方案文件。',
 )
 
@@ -131,7 +151,7 @@ const scoring = computed(() => normalizeScoring(configDraft.value.scoring))
 function applyScoring(next) {
   beforeStructuralChange()
   configDraft.value.scoring = normalizeScoring(next)
-  ElMessage.success('评分规则已更新，点「确定」后写入配置')
+  ElMessage.success('评分规则预设已更新，点右上角「保存」后生效')
 }
 
 // —— SPU 分级 ——
@@ -141,16 +161,16 @@ const spuGrades = computed(() => normalizeSpuGrades(configDraft.value.spuGrades)
 function applySpuGrades(next) {
   beforeStructuralChange()
   configDraft.value.spuGrades = normalizeSpuGrades(next)
-  ElMessage.success('SPU 分级已更新，点「确定」后写入配置')
+  ElMessage.success('SPU 分级预设已更新，点右上角「保存」后生效')
 }
 
-// —— 筛选显示规则 ——
+// —— 主面板显示过滤（小额补货门槛）——
 // 小额补货门槛挂在 config.displayFilters 上：只影响主面板「紧急 / 常规」筛选，不参与备货计算。
 const displayFilters = computed(() => normalizeDisplayFilters(configDraft.value.displayFilters))
 
 function applyDisplayFilters(next) {
   configDraft.value.displayFilters = normalizeDisplayFilters(next)
-  ElMessage.success('筛选显示规则已更新，点「确定」后写入配置')
+  ElMessage.success('主面板显示过滤预设已更新，点右上角「保存」后生效')
 }
 
 // 每个品名的月均条数合计：只用于卡片里预览各等级命中多少个 SPU。
@@ -312,8 +332,9 @@ const baseIndex = computed(() => {
   return Number.isFinite(index) && index >= 0 ? index : null
 })
 
-// 模式命中分布：配置改动后延迟重算，避免逐键全量评估。
+// 模式命中分布按「已保存配置」统计：草稿只是预设，点右上角「保存」落盘后才按新预设重算。
 const distribution = ref(null)
+const savedAutoModes = computed(() => getAutoModes(stockingStore.config))
 // 专属品总数：各分流模式「专属品」计数之和（这批 SKU 在模式列表里单独有一张卡）。
 const exclusiveTotal = computed(() => {
   const counts = distribution.value?.exclusiveCounts
@@ -326,7 +347,7 @@ const exclusiveTotal = computed(() => {
 const exclusiveBreakdown = computed(() => {
   const counts = distribution.value?.exclusiveCounts
   if (!counts) return []
-  return getAutoModes(stockingStore.config)
+  return savedAutoModes.value
     .map((mode) => ({ key: mode.key, name: mode.name, value: counts.get(mode.key) ?? 0 }))
     .filter((item) => item.value > 0)
 })
@@ -336,14 +357,14 @@ function scheduleDistribution() {
   if (distributionTimer) clearTimeout(distributionTimer)
   distributionTimer = window.setTimeout(() => {
     distributionTimer = 0
-    distribution.value = summarizeEvaluation(inventoryItems, configDraft.value, {
+    distribution.value = summarizeEvaluation(inventoryItems, stockingStore.config, {
       manualOverrides: stockingStore.manualOverrides,
       baseIndex: baseIndex.value,
     })
   }, 250)
 }
 
-watch(configDraft, scheduleDistribution, { deep: true })
+watch(() => stockingStore.config, scheduleDistribution, { deep: true })
 scheduleDistribution()
 
 // 别人改了配置（SSE 推过来）：自己没有未保存的修改就跟着换；有修改则保留草稿，避免吞掉手上的编辑。
@@ -366,14 +387,18 @@ onBeforeUnmount(() => {
 })
 
 function modeHitCount(modeKey) {
-  return distribution.value?.counts.get(modeKey) ?? null
+  const counts = distribution.value?.counts
+  if (!counts) return null
+  // 草稿里新建、尚未保存的模式还没有生效命中数。
+  if (!savedAutoModes.value.some((mode) => mode.key === modeKey)) return null
+  return counts.get(modeKey) ?? 0
 }
 
 function exclusiveHitCount(modeKey) {
   return distribution.value?.exclusiveCounts.get(modeKey) ?? null
 }
 
-const METRIC_BADGES = { days: '按天数', stock: '按公斤', none: '仅标注' }
+const METRIC_BADGES = { days: '按天备货', stock: '按量备货', none: '不参与备货' }
 
 function metricBadge(mode) {
   if (!mode) return ''
@@ -698,21 +723,12 @@ const activePanel = ref('strategy')
 // 设置页一个壳：左侧分区决定顶部工具条用哪一套（备货 / 下单 / 数据）。
 const STOCKING_PANELS = ['strategy', 'weights', 'scoring', 'spu', 'display']
 const isStockingPanel = computed(() => STOCKING_PANELS.includes(activePanel.value))
-// 左栏合并后的分组：评分与筛选 = 健康度评分 / SPU 分级 / 筛选显示规则；
-// 染厂与人员分类 = 染厂管理 / 分类与分单。子项仍沿用原来的 activePanel 值，深链与草稿边界不变。
-const GRADING_PANELS = ['scoring', 'spu', 'display']
-const PURCHASE_GROUP_PANELS = ['factories', 'sku-factories', 'people', 'categories']
-const isGradingPanel = computed(() => GRADING_PANELS.includes(activePanel.value))
-const isPurchaseGroupPanel = computed(() => PURCHASE_GROUP_PANELS.includes(activePanel.value))
-const purchaseGroupTab = computed(() =>
-  ['people', 'categories'].includes(activePanel.value) ? 'people' : 'factories',
-)
-function openGradingPanel() {
-  if (!isGradingPanel.value) activePanel.value = 'scoring'
-}
-function openPurchaseGroup() {
-  if (!isPurchaseGroupPanel.value) activePanel.value = 'factories'
-}
+// 左栏分组：染厂 = 染厂清单 + 可生产 SKU；树形分类与人员 = 分单人员表 + 树形分类。
+// 子项仍沿用原来的 activePanel 值，深链与草稿边界不变。
+const FACTORY_PANELS = ['factories', 'sku-factories']
+const TREE_PANELS = ['people', 'categories']
+const isFactoryPanel = computed(() => FACTORY_PANELS.includes(activePanel.value))
+const isTreePanel = computed(() => TREE_PANELS.includes(activePanel.value))
 // 数据域（字典 + 本机存储）不编辑配置草稿：工具条不显示保存 / 放弃。
 const isDictionaryPanel = computed(() => activePanel.value === 'dictionary')
 const isStoragePanel = computed(() => activePanel.value === 'data')
@@ -747,7 +763,7 @@ onMounted(() => {
 // 分区脏点：与 configDirty 同一口径，只是按分区拆分，纯展示。
 const savedConfig = computed(() => normalizeConfig(stockingStore.config))
 const dirtySections = computed(() => ({
-  // 专属品阈值与策略同属「模式与系数」面板。
+  // 专属品阈值与策略同属「SKU模式」面板。
   strategy:
     JSON.stringify([configDraft.value.strategies, configDraft.value.exclusiveCustomerLimit]) !==
     JSON.stringify([savedConfig.value.strategies, savedConfig.value.exclusiveCustomerLimit]),
@@ -842,20 +858,33 @@ function healthScoringRows(mode) {
   ]
 }
 
-// —— 模式编辑弹窗 ——
+// —— 模式配置 / 模式编辑弹窗 ——
+const modeConfigVisible = ref(false)
 const modeDialogVisible = ref(false)
 const modeDraft = reactive({
+  isNew: false,
+  editKey: '',
+  insertIndex: null,
   name: '',
+  type: 'days',
+  splitByCustomer: true,
   from: null,
   to: null,
-  coefficients: {},
+  coefficients: null,
   healthScoring: null,
 })
 
-function openModeDialog() {
-  const mode = activeMode.value
-  if (!mode) return
+function openModeConfig() {
+  modeConfigVisible.value = true
+}
+
+function fillModeDraft(mode) {
+  modeDraft.isNew = false
+  modeDraft.editKey = mode.key
+  modeDraft.insertIndex = null
   modeDraft.name = mode.name
+  modeDraft.type = modeTypeOf(mode)
+  modeDraft.splitByCustomer = Boolean(mode.splitByCustomer)
   modeDraft.from = mode.range?.from ?? null
   modeDraft.to = mode.range?.to ?? null
   modeDraft.coefficients = mode.coefficients
@@ -864,45 +893,191 @@ function openModeDialog() {
   modeDraft.healthScoring = mode.healthScoring
     ? JSON.parse(JSON.stringify(mode.healthScoring))
     : null
+}
+
+function openModeDialog() {
+  const mode = activeMode.value
+  if (!mode) return
+  fillModeDraft(mode)
   modeDialogVisible.value = true
 }
+
+function openModeConfigEdit(mode) {
+  activeModeKey.value = mode.key
+  fillModeDraft(mode)
+  modeDialogVisible.value = true
+}
+
+function uniqueModeName(type) {
+  const base = `新${MODE_TYPE_LABELS[type] ?? '模式'}`
+  const used = new Set(autoModes.value.map((mode) => mode.name))
+  let name = base
+  let index = 2
+  while (used.has(name)) {
+    name = `${base} ${index}`
+    index += 1
+  }
+  return name
+}
+
+function nextModeKey() {
+  const used = new Set(autoModes.value.map((mode) => mode.key))
+  let index = 1
+  while (used.has(`mode-${index}`)) index += 1
+  return `mode-${index}`
+}
+
+function applyModeTypeTemplate(type) {
+  const template = createAutoModeTemplate(type)
+  modeDraft.type = type
+  modeDraft.splitByCustomer = template.splitByCustomer
+  modeDraft.coefficients = template.coefficients
+    ? JSON.parse(JSON.stringify(template.coefficients))
+    : null
+  modeDraft.healthScoring = template.healthScoring
+    ? JSON.parse(JSON.stringify(template.healthScoring))
+    : null
+}
+
+function setModeDraftType(type) {
+  if (modeDraft.type === type) return
+  const previousType = modeDraft.type
+  const previousDefault = uniqueModeName(previousType)
+  const shouldRename =
+    modeDraft.isNew &&
+    (!String(modeDraft.name ?? '').trim() || String(modeDraft.name).trim() === previousDefault)
+  applyModeTypeTemplate(type)
+  if (shouldRename) modeDraft.name = uniqueModeName(type)
+}
+
+function openCreateModeDialog(insertIndex = autoModes.value.length, type = 'days') {
+  modeDraft.isNew = true
+  modeDraft.editKey = ''
+  modeDraft.insertIndex = insertIndex
+  modeDraft.name = uniqueModeName(type)
+  modeDraft.from = null
+  modeDraft.to = null
+  applyModeTypeTemplate(type)
+  modeDialogVisible.value = true
+}
+
+const modeDialogTitle = computed(() => {
+  if (!modeDraft.isNew) return `编辑模式 · ${activeMode.value?.name ?? ''}`
+  if (
+    Number.isInteger(modeDraft.insertIndex) &&
+    modeDraft.insertIndex < autoModes.value.length
+  ) {
+    return `插入模式 · 第 ${modeDraft.insertIndex + 1} 位`
+  }
+  return '新增模式'
+})
 
 const modeDraftKinds = computed(() => {
   if (!modeDraft.coefficients) return []
   return Object.keys(modeDraft.coefficients).filter((kind) => modeDraft.coefficients[kind])
 })
+const modeDraftUnit = computed(() =>
+  modeDraft.type === 'days' ? '天' : modeDraft.type === 'stock' ? '公斤' : '—',
+)
 
 function saveModeDraft() {
-  const mode = activeMode.value
+  const type = modeDraft.type
+  const name = String(modeDraft.name ?? '').trim() || uniqueModeName(type)
+  const range = { from: modeDraft.from ?? null, to: modeDraft.to ?? null }
+  const coefficients =
+    type === 'none'
+      ? null
+      : modeDraft.coefficients
+        ? JSON.parse(JSON.stringify(modeDraft.coefficients))
+        : null
+  const healthScoring =
+    type === 'stock' && modeDraft.healthScoring
+      ? JSON.parse(JSON.stringify(modeDraft.healthScoring))
+      : null
+  const splitByCustomer = type === 'none' ? false : Boolean(modeDraft.splitByCustomer)
+
+  if (modeDraft.isNew) {
+    const mode = {
+      key: nextModeKey(),
+      name,
+      range,
+      metric: type === 'none' ? 'none' : type,
+      participates: type !== 'none',
+      splitByCustomer,
+      coefficients,
+      ...(type === 'stock' ? { healthScoring } : {}),
+    }
+    beforeStructuralChange()
+    const modes = autoStrategy.value.modes
+    const index = Math.min(
+      Math.max(Number(modeDraft.insertIndex ?? modes.length), 0),
+      modes.length,
+    )
+    modes.splice(index, 0, mode)
+    activeModeKey.value = mode.key
+    draftVersion.value += 1
+    modeDialogVisible.value = false
+    ElMessage.success('模式预设已新增，点右上角「保存」后生效')
+    return
+  }
+
+  const mode = autoModes.value.find((entry) => entry.key === modeDraft.editKey) ?? activeMode.value
   if (!mode) return
   beforeStructuralChange()
-  mode.name = String(modeDraft.name ?? '').trim()
-  mode.range.from = modeDraft.from ?? null
-  mode.range.to = modeDraft.to ?? null
-  if (mode.coefficients && modeDraft.coefficients) {
-    for (const kind of Object.keys(mode.coefficients)) {
-      if (!mode.coefficients[kind]) continue
-      // 直接写回同一份对象，保持 configDraft 的引用不变。
-      for (const category of Object.keys(mode.coefficients[kind])) {
-        for (const coefficient of COEFFICIENT_KEYS) {
-          mode.coefficients[kind][category][coefficient.key] =
-            modeDraft.coefficients[kind]?.[category]?.[coefficient.key] ?? null
-        }
-      }
-    }
-  }
-  if (mode.healthScoring && modeDraft.healthScoring) {
-    mode.healthScoring.ratio.normalFrom = modeDraft.healthScoring.ratio?.normalFrom ?? null
-    mode.healthScoring.ratio.normalTo = modeDraft.healthScoring.ratio?.normalTo ?? null
-    mode.healthScoring.customers.normalFrom =
-      modeDraft.healthScoring.customers?.normalFrom ?? null
-    mode.healthScoring.customers.normalTo = modeDraft.healthScoring.customers?.normalTo ?? null
-  }
+  mode.name = name
+  mode.range.from = range.from
+  mode.range.to = range.to
+  mode.metric = type === 'none' ? 'none' : type
+  mode.participates = type !== 'none'
+  mode.splitByCustomer = splitByCustomer
+  mode.coefficients = coefficients
+  if (type === 'stock') mode.healthScoring = healthScoring
+  else delete mode.healthScoring
   draftVersion.value += 1
   modeDialogVisible.value = false
+  ElMessage.success('模式预设已更新，点右上角「保存」后生效')
 }
 
-// —— 销量权重弹窗 ——
+function moveAutoMode(index, offset) {
+  const modes = autoStrategy.value?.modes ?? []
+  const target = index + offset
+  if (target < 0 || target >= modes.length) return
+  beforeStructuralChange()
+  const [item] = modes.splice(index, 1)
+  modes.splice(target, 0, item)
+  draftVersion.value += 1
+}
+
+async function removeAutoMode(index) {
+  const modes = autoStrategy.value?.modes ?? []
+  if (modes.length <= 1) return
+  const mode = modes[index]
+  if (!mode) return
+  const hit = modeHitCount(mode.key)
+  const detail =
+    hit === null
+      ? '删除后这些 SKU 会按新顺序重新归属。'
+      : `当前命中 ${hit} 个 SKU，删除后它们会按新顺序重新归属。`
+  const confirmed = await ElMessageBox.confirm(
+    `删除模式「${mode.name}」？${detail}`,
+    '删除模式',
+    { confirmButtonText: '删除', cancelButtonText: '取消', type: 'warning' },
+  )
+    .then(() => true)
+    .catch(() => false)
+  if (!confirmed) return
+  beforeStructuralChange()
+  const removedKey = modes[index].key
+  modes.splice(index, 1)
+  if (activeModeKey.value === removedKey) {
+    const next = modes[Math.min(index, modes.length - 1)]
+    activeModeKey.value = next?.key ?? ''
+  }
+  draftVersion.value += 1
+  ElMessage.success('模式预设已删除，点右上角「保存」后生效')
+}
+
+// —— 加权月销量弹窗 ——
 // 草稿用「百分比整数」编辑（50 而不是 0.5），保存时再除以 100 写回配置。
 const weightsDialogVisible = ref(false)
 const weightsDraft = ref([])
@@ -1248,11 +1423,29 @@ function handleProfileMenu(command) {
           <button
             type="button"
             class="rail__item"
+            :class="{ 'is-active': activePanel === 'spu', 'is-dirty': dirtySections.spu }"
+            @click="activePanel = 'spu'"
+          >
+            <span class="rail__title">SPU 分级</span>
+            <span class="rail__meta">{{ spuGrades.tiers.length }} 个等级</span>
+          </button>
+          <button
+            type="button"
+            class="rail__item"
             :class="{ 'is-active': activePanel === 'strategy', 'is-dirty': dirtySections.strategy }"
             @click="activePanel = 'strategy'"
           >
-            <span class="rail__title">模式与系数</span>
+            <span class="rail__title">SKU模式</span>
             <span class="rail__meta">{{ autoModes.length }} 个模式 · {{ manualRows.length }} 个手动 SKU</span>
+          </button>
+          <button
+            type="button"
+            class="rail__item"
+            :class="{ 'is-active': activePanel === 'scoring', 'is-dirty': dirtySections.scoring }"
+            @click="activePanel = 'scoring'"
+          >
+            <span class="rail__title">SKU弹窗</span>
+            <span class="rail__meta">健康度评分</span>
           </button>
           <button
             type="button"
@@ -1260,20 +1453,17 @@ function handleProfileMenu(command) {
             :class="{ 'is-active': activePanel === 'weights', 'is-dirty': dirtySections.weights }"
             @click="activePanel = 'weights'"
           >
-            <span class="rail__title">销量权重</span>
+            <span class="rail__title">加权月销量</span>
             <span class="rail__meta">{{ weightsDigest }}</span>
           </button>
           <button
             type="button"
             class="rail__item"
-            :class="{
-              'is-active': isGradingPanel,
-              'is-dirty': dirtySections.scoring || dirtySections.spu || dirtySections.display,
-            }"
-            @click="openGradingPanel"
+            :class="{ 'is-active': activePanel === 'display', 'is-dirty': dirtySections.display }"
+            @click="activePanel = 'display'"
           >
-            <span class="rail__title">评分与筛选</span>
-            <span class="rail__meta">评分 · 分级 · 筛选规则</span>
+            <span class="rail__title">主面板显示过滤</span>
+            <span class="rail__meta">小额补货门槛</span>
           </button>
         </div>
 
@@ -1285,19 +1475,27 @@ function handleProfileMenu(command) {
             :class="{ 'is-active': activePanel === 'vat' }"
             @click="activePanel = 'vat'"
           >
-            <span class="rail__title">缸型规则</span>
+            <span class="rail__title">缸型</span>
             <span class="rail__meta">{{ purchaseMeta.vatRules }} 条规则</span>
           </button>
           <button
             type="button"
             class="rail__item"
-            :class="{ 'is-active': isPurchaseGroupPanel }"
-            @click="openPurchaseGroup"
+            :class="{ 'is-active': isFactoryPanel }"
+            @click="activePanel = 'factories'"
           >
-            <span class="rail__title">染厂与人员分类</span>
+            <span class="rail__title">染厂</span>
+            <span class="rail__meta">{{ purchaseMeta.factories }} 家</span>
+          </button>
+          <button
+            type="button"
+            class="rail__item"
+            :class="{ 'is-active': isTreePanel }"
+            @click="activePanel = 'people'"
+          >
+            <span class="rail__title">树形分类与人员</span>
             <span class="rail__meta">
-              {{ purchaseMeta.factories }} 家 · {{ purchaseMeta.people }} 人 ·
-              {{ purchaseMeta.categories }} 个分类
+              {{ purchaseMeta.categories }} 个分类 · {{ purchaseMeta.people }} 人
             </span>
           </button>
         </div>
@@ -1327,10 +1525,26 @@ function handleProfileMenu(command) {
 
       <div class="config-panels">
         <div class="config-panels__inner">
-          <!-- 模式与系数 -->
+          <!-- SPU 分级：独立面板，左栏最上面 -->
+          <SpuGradeSettings
+            v-show="activePanel === 'spu'"
+            :grades="spuGrades"
+            :totals="spuMonthlyTotals"
+            @apply="applySpuGrades"
+          />
+
+          <!-- SKU模式 -->
           <section v-show="activePanel === 'strategy'" class="panel">
             <div class="panel__head">
-              <h2 class="panel__title">模式与系数</h2>
+              <h2 class="panel__title">SKU模式</h2>
+              <button
+                v-if="activeStrategy === 'auto'"
+                type="button"
+                class="btn btn--sm"
+                @click="openModeConfig"
+              >
+                模式配置
+              </button>
               <div class="segmented" role="tablist" aria-label="策略">
                 <button
                   type="button"
@@ -1418,7 +1632,10 @@ function handleProfileMenu(command) {
                         <span class="exclusive-limit__text">个 → 记「专属品」</span>
                       </div>
                       <p class="exclusive-fact__note">
-                        只对热销 / 常规 / 按量生效，0 个客户仍算尾货 / 滞销
+                        <template v-if="exclusiveModeNames">
+                          只对启用按客户分流的模式生效（{{ exclusiveModeNames }}）
+                        </template>
+                        <template v-else>当前没有启用按客户分流的模式</template>；0 个客户仍按所在模式正常判定
                       </p>
                     </div>
                   </div>
@@ -1513,7 +1730,7 @@ function handleProfileMenu(command) {
                 <div v-if="activeMode.healthScoring" class="tbl-block tbl-block--gap">
                   <div class="section-label">
                     健康度判定
-                    <span>按量模式 · SKU 弹窗里的 2 项判定</span>
+                    <span>按量备货 · SKU 弹窗里的 2 项判定</span>
                   </div>
                   <table class="coef-table">
                     <tbody>
@@ -1733,10 +1950,10 @@ function handleProfileMenu(command) {
             </div>
           </section>
 
-          <!-- 销量权重 -->
+          <!-- 加权月销量 -->
           <section v-show="activePanel === 'weights'" class="panel">
             <div class="panel__head">
-              <h2 class="panel__title">销量权重</h2>
+              <h2 class="panel__title">加权月销量</h2>
             </div>
             <div class="panel__body">
               <div class="tbl-block">
@@ -1776,96 +1993,20 @@ function handleProfileMenu(command) {
             </div>
           </section>
 
-          <!-- 评分与筛选：健康度评分 / SPU 分级 / 筛选显示规则，独立页签表头放在面板上方 -->
-          <nav
-            v-show="isGradingPanel"
-            class="config-tabs"
-            role="tablist"
-            aria-label="评分与筛选"
-          >
-            <button
-              type="button"
-              role="tab"
-              class="config-tabs__item"
-              :class="{ 'is-active': activePanel === 'scoring' }"
-              :aria-selected="activePanel === 'scoring'"
-              @click="activePanel = 'scoring'"
-            >
-              健康度评分
-            </button>
-            <button
-              type="button"
-              role="tab"
-              class="config-tabs__item"
-              :class="{ 'is-active': activePanel === 'spu' }"
-              :aria-selected="activePanel === 'spu'"
-              @click="activePanel = 'spu'"
-            >
-              SPU 分级
-            </button>
-            <button
-              type="button"
-              role="tab"
-              class="config-tabs__item"
-              :class="{ 'is-active': activePanel === 'display' }"
-              :aria-selected="activePanel === 'display'"
-              @click="activePanel = 'display'"
-            >
-              筛选显示规则
-            </button>
-          </nav>
-          <section v-show="isGradingPanel" class="panel">
-            <div class="panel__body">
-              <ScoringSettings
-                v-show="activePanel === 'scoring'"
-                embedded
-                :scoring="scoring"
-                @apply="applyScoring"
-              />
-              <SpuGradeSettings
-                v-show="activePanel === 'spu'"
-                embedded
-                :grades="spuGrades"
-                :totals="spuMonthlyTotals"
-                @apply="applySpuGrades"
-              />
-              <DisplayFilterSettings
-                v-show="activePanel === 'display'"
-                embedded
-                :filters="displayFilters"
-                @apply="applyDisplayFilters"
-              />
-            </div>
-          </section>
+          <!-- SKU弹窗：健康度评分 -->
+          <ScoringSettings
+            v-show="activePanel === 'scoring'"
+            :scoring="scoring"
+            @apply="applyScoring"
+          />
 
-          <!-- 染厂与人员分类：染厂管理 / 分类与分单，独立页签表头放在面板上方 -->
-          <nav
-            v-show="isPurchaseGroupPanel"
-            class="config-tabs"
-            role="tablist"
-            aria-label="染厂与人员分类"
-          >
-            <button
-              type="button"
-              role="tab"
-              class="config-tabs__item"
-              :class="{ 'is-active': purchaseGroupTab === 'factories' }"
-              :aria-selected="purchaseGroupTab === 'factories'"
-              @click="activePanel = 'factories'"
-            >
-              染厂管理
-            </button>
-            <button
-              type="button"
-              role="tab"
-              class="config-tabs__item"
-              :class="{ 'is-active': purchaseGroupTab === 'people' }"
-              :aria-selected="purchaseGroupTab === 'people'"
-              @click="activePanel = 'people'"
-            >
-              分类与分单
-            </button>
-          </nav>
+          <!-- 主面板显示过滤：小额补货门槛 -->
+          <DisplayFilterSettings
+            v-show="activePanel === 'display'"
+            :filters="displayFilters"
+            @apply="applyDisplayFilters"
+          />
+
           <PurchaseSettingsPanel
             v-show="!isStockingPanel && !isDataPanel"
             ref="purchasePanelRef"
@@ -1881,6 +2022,87 @@ function handleProfileMenu(command) {
       </div>
     </div>
 
+    <!-- 模式配置：自动策略的模式列表，顺序即判定优先级 -->
+    <ElDialog
+      v-model="modeConfigVisible"
+      class="ui-dialog"
+      width="780px"
+      append-to-body
+      align-center
+      title="模式配置"
+    >
+      <p class="form__note">
+        判定按「月均条数」，从列表顶部往下依次进行，先命中先归属；可新增 / 插入任意数量的模式（至少保留 1 个）。这里的改动只是预设：点页面右上角「保存」后才正式生效，命中数也按保存后的预设重算。
+      </p>
+      <div class="mode-config">
+        <div v-for="(mode, index) in autoModes" :key="mode.key" class="mode-config__row">
+          <span class="mode-config__index">{{ index + 1 }}</span>
+          <span class="mode-config__name" :title="mode.name">{{ mode.name }}</span>
+          <span class="mode-config__type">{{ MODE_TYPE_LABELS[modeTypeOf(mode)] }}</span>
+          <span class="mode-config__range">{{ strategyRangeText(mode) }}</span>
+          <span class="mode-config__hits">{{ modeHitCount(mode.key) ?? '--' }} 个</span>
+          <span class="mode-config__acts">
+            <button
+              type="button"
+              class="btn btn--text btn--sm"
+              :disabled="index === 0"
+              title="上移，提高判定优先级"
+              @click="moveAutoMode(index, -1)"
+            >
+              ↑
+            </button>
+            <button
+              type="button"
+              class="btn btn--text btn--sm"
+              :disabled="index === autoModes.length - 1"
+              title="下移，降低判定优先级"
+              @click="moveAutoMode(index, 1)"
+            >
+              ↓
+            </button>
+            <button
+              type="button"
+              class="btn btn--text btn--sm"
+              @click="openModeConfigEdit(mode)"
+            >
+              编辑
+            </button>
+            <button
+              type="button"
+              class="btn btn--text btn--sm"
+              title="在此模式下方插入一个新模式"
+              @click="openCreateModeDialog(index + 1)"
+            >
+              插入
+            </button>
+            <button
+              type="button"
+              class="btn btn--text btn--sm mode-config__delete"
+              :disabled="autoModes.length <= 1"
+              @click="removeAutoMode(index)"
+            >
+              删除
+            </button>
+          </span>
+        </div>
+      </div>
+      <template #footer>
+        <div class="form__foot">
+          <button
+            type="button"
+            class="btn btn--sm"
+            @click="openCreateModeDialog(autoModes.length)"
+          >
+            ＋ 新增模式
+          </button>
+          <span class="form__foot-spacer"></span>
+          <button type="button" class="btn btn--primary btn--sm" @click="modeConfigVisible = false">
+            关闭
+          </button>
+        </div>
+      </template>
+    </ElDialog>
+
     <!-- 模式编辑 -->
     <ElDialog
       v-model="modeDialogVisible"
@@ -1888,13 +2110,34 @@ function handleProfileMenu(command) {
       width="560px"
       append-to-body
       align-center
-      :title="`编辑模式 · ${activeMode?.name ?? ''}`"
+      :title="modeDialogTitle"
     >
       <div class="form">
         <div class="form__row">
           <span class="form__row-label">名称</span>
           <div class="form__row-ctrl">
             <ElInput v-model="modeDraft.name" size="small" aria-label="模式名称" />
+          </div>
+        </div>
+        <div class="form__row">
+          <span class="form__row-label">备货方式</span>
+          <div class="form__row-ctrl">
+            <div class="segmented mode-type" role="group" aria-label="备货方式">
+              <button
+                v-for="type in MODE_TYPES"
+                :key="type.value"
+                type="button"
+                class="segmented__btn"
+                :class="{ 'is-active': modeDraft.type === type.value }"
+                :aria-pressed="modeDraft.type === type.value"
+                @click="setModeDraftType(type.value)"
+              >
+                {{ type.label }}
+              </button>
+            </div>
+            <p class="form__row-hint">
+              切换备货方式会按该类型重置系数{{ modeDraft.type === 'stock' ? '与健康度判定' : '' }}。
+            </p>
           </div>
         </div>
         <div class="form__row">
@@ -1926,7 +2169,7 @@ function handleProfileMenu(command) {
         <div v-for="kind in modeDraftKinds" :key="kind" class="form__group">
           <div class="form__group-head">
             备货系数 · {{ kind }}
-            <span class="form__group-unit">单位：{{ coefficientUnit(activeMode) }}</span>
+            <span class="form__group-unit">单位：{{ modeDraftUnit }}</span>
           </div>
           <div class="coef-grid">
             <div class="coef-grid__head">
@@ -2009,14 +2252,14 @@ function handleProfileMenu(command) {
       </template>
     </ElDialog>
 
-    <!-- 销量权重编辑 -->
+    <!-- 加权月销量编辑 -->
     <ElDialog
       v-model="weightsDialogVisible"
       class="ui-dialog"
       width="480px"
       append-to-body
       align-center
-      title="编辑销量权重"
+      title="编辑加权月销量"
     >
       <p class="form__note">
         各档权重相加必须等于 100%；每档是「最近 N 个月的月均 × 权重」，月数可填 1–12。加权结果决定备货系数的基数。
@@ -2486,6 +2729,82 @@ function handleProfileMenu(command) {
   cursor: not-allowed;
 }
 
+.mode-type {
+  margin-left: 0;
+}
+
+.mode-config {
+  border: 1px solid var(--industrial-grid);
+  border-radius: 3px;
+  background: var(--industrial-surface);
+}
+
+.mode-config__row {
+  display: grid;
+  grid-template-columns: 26px minmax(100px, 1.4fr) 92px minmax(120px, 1.2fr) 64px auto;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 9px;
+  border-bottom: 1px solid var(--industrial-grid-light);
+  font-size: 12px;
+}
+
+.mode-config__row:last-child {
+  border-bottom: 0;
+}
+
+.mode-config__index {
+  color: var(--industrial-muted);
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.mode-config__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.mode-config__type {
+  color: var(--industrial-primary);
+  white-space: nowrap;
+}
+
+.mode-config__range,
+.mode-config__hits {
+  color: var(--industrial-muted);
+  white-space: nowrap;
+}
+
+.mode-config__hits {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.mode-config__acts {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 2px;
+  white-space: nowrap;
+}
+
+.mode-config__acts .btn {
+  height: 22px;
+  padding: 0 5px;
+  font-size: 12px;
+}
+
+.mode-config__delete {
+  color: var(--industrial-danger);
+}
+
+.mode-config__acts .btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
 :deep(.ui-dialog .el-input-number) {
   width: 100%;
 }
@@ -2596,38 +2915,5 @@ function handleProfileMenu(command) {
   align-self: center;
   color: var(--industrial-muted);
   font-size: 11.5px;
-}
-
-.config-tabs {
-  display: flex;
-  flex: 0 0 auto;
-  gap: 2px;
-  margin-bottom: 8px;
-  border-bottom: 1px solid var(--industrial-grid);
-}
-
-.config-tabs__item {
-  display: inline-flex;
-  align-items: center;
-  height: 28px;
-  padding: 0 14px;
-  border: 0;
-  border-bottom: 2px solid transparent;
-  background: none;
-  color: var(--industrial-muted);
-  font: inherit;
-  font-size: 13px;
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.config-tabs__item:hover {
-  color: var(--industrial-primary);
-}
-
-.config-tabs__item.is-active {
-  border-bottom-color: var(--industrial-primary);
-  color: var(--industrial-primary);
-  font-weight: 600;
 }
 </style>

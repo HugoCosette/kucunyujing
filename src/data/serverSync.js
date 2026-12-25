@@ -2,8 +2,7 @@ import { clearSession } from './session.js'
 import { invalidateServerRepo, loadServerRepo } from './httpRepo.js'
 import { lastCommittedFactVersion } from './importCommit.js'
 import { isServerMode } from './repo.js'
-import { applyPlanLayer } from './serialize.js'
-import { normalizeOrders } from '@/purchase/validate.js'
+import { applyPlanLayer, undoHistoryForPlans } from './serialize.js'
 import { getConfig, refreshProfiles } from '@/stocking/persistence'
 import { refreshManualSkus } from '@/stocking/manual'
 import { refreshHiddenSkus } from '@/stocking/hidden'
@@ -23,7 +22,7 @@ let syncing = false
 let targets = null
 let appliedFactVersion = null
 
-export async function applyServerSnapshot(data, stores) {
+export async function applyServerSnapshot(data, stores, { fetchedAt = 0 } = {}) {
   const { inventory, purchase } = stores ?? {}
   if (!inventory || !purchase) return
 
@@ -43,10 +42,7 @@ export async function applyServerSnapshot(data, stores) {
   const plans = data.plans ?? {}
   // 主面板的「已采纳 / 锁定 / 撤销」看的是 plannedUndoHistory（撤销快照），不是 planned 本身。
   // 远端传来的计划没有「上一次的值」，统一记 0：渲染成已采纳，撤销即清零。
-  const undoHistory = {}
-  for (const [skuId, qty] of Object.entries(plans)) {
-    if (Number(qty) > 0) undoHistory[skuId] = { previousPlanned: 0 }
-  }
+  const undoHistory = undoHistoryForPlans(plans)
 
   const rows = inventory.inventoryItems
   const { plannedUndoHistory } = applyPlanLayer(rows, { plans, undoHistory })
@@ -65,7 +61,8 @@ export async function applyServerSnapshot(data, stores) {
   inventory.bumpFactRevision()
 
   const document = data.documents?.purchaseOrders
-  if (document) purchase.orders = normalizeOrders(document, { keepBlankEntries: true })
+  // 草稿要按「是否还没被服务端确认」合并：整份快照直接覆盖会把刚填、还没传上去的草稿冲掉
+  if (document) purchase.applyOrdersDocument(document, { fetchedAt })
 
   applyServerSettings(stores)
 }
@@ -95,9 +92,11 @@ export async function syncFromServer(stores = targets) {
   if (!isServerMode || syncing || !stores) return
   syncing = true
   try {
+    // 记下开始拉取的时间：拉取途中才保存成功的草稿可能还不在这次快照里，不能被它冲掉
+    const fetchedAt = Date.now()
     invalidateServerRepo()
     const data = await loadServerRepo()
-    applyServerSnapshot(data, stores)
+    applyServerSnapshot(data, stores, { fetchedAt })
   } catch (error) {
     if (error?.code === 'UNAUTHORIZED') clearSession()
     else console.warn('同步服务端数据失败', error)

@@ -9,6 +9,7 @@ import {
   buildOrderIndex,
   loadOrders,
   loadSettings,
+  mergeOrdersDocument,
   normalizeOrders,
   orderSummaryOf,
   quantityModeOf,
@@ -53,9 +54,12 @@ export const usePurchaseStore = defineStore('purchase', () => {
   let ordersSaveTimer = 0
   // 只提示一次：保存失败说明浏览器禁用了 IndexedDB，反复弹窗没有意义。
   let orderSaveFailureNotified = false
-  // server 模式：草稿按 SKU 防抖上传
+  // server 模式：草稿按 SKU 防抖上传。pendingDrafts 是本地改了、服务端还没收下（或还没确认收到）的草稿；
+  // draftSavedAt 记每个 SKU 最近一次保存成功的时间，用来挡住保存途中就发出的旧快照。
   let draftTimer = 0
   const pendingDrafts = new Map()
+  const draftSavedAt = new Map()
+  let draftFlush = Promise.resolve()
 
   function reportOrderSaveFailure() {
     if (orderSaveFailureNotified) return
@@ -122,6 +126,16 @@ export const usePurchaseStore = defineStore('purchase', () => {
     )
   }
 
+  // 服务端整份订单文档（SSE 同步）回来时替换订单：本地还没被服务端确认的草稿要盖在快照上，
+  // 否则快照拉得比防抖保存早一步时，刚自动带出的建议单会被冲回 0、等下一轮同步才回来。
+  function applyOrdersDocument(document, { fetchedAt = 0 } = {}) {
+    const keepLocal = [...pendingDrafts.keys()]
+    for (const [skuId, savedAt] of draftSavedAt) {
+      if (savedAt > fetchedAt) keepLocal.push(skuId)
+    }
+    orders.value = mergeOrdersDocument(document, orders.value.drafts, keepLocal)
+  }
+
   function scheduleDraftSync(previous, next) {
     const skuIds = new Set([...Object.keys(previous ?? {}), ...Object.keys(next ?? {})])
     for (const skuId of skuIds) {
@@ -136,16 +150,24 @@ export const usePurchaseStore = defineStore('purchase', () => {
     }, 400)
   }
 
-  async function flushDraftSync() {
-    const entries = [...pendingDrafts.entries()]
-    pendingDrafts.clear()
-    for (const [skuId, list] of entries) {
-      try {
-        await ordersApi.saveDraft(skuId, list)
-      } catch (error) {
-        reportServerFailure('保存草稿', error)
-      }
-    }
+  // 一轮接一轮串行上传，避免旧草稿的 PUT 晚于新草稿到达服务端。
+  // 成功后只从 pendingDrafts 里摘掉「没再被改过」的那条；发送失败时留着，等下次编辑重试。
+  function flushDraftSync() {
+    draftFlush = draftFlush
+      .catch(() => {})
+      .then(async () => {
+        const entries = [...pendingDrafts.entries()]
+        for (const [skuId, list] of entries) {
+          try {
+            await ordersApi.saveDraft(skuId, list)
+            if (pendingDrafts.get(skuId) === list) pendingDrafts.delete(skuId)
+            draftSavedAt.set(skuId, Date.now())
+          } catch (error) {
+            reportServerFailure('保存草稿', error)
+          }
+        }
+      })
+    return draftFlush
   }
 
   async function flushOrders() {
@@ -278,7 +300,10 @@ export const usePurchaseStore = defineStore('purchase', () => {
       const items = result.items ?? []
       if (items.length) {
         const drafts = { ...orders.value.drafts }
-        for (const skuId of usedSkuIds) delete drafts[skuId]
+        for (const skuId of usedSkuIds) {
+          delete drafts[skuId]
+          pendingDrafts.delete(skuId)
+        }
         orders.value = normalizeOrders(
           { ...orders.value, drafts, orders: [...orders.value.orders, ...items] },
           { keepBlankEntries: true },
@@ -555,6 +580,7 @@ export const usePurchaseStore = defineStore('purchase', () => {
     orderTotal,
     setOrderEntries,
     clearOrderEntries,
+    applyOrdersDocument,
     submitOrders,
     cancelOrder,
     cancelOrders,

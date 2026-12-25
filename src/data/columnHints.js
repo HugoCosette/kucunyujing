@@ -60,15 +60,16 @@ function describeScoringTotal(scoring) {
   )} 中风险（黄） · <${formatNumber(from)} 高风险（红）`
 }
 
-function describeBulkScoring(bulkMode) {
-  const ratio = bulkMode?.healthScoring?.ratio
-  const customers = bulkMode?.healthScoring?.customers
-  if (!ratio || !customers) return '按量模式只做 2 项判定、不参与模式一律显示 —'
-  return `按量只做 2 项判定（进销比 ${formatNumber(ratio.normalFrom)}~${formatNumber(
+function describeBulkScoring(stockModes) {
+  const sample = Array.isArray(stockModes) ? stockModes[0] : stockModes
+  const ratio = sample?.healthScoring?.ratio
+  const customers = sample?.healthScoring?.customers
+  if (!ratio || !customers) return '按量备货只做 2 项判定、不参与模式一律显示 —'
+  return `按量备货只做 2 项判定（如「${sample.name}」：进销比 ${formatNumber(ratio.normalFrom)}~${formatNumber(
     ratio.normalTo,
   )}%、累积客户 ${formatNumber(customers.normalFrom)}~${formatNumber(
     customers.normalTo,
-  )} 个），不算综合分；不参与模式一律显示 —`
+  )} 个，每个按量模式各用自身区间），不算综合分；不参与模式一律显示 —`
 }
 
 function describeSpuGrades(spuGrades) {
@@ -84,7 +85,7 @@ function describeSpuGrades(spuGrades) {
 // 主面板：模式 / 评分两列的文案按当前方案配置生成，其余列固定。
 export function buildInventoryColumnHints(config) {
   const modes = getAutoModes(config)
-  const bulkMode = modes.find((mode) => mode.key === 'bulk')
+  const stockModes = modes.filter((mode) => mode.participates !== false && mode.metric === 'stock')
   const participatingModes = modes.filter((mode) => mode.participates !== false)
   const markingModes = modes.filter((mode) => mode.participates === false)
   const ruleRows = [['判定', describeModes(participatingModes)]]
@@ -101,7 +102,7 @@ export function buildInventoryColumnHints(config) {
   ]
   const totalText = describeScoringTotal(config?.scoring)
   if (totalText) scoringRows.push(['档位', totalText])
-  scoringRows.push(['说明', describeBulkScoring(bulkMode)])
+  scoringRows.push(['说明', describeBulkScoring(stockModes)])
 
   return {
     rule: hint('', ruleRows),

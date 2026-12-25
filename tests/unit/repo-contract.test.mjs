@@ -251,7 +251,12 @@ async function main() {
       throw new Error(`未预期的请求 ${url}`)
     })
     httpRepo.invalidateServerRepo()
-    await httpRepo.readMeta('workspace')
+    const meta = await httpRepo.readMeta('workspace')
+    eq(
+      meta.undoHistory,
+      { 'SKU-1': { previousPlanned: 0 } },
+      '服务端只有计划量：刷新时按「已采纳、撤销即清零」补撤销快照',
+    )
     await httpRepo.readDocument('importState')
     await httpRepo.listSnapshots()
     eq(calls, ['GET /api/v1/bootstrap'], '三次读只应触发一次 bootstrap')

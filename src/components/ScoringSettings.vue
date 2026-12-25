@@ -1,5 +1,5 @@
 <script setup>
-// 健康度评分：只读表格 + 一条轴两个分界值的编辑弹窗。
+// SKU弹窗（健康度评分）：只读表格 + 一条轴两个分界值的编辑弹窗。
 // 计算与校验仍走 src/stocking/scoring.js，组件只负责把结果回传给配置页。
 import { computed, reactive, ref, watch } from 'vue'
 import { ElDialog, ElMessage } from 'element-plus'
@@ -18,11 +18,6 @@ const props = defineProps({
   scoring: {
     type: Object,
     default: null,
-  },
-  // 嵌入到「评分与筛选」分组面板时，不渲染自己的面板外壳与标题。
-  embedded: {
-    type: Boolean,
-    default: false,
   },
 })
 
@@ -160,12 +155,12 @@ function confirm() {
 </script>
 
 <template>
-  <section :class="{ panel: !embedded }">
-    <div v-if="!embedded" class="panel__head">
-      <h2 class="panel__title">健康度评分</h2>
+  <section class="panel">
+    <div class="panel__head">
+      <h2 class="panel__title">SKU弹窗</h2>
     </div>
 
-    <div :class="{ panel__body: !embedded }">
+    <div class="panel__body">
       <div class="tbl-block">
         <table class="score-table">
           <thead>

@@ -333,3 +333,17 @@ export function normalizeOrders(raw, { keepBlankEntries = false } = {}) {
     orders,
   }
 }
+
+// SSE 同步会整份替换订单文档；本地还没被服务端确认的草稿（keepLocalSkuIds）要盖在快照上：
+// 本地有草稿用本地的，本地已清空就把快照里那条也删掉。否则快照拉得比防抖保存早一步时，
+// 刚自动带出的建议单会被冲回 0、等下一轮同步才回来（界面上的「回弹」）。
+export function mergeOrdersDocument(serverDocument, localDrafts, keepLocalSkuIds = []) {
+  const server = normalizeOrders(serverDocument, { keepBlankEntries: true })
+  const drafts = { ...server.drafts }
+  for (const skuId of new Set(keepLocalSkuIds)) {
+    const local = localDrafts?.[skuId]
+    if (Array.isArray(local) && local.length) drafts[skuId] = local
+    else delete drafts[skuId]
+  }
+  return normalizeOrders({ ...server, drafts }, { keepBlankEntries: true })
+}

@@ -1,6 +1,7 @@
 import {
   CUSTOMER_EXCLUSIVE,
   CUSTOMER_FLOW,
+  MODE_TYPES,
   createDefaultSalesWeights,
 } from './constants.js'
 import { createDefaultScoring, BULK_SCORING_DEFAULTS } from './scoring.js'
@@ -22,7 +23,7 @@ function coefficients(white, color) {
   return { 黑白: { ...white }, 彩色: { ...color } }
 }
 
-// 策略层：自动策略装「5 个固定模式」，手动策略装「手动模式」。
+// 策略层：自动策略的模式列表（默认 5 个，可增删 / 插入 / 调序）与手动策略的手动模式。
 export const BUILTIN_STRATEGIES = [
   { id: 'auto', name: '自动策略', behavior: 'auto' },
   { id: 'manual', name: '手动策略', behavior: 'manual' },
@@ -65,7 +66,7 @@ export function normalizeManualBehavior(value) {
   return value === 'order' ? 'order' : 'custom'
 }
 
-// 自动策略的 5 个模式（顺序即判定优先级）。
+// 自动策略的默认 5 个模式（顺序即优先级；用户可在配置页增删 / 插入 / 调序）。
 // 判定只看「月均条数」，按顺序命中第一条「区间包含该值」的模式：
 // 热销 30~不限 → 常规 10~30 → 按量 3~10 → 尾货 0.01~3 → 滞销 0~0.01。
 // 区间端点留空表示不限（下限按 0、上限按正无穷）。
@@ -142,6 +143,40 @@ export function createDefaultAutoModes() {
   ]
 }
 
+function cloneModeTemplate(value) {
+  return JSON.parse(JSON.stringify(value))
+}
+
+// 新增 / 插入模式时的空白模板：按备货方式带一份默认系数与（按量备货的）健康度区间。
+// 判定的月均条数区间默认留空（不限），由使用者在弹窗里填写。
+export function createAutoModeTemplate(type = 'days') {
+  const kind = MODE_TYPES.find((entry) => entry.value === type) ?? MODE_TYPES[0]
+  const defaults = createDefaultAutoModes()
+  const prototype =
+    kind.value === 'stock'
+      ? defaults.find((mode) => mode.key === 'bulk')
+      : kind.value === 'none'
+        ? defaults.find((mode) => mode.key === 'tail')
+        : defaults.find((mode) => mode.key === 'hot')
+  return {
+    key: '',
+    name: '',
+    range: { from: null, to: null },
+    metric: kind.metric,
+    participates: kind.participates,
+    splitByCustomer: kind.value !== 'none',
+    coefficients:
+      kind.value === 'none' ? null : cloneModeTemplate(prototype?.coefficients ?? null),
+    ...(kind.value === 'stock'
+      ? {
+          healthScoring: cloneModeTemplate(
+            prototype?.healthScoring ?? BULK_SCORING_DEFAULTS,
+          ),
+        }
+      : {}),
+  }
+}
+
 export function createDefaultManualMode(overrides = {}) {
   const source = overrides ?? {}
   const behavior = normalizeManualBehavior(source.behavior)
@@ -161,7 +196,7 @@ export function createDefaultManualMode(overrides = {}) {
   return mode
 }
 
-// 内置默认配置：自动策略（5 个模式）+ 手动策略（自定系数 / 订单货）。
+// 内置默认配置：自动策略（默认 5 个模式）+ 手动策略（自定系数 / 订单货）。
 // 这是「恢复默认」的唯一依据，与 src/stocking/config.json 的初始内容保持一致。
 export function createDefaultConfig() {
   return {

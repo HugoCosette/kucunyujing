@@ -44,6 +44,9 @@ const activePanel = computed(() =>
 
 const keyword = ref('')
 const onlyUnordered = ref(false)
+// 「未下单」筛选下正在编辑的那一行：带出建议单 / 点「添加分订单」后它就有了草稿，
+// 不钉住会被筛选立刻刷掉（看起来像点一下就消失），选到别的行后才按已下单退出筛选。
+const pinnedKey = ref(null)
 const selectedKey = ref(null)
 
 // 已确认订单导出：数据一律取自订单流水，不依赖左侧待下单列表——
@@ -126,7 +129,7 @@ if (initialSkuId) {
 const filteredRows = computed(() => {
   const text = keyword.value.trim().toLowerCase()
   return rows.value.filter((row) => {
-    if (onlyUnordered.value && row.entries.length > 0) return false
+    if (onlyUnordered.value && row.entries.length > 0 && row.key !== pinnedKey.value) return false
     if (!text) return true
     return (
       row.product.toLowerCase().includes(text) ||
@@ -151,15 +154,25 @@ watch(
     const previous = selectedKey.value
     const blockedByFilter = previous !== null && rows.value.some((row) => row.key === previous)
     autoSelected.value = blockedByFilter
+    pinnedKey.value = null
     selectedKey.value = list[0]?.key ?? null
   },
   { immediate: true },
 )
 
+// 切「未下单」筛选时先取消钉住：当前行已填的话要落回第一条未下单的行（不预填建议单）；
+// 不落回就不会触发上面的回落逻辑，筛选里会混着一条已下单的行。
+function toggleUnordered() {
+  onlyUnordered.value = !onlyUnordered.value
+  pinnedKey.value = null
+}
+
 const entries = computed({
   get: () => (selectedRow.value ? purchaseStore.orderEntries(selectedRow.value.skuId) : []),
   set: (value) => {
-    if (selectedRow.value) purchaseStore.setOrderEntries(selectedRow.value.skuId, value)
+    if (!selectedRow.value) return
+    if (onlyUnordered.value) pinnedKey.value = selectedRow.value.key
+    purchaseStore.setOrderEntries(selectedRow.value.skuId, value)
   },
 })
 
@@ -439,6 +452,7 @@ function handleExportCommand(command) {
 
 function selectRow(row) {
   autoSelected.value = false
+  if (onlyUnordered.value) pinnedKey.value = row.key
   if (selectedKey.value === row.key) return
 
   selectionAnimationId.value += 1
@@ -673,7 +687,7 @@ const progressTitle = computed(() => {
               type="button"
               class="po-filter"
               :aria-pressed="onlyUnordered"
-              @click="onlyUnordered = !onlyUnordered"
+              @click="toggleUnordered"
             >
               未下单
               <b>{{ progress.pending }}</b>

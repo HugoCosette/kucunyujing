@@ -195,7 +195,7 @@ function signedClass(value) {
   return tone ? `sb-${tone}` : ''
 }
 
-// 库存总览：在仓 / 在途 / 合计三行，列头只写一次（库存、条数、占坑、剩余坑位）。
+// 库存总览表格：在仓 / 在途 / 合计 × 库存 / 条数 / 占坑 / 剩余坑位。
 const overviewRows = computed(() => {
   const s = summary.value
   const capacity = Number(totalCapacity.value) || 0
@@ -229,7 +229,7 @@ const overviewRows = computed(() => {
   ]
 })
 
-// 库存变动：流入 / 流出 / 变动三行，列头只写一次（库存、条数、坑位）。
+// 库存变动表格：流入 / 流出 / 变动 × 库存 / 条数 / 坑位。
 const flowRows = computed(() => {
   const s = summary.value
   return [
@@ -305,10 +305,18 @@ const suggestOpen = computed(
   () => showSuggest.value && Boolean(String(board.value.search ?? '').trim()),
 )
 
-const utilizationLabel = computed(() =>
+const scopeTagText = computed(() =>
   board.value.grade === 'ALL'
-    ? '全仓利用率'
-    : `${scopeGradeLabel.value} 占全仓容量`,
+    ? '全部 SPU'
+    : `${scopeGradeLabel.value} · 占全仓容量`,
+)
+
+const remainingRate = computed(() => Number(summary.value.remainingRate) || 0)
+
+const warehouseShellTitle = computed(() =>
+  board.value.warehouse
+    ? `库存仓 · ${currentBoardWarehouseLabel.value}`
+    : currentBoardWarehouseLabel.value,
 )
 
 const areaUtilizationHint = computed(() =>
@@ -342,8 +350,8 @@ function areaFillStyle(area) {
   const used = Number(area.usedSlots) || 0
   const total = used + (Number(area.needSlots) || 0)
   const scale = Math.max(capacity, total)
-  const usedEnd = 10 + (used / scale) * 90
-  const totalEnd = Math.min(100, 10 + (total / scale) * 90)
+  const usedEnd = (used / scale) * 100
+  const totalEnd = Math.min(100, (total / scale) * 100)
   return {
     '--sb-fill-used-end': `${usedEnd.toFixed(2)}%`,
     '--sb-fill-total-end': `${totalEnd.toFixed(2)}%`,
@@ -361,24 +369,6 @@ const areaSummary = computed(() => {
     else ok += 1
   }
   return { total: areaStats.value.length, ok, tight, over }
-})
-
-const areaListRows = computed(() => {
-  const rows = []
-  for (const group of subWarehouseStats.value) {
-    const groupAreas = group.areas ?? []
-    groupAreas.forEach((area, index) => {
-      rows.push({
-        area,
-        subWarehouseKey: group.subWarehouseKey,
-        groupLabel: index === 0 ? group.subWarehouseName : '',
-        groupSpan: index === 0 ? groupAreas.length : 0,
-        groupCapacity: index === 0 ? group.capacitySlots : 0,
-        groupStart: index === 0 && rows.length > 0,
-      })
-    })
-  }
-  return rows
 })
 
 const capacityScopeText = computed(
@@ -595,12 +585,6 @@ function handleDateChange(which, event) {
 function restoreFullRange() {
   store.setBoardDateRange(meta.value?.rangeStart, meta.value?.rangeEnd)
   nextTick(syncDateInputs)
-}
-
-function gradeOptionLabel(tab) {
-  const parts = [tab.label, `${formatInt(tab.count)} 个 SPU`]
-  if (tab.key !== 'ALL') parts.push(formatPercent(tab.share))
-  return parts.join(' · ')
 }
 
 function selectGrade(key) {
@@ -881,78 +865,85 @@ onBeforeUnmount(() => {
       >
         <div class="sb-filter-sticky">
           <div class="sb-filter-bar">
-            <label class="sb-filter-field">
-              <span>分级</span>
-              <select
-                class="sb-select sb-grade-select"
-                :value="board.grade"
-                aria-label="分级筛选（单选）"
-                @change="selectGrade($event.target.value)"
-              >
-                <option v-for="tab in gradeTabs" :key="tab.key" :value="tab.key">
-                  {{ gradeOptionLabel(tab) }}
-                </option>
-              </select>
-            </label>
-
-            <label class="sb-filter-field">
-              <span>库存仓</span>
-              <select
-                class="sb-select sb-warehouse-select"
-                :value="board.warehouse"
-                aria-label="库存仓筛选"
-                @change="changeBoardWarehouse($event.target.value)"
-              >
-                <option
-                  v-for="item in warehouses"
-                  :key="item.id"
-                  :value="item.id"
-                  :disabled="Boolean(item.disabled)"
+            <div class="sb-filter-row sb-filter-row--grade">
+              <span class="sb-filter-caption">分级</span>
+              <div class="sb-grade-cards" role="tablist" aria-label="分级筛选">
+                <button
+                  v-for="tab in gradeTabs"
+                  :key="tab.key"
+                  type="button"
+                  role="tab"
+                  class="sb-grade-card"
+                  :class="{ 'is-active': board.grade === tab.key }"
+                  :aria-selected="board.grade === tab.key"
+                  @click="selectGrade(tab.key)"
                 >
-                  {{ item.disabled ? `${item.label}（暂无数据）` : item.label }}
-                </option>
-              </select>
-            </label>
+                  <span class="sb-grade-card__label">{{ tab.label }}</span>
+                  <span class="sb-grade-card__meta">
+                    {{ formatInt(tab.count) }} 个 SPU · {{ formatPercent(tab.share) }}
+                  </span>
+                </button>
+              </div>
+            </div>
 
-            <span class="sb-filter-spacer" />
+            <div class="sb-filter-row">
+              <label class="sb-filter-field">
+                <span>库存仓</span>
+                <select
+                  class="sb-select sb-warehouse-select"
+                  :value="board.warehouse"
+                  aria-label="库存仓筛选"
+                  @change="changeBoardWarehouse($event.target.value)"
+                >
+                  <option
+                    v-for="item in warehouses"
+                    :key="item.id"
+                    :value="item.id"
+                    :disabled="Boolean(item.disabled)"
+                  >
+                    {{ item.disabled ? `${item.label}（暂无数据）` : item.label }}
+                  </option>
+                </select>
+              </label>
 
-            <div class="sb-filter-field">
-              <span>流量区间</span>
-              <input
-                ref="dateFromInput"
-                type="date"
-                class="sb-input sb-date"
-                :value="board.dateFrom"
-                :min="meta?.rangeStart || ''"
-                :max="meta?.rangeEnd || ''"
-                aria-label="流量区间开始日期"
-                @change="handleDateChange('from', $event)"
-              />
-              <span class="sb-date-sep">—</span>
-              <input
-                ref="dateToInput"
-                type="date"
-                class="sb-input sb-date"
-                :value="board.dateTo"
-                :min="meta?.rangeStart || ''"
-                :max="meta?.rangeEnd || ''"
-                aria-label="流量区间结束日期"
-                @change="handleDateChange('to', $event)"
-              />
-              <button
-                v-if="meta && (board.dateFrom !== meta.rangeStart || board.dateTo !== meta.rangeEnd)"
-                type="button"
-                class="sb-link-btn sb-date-reset"
-                @click="restoreFullRange"
-              >
-                恢复全区间
-              </button>
-              <span
-                class="sb-help"
-                title="流量区间只影响流入 / 流出 / 变动，不影响库存、条数、坑位、容量、分级、预警与评分"
-              >
-                ?
-              </span>
+              <div class="sb-filter-field">
+                <span>流量区间</span>
+                <input
+                  ref="dateFromInput"
+                  type="date"
+                  class="sb-input sb-date"
+                  :value="board.dateFrom"
+                  :min="meta?.rangeStart || ''"
+                  :max="meta?.rangeEnd || ''"
+                  aria-label="流量区间开始日期"
+                  @change="handleDateChange('from', $event)"
+                />
+                <span class="sb-date-sep">—</span>
+                <input
+                  ref="dateToInput"
+                  type="date"
+                  class="sb-input sb-date"
+                  :value="board.dateTo"
+                  :min="meta?.rangeStart || ''"
+                  :max="meta?.rangeEnd || ''"
+                  aria-label="流量区间结束日期"
+                  @change="handleDateChange('to', $event)"
+                />
+                <button
+                  v-if="meta && (board.dateFrom !== meta.rangeStart || board.dateTo !== meta.rangeEnd)"
+                  type="button"
+                  class="sb-link-btn sb-date-reset"
+                  @click="restoreFullRange"
+                >
+                  恢复全区间
+                </button>
+                <span
+                  class="sb-help"
+                  title="流量区间只影响流入 / 流出 / 变动，不影响库存、条数、坑位、容量、分级、预警与评分"
+                >
+                  ?
+                </span>
+              </div>
             </div>
           </div>
         </div>
@@ -984,69 +975,32 @@ onBeforeUnmount(() => {
                   ?
                 </span>
               </div>
-              <div class="sb-kpi-overview-body">
-                <div class="sb-kpi-hero">
-                  <div class="sb-kpi-hero__top">
-                    <strong class="sb-kpi-hero__value">
-                      {{ formatPercent(summary.utilization) }}
-                    </strong>
-                    <span
-                      class="sb-kpi-hero__status"
-                      :class="`sb-kpi-hero__status--${statusClass(summary.status)}`"
-                    >
-                      {{ statusLabel(summary.status) }}
-                    </span>
-                  </div>
-                  <div class="sb-kpi-hero__caption">
-                    {{ utilizationLabel }} · 容量 {{ formatInt(totalCapacity) }} 坑
-                  </div>
-                  <div
-                    class="sb-bar sb-cap-bar"
-                    :class="`sb-bar--${statusClass(summary.status)}`"
-                    role="img"
-                    :aria-label="`在仓占坑 ${formatSlot(summary.usedSlots)} 坑，在途占坑 ${formatSlot(summary.needSlots)} 坑，容量 ${formatInt(totalCapacity)} 坑`"
+              <table class="sb-kpi-table" aria-label="库存总览明细">
+                <thead>
+                  <tr>
+                    <th class="sb-kpi-table__rowhead" />
+                    <th>库存<small>公斤</small></th>
+                    <th>条数<small>条</small></th>
+                    <th>占坑<small>个</small></th>
+                    <th title="在仓行 = 未含在途前的剩余；合计行 = 在途占坑后的剩余">
+                      剩余坑位<small>个</small>
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr
+                    v-for="row in overviewRows"
+                    :key="row.label"
+                    :class="{ 'is-total': row.total }"
                   >
-                    <span class="sb-bar__used" :style="{ width: summaryBar.used }" />
-                    <span class="sb-bar__need" :style="{ width: summaryBar.need }" />
-                  </div>
-                  <div class="sb-kpi-hero__legend">
-                    <span><i class="sb-dot sb-dot--used" />在仓占坑</span>
-                    <span><i class="sb-dot sb-dot--need" />在途占坑</span>
-                  </div>
-                </div>
-
-                <table class="sb-kpi-table" aria-label="库存总览明细">
-                  <thead>
-                    <tr>
-                      <th class="sb-kpi-table__rowhead" />
-                      <th class="sb-num">库存<small>(公斤)</small></th>
-                      <th class="sb-num">条数<small>(条)</small></th>
-                      <th class="sb-num">占坑<small>(个)</small></th>
-                      <th
-                        class="sb-num"
-                        title="在仓行 = 未含在途前的剩余；合计行 = 在途占坑后的剩余"
-                      >
-                        剩余坑位<small>(个)</small>
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <tr
-                      v-for="row in overviewRows"
-                      :key="row.label"
-                      :class="{ 'is-total': row.total }"
-                    >
-                      <th class="sb-kpi-table__rowhead" scope="row">{{ row.label }}</th>
-                      <td class="sb-num">{{ row.stock }}</td>
-                      <td class="sb-num">{{ row.rolls }}</td>
-                      <td class="sb-num">{{ row.slots }}</td>
-                      <td class="sb-num" :class="{ 'sb-neg': row.remainNeg }">
-                        {{ row.remain }}
-                      </td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
+                    <th class="sb-kpi-table__rowhead" scope="row">{{ row.label }}</th>
+                    <td class="sb-num">{{ row.stock }}</td>
+                    <td class="sb-num">{{ row.rolls }}</td>
+                    <td class="sb-num">{{ row.slots }}</td>
+                    <td class="sb-num" :class="{ 'sb-neg': row.remainNeg }">{{ row.remain }}</td>
+                  </tr>
+                </tbody>
+              </table>
             </article>
 
             <article class="sb-card sb-kpi-card sb-kpi-card--flow">
@@ -1066,9 +1020,9 @@ onBeforeUnmount(() => {
                 <thead>
                   <tr>
                     <th class="sb-kpi-table__rowhead" />
-                    <th class="sb-num">库存<small>(公斤)</small></th>
-                    <th class="sb-num">条数<small>(条)</small></th>
-                    <th class="sb-num">坑位<small>(个)</small></th>
+                    <th>库存<small>公斤</small></th>
+                    <th>条数<small>条</small></th>
+                    <th>坑位<small>个</small></th>
                   </tr>
                 </thead>
                 <tbody>
@@ -1087,140 +1041,242 @@ onBeforeUnmount(() => {
             </article>
           </section>
 
-          <section class="sb-area-section" aria-label="库位区域">
-            <div class="sb-area-head">
-              <h2 class="sb-card-title">库位区域</h2>
-              <span class="sb-area-summary">
-                <span v-if="board.grade !== 'ALL'">
-                  {{ scopeGradeLabel }} 分级占本区容量
-                </span>
-                <span>{{ areaSummary.total }} 个区域</span>
-                <span>{{ areaSummary.ok }} 个正常</span>
-                <span v-if="areaSummary.tight" class="sb-area-summary__tight">
-                  {{ areaSummary.tight }} 个紧张
-                </span>
-                <span v-if="areaSummary.over" class="sb-area-summary__over">
-                  {{ areaSummary.over }} 个超仓
-                </span>
-              </span>
-              <div class="sb-area-actions">
-                <button
-                  type="button"
-                  class="sb-link-btn"
-                  :aria-expanded="!areaCollapsed"
-                  aria-controls="slot-area-list"
-                  :title="areaCollapsed ? `展开 ${areaSummary.total} 个区域列表` : '收起区域列表，给下方明细留出空间'"
-                  @click="toggleAreaCollapsed"
-                >
-                  {{ areaCollapsed ? '展开列表' : '收起列表' }}
-                </button>
-                <button type="button" class="sb-link-btn" @click="openCapacity">
-                  容量明细 →
-                </button>
+          <section class="sb-warehouse-shell" aria-label="库存仓 · 库位区域">
+            <div class="sb-warehouse-shell__head">
+              <div class="sb-warehouse-shell__bar">
+                <h2 class="sb-card-title">{{ warehouseShellTitle }}</h2>
+                <span class="sb-warehouse-shell__scope">{{ scopeTagText }}</span>
+                <div class="sb-area-actions">
+                  <button
+                    type="button"
+                    class="sb-link-btn"
+                    :aria-expanded="!areaCollapsed"
+                    aria-controls="slot-area-list"
+                    :title="areaCollapsed ? `展开 ${areaSummary.total} 个区域列表` : '收起区域列表，给下方明细留出空间'"
+                    @click="toggleAreaCollapsed"
+                  >
+                    {{ areaCollapsed ? '展开列表' : '收起列表' }}
+                  </button>
+                  <button type="button" class="sb-link-btn" @click="openCapacity">
+                    容量明细 →
+                  </button>
+                </div>
+              </div>
+
+              <div class="sb-capacity-strip" aria-label="库存仓容量水位">
+                <div class="sb-capacity-strip__info">
+                  <div class="sb-capacity-strip__rates">
+                    <span class="sb-capacity-strip__metric">
+                      <span class="sb-capacity-strip__label">利用率</span>
+                      <strong class="sb-capacity-strip__value">
+                        {{ formatPercent(summary.utilization) }}
+                      </strong>
+                    </span>
+                    <span class="sb-capacity-strip__metric">
+                      <span class="sb-capacity-strip__label">剩余率</span>
+                      <strong
+                        class="sb-capacity-strip__value"
+                        :class="{ 'sb-capacity-strip__value--neg': summary.remaining < 0 }"
+                      >
+                        {{ formatPercent(remainingRate) }}
+                      </strong>
+                    </span>
+                    <span
+                      class="sb-capacity-strip__status"
+                      :class="`sb-capacity-strip__status--${statusClass(summary.status)}`"
+                    >
+                      {{ statusLabel(summary.status) }}
+                    </span>
+                  </div>
+                  <div class="sb-capacity-strip__details">
+                    <span class="sb-capacity-strip__detail">
+                      <i class="sb-dot sb-dot--used" />在仓占坑
+                      <b>{{ formatSlot(summary.usedSlots) }}</b>
+                    </span>
+                    <span class="sb-capacity-strip__detail">
+                      <i class="sb-dot sb-dot--need" />在途占坑
+                      <b>{{ formatSlot(summary.needSlots) }}</b>
+                    </span>
+                    <span class="sb-capacity-strip__detail">
+                      总占 <b>{{ formatSlot(summary.totalSlots) }}</b> /
+                      {{ formatInt(totalCapacity) }} 坑
+                    </span>
+                    <span
+                      class="sb-capacity-strip__detail"
+                      :class="{ 'sb-neg': summary.remaining < 0 }"
+                    >
+                      剩余 <b>{{ formatSlot(summary.remaining) }}</b> 坑
+                    </span>
+                  </div>
+                </div>
+                <div class="sb-capacity-strip__bar-wrap">
+                  <div
+                    class="sb-bar sb-capacity-strip__bar"
+                    :class="`sb-bar--${statusClass(summary.status)}`"
+                    role="img"
+                    :aria-label="`在仓占坑 ${formatSlot(summary.usedSlots)} 坑，在途占坑 ${formatSlot(summary.needSlots)} 坑，容量 ${formatInt(totalCapacity)} 坑`"
+                  >
+                    <span class="sb-bar__used" :style="{ width: summaryBar.used }" />
+                    <span class="sb-bar__need" :style="{ width: summaryBar.need }" />
+                  </div>
+                </div>
               </div>
             </div>
 
-            <div
-              id="slot-area-list"
-              v-show="!areaCollapsed"
-              class="sb-card sb-area-list-card"
-            >
-              <div class="sb-area-table-wrap">
-                <table class="sb-table sb-area-table" aria-label="库位区域列表">
-                  <colgroup>
-                    <col style="width: 10%" />
-                    <col style="width: 7%" />
-                    <col style="width: 12%" />
-                    <col style="width: 10%" />
-                    <col style="width: 20%" />
-                    <col style="width: 20%" />
-                    <col style="width: 21%" />
-                  </colgroup>
-                  <thead>
-                    <tr>
-                      <th class="sb-center">分仓</th>
-                      <th class="sb-center">区域</th>
-                      <th
-                        class="sb-center"
-                        :title="`${areaUtilizationHint}；紧张 ≥ 90%，超仓 > 100%`"
-                      >
-                        利用率
-                      </th>
-                      <th class="sb-center">状态</th>
-                      <th class="sb-num">在仓占坑</th>
-                      <th class="sb-num">在途占坑</th>
-                      <th class="sb-num">剩余 / 容量</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <tr
-                      v-for="row in areaListRows"
-                      :key="row.area.areaKey || row.area.areaCode"
-                      class="is-clickable sb-area-row"
-                      :class="[
-                        `sb-area-row--${statusClass(row.area.status)}`,
-                        { 'sb-area-row--group-start': row.groupStart },
-                      ]"
-                      :style="areaFillStyle(row.area)"
-                      tabindex="0"
-                      role="button"
-                      :aria-label="`查看区域 ${row.area.areaCode} 占用明细`"
-                      :title="`${row.area.areaCode} · ${row.area.subWarehouseName} · 利用率 ${formatPercent(row.area.utilization)}`"
-                      @click="openArea(row.area.areaCode)"
-                      @keydown.enter.prevent="openArea(row.area.areaCode)"
-                      @keydown.space.prevent="openArea(row.area.areaCode)"
+            <div class="sb-warehouse-shell__body">
+              <div
+                id="slot-area-list"
+                v-show="!areaCollapsed"
+                class="sb-warehouse-grid"
+              >
+              <section
+                v-for="group in subWarehouseStats"
+                :key="group.subWarehouseKey || group.subWarehouseName"
+                class="sb-warehouse-card"
+                :class="`sb-warehouse-card--${statusClass(group.status)}`"
+                :aria-label="`${group.subWarehouseName} 区域列表`"
+              >
+                <button
+                  type="button"
+                  class="sb-warehouse-head"
+                  :aria-label="`查看${group.subWarehouseName}分仓汇总`"
+                  :title="`${group.subWarehouseName} · 容量 ${formatInt(group.capacitySlots)} 坑 · 剩余 ${formatSlot(group.remaining)} 坑 · 点此查看分仓汇总`"
+                  @click="openSubWarehouse(group.subWarehouseKey)"
+                >
+                  <svg
+                    class="sb-warehouse-icon"
+                    viewBox="0 0 16 16"
+                    aria-hidden="true"
+                  >
+                    <path
+                      d="M1.5 6.2 8 2l6.5 4.2V14h-4V9.8h-5V14h-4z"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.3"
+                      stroke-linejoin="round"
+                    />
+                  </svg>
+                  <span class="sb-warehouse-heading">
+                    <strong>{{ group.subWarehouseName }}</strong>
+                    <small>
+                      {{ group.areaCount }} 区 · {{ formatInt(group.capacitySlots) }} 坑
+                    </small>
+                  </span>
+                  <span class="sb-warehouse-metrics">
+                    <span class="sb-warehouse-util">
+                      利用率 <b>{{ formatPercent(group.utilization) }}</b>
+                    </span>
+                    <span class="sb-warehouse-metrics__sep" aria-hidden="true">·</span>
+                    <span
+                      class="sb-warehouse-remaining"
+                      :class="{ 'sb-warehouse-remaining--neg': group.remaining < 0 }"
                     >
-                      <td
-                        v-if="row.groupSpan"
-                        :rowspan="row.groupSpan"
-                        class="sb-area-group"
-                      >
-                        <button
-                          type="button"
-                          class="sb-area-group__btn"
-                          :aria-label="`查看${row.groupLabel}分仓汇总`"
-                          :title="`查看 ${row.groupLabel} 汇总：${formatInt(row.groupCapacity)} 坑`"
-                          @click.stop="openSubWarehouse(row.subWarehouseKey)"
-                          @keydown.stop
-                        >
-                          <strong>{{ row.groupLabel }}</strong>
-                          <small>{{ formatInt(row.groupCapacity) }} 坑</small>
-                        </button>
-                      </td>
-                      <td class="sb-center">
-                        <strong class="sb-area-code">{{ row.area.areaCode }}</strong>
-                      </td>
-                      <td class="sb-center">
-                        <span class="sb-area-usage">
-                          <strong
-                            class="sb-area-usage__text"
-                            :class="`sb-area-usage__text--${statusClass(row.area.status)}`"
+                      剩余率 <b>{{ formatPercent(group.remainingRate) }}</b>
+                    </span>
+                    <span class="sb-warehouse-metrics__sep" aria-hidden="true">·</span>
+                    <span
+                      class="sb-warehouse-status"
+                      :class="`sb-warehouse-status--${statusClass(group.status)}`"
+                    >
+                      {{ statusLabel(group.status) }}
+                    </span>
+                  </span>
+                </button>
+
+                <div class="sb-warehouse-body">
+                  <div class="sb-area-table-wrap">
+                    <table
+                      class="sb-table sb-area-table"
+                      :aria-label="`${group.subWarehouseName} 区域列表`"
+                    >
+                      <colgroup>
+                        <col style="width: 10%" />
+                        <col style="width: 9.5%" />
+                        <col style="width: 12.5%" />
+                        <col style="width: 12.5%" />
+                        <col style="width: 15.5%" />
+                        <col style="width: 15.5%" />
+                        <col style="width: 12%" />
+                        <col style="width: 12.5%" />
+                      </colgroup>
+                      <thead>
+                        <tr>
+                          <th class="sb-center">区域</th>
+                          <th class="sb-center">状态</th>
+                          <th
+                            class="sb-center"
+                            :title="`${areaUtilizationHint}；紧张 ≥ 90%，超仓 > 100%`"
                           >
-                            {{ formatPercent(row.area.utilization) }}
-                          </strong>
-                        </span>
-                      </td>
-                      <td class="sb-center">
-                        <span
-                          class="sb-area-status"
-                          :class="`sb-area-status--${statusClass(row.area.status)}`"
+                            利用率
+                          </th>
+                          <th class="sb-center">剩余率</th>
+                          <th class="sb-num">在仓占坑</th>
+                          <th class="sb-num">在途占坑</th>
+                          <th class="sb-num">剩余</th>
+                          <th class="sb-num">容量</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr
+                          v-for="area in group.areas"
+                          :key="area.areaKey || area.areaCode"
+                          class="is-clickable sb-area-row"
+                          :class="`sb-area-row--${statusClass(area.status)}`"
+                          :style="areaFillStyle(area)"
+                          tabindex="0"
+                          role="button"
+                          :aria-label="`查看区域 ${area.areaCode} 占用明细`"
+                          :title="`${area.areaCode} · ${group.subWarehouseName} · 利用率 ${formatPercent(area.utilization)} · 剩余率 ${formatPercent(area.remainingRate)}`"
+                          @click="openArea(area.areaCode)"
+                          @keydown.enter.prevent="openArea(area.areaCode)"
+                          @keydown.space.prevent="openArea(area.areaCode)"
                         >
-                          {{ statusLabel(row.area.status) }}
-                        </span>
-                      </td>
-                      <td class="sb-num">{{ formatSlot(row.area.usedSlots) }}</td>
-                      <td class="sb-num">{{ formatSlot(row.area.needSlots) }}</td>
-                      <td
-                        class="sb-num sb-area-remaining"
-                        :class="{ 'sb-neg': row.area.remaining < 0 }"
-                      >
-                        {{ formatSlot(row.area.remaining) }}<span class="sb-area-capacity">
-                          / {{ formatInt(row.area.capacitySlots) }}</span
-                        >
-                      </td>
-                    </tr>
-                  </tbody>
-                </table>
+                          <td class="sb-center">
+                            <strong class="sb-area-code">{{ area.areaCode }}</strong>
+                          </td>
+                          <td class="sb-center">
+                            <span
+                              class="sb-area-status"
+                              :class="`sb-area-status--${statusClass(area.status)}`"
+                            >
+                              {{ statusLabel(area.status) }}
+                            </span>
+                          </td>
+                          <td class="sb-center">
+                            <span class="sb-area-usage">
+                              <strong
+                                class="sb-area-usage__text"
+                                :class="`sb-area-usage__text--${statusClass(area.status)}`"
+                              >
+                                {{ formatPercent(area.utilization) }}
+                              </strong>
+                            </span>
+                          </td>
+                          <td class="sb-center">
+                            <strong
+                              class="sb-area-remaining-rate"
+                              :class="`sb-area-remaining-rate--${statusClass(area.status)}`"
+                            >
+                              {{ formatPercent(area.remainingRate) }}
+                            </strong>
+                          </td>
+                          <td class="sb-num">{{ formatSlot(area.usedSlots) }}</td>
+                          <td class="sb-num">{{ formatSlot(area.needSlots) }}</td>
+                          <td
+                            class="sb-num sb-area-remaining"
+                            :class="{ 'sb-neg': area.remaining < 0 }"
+                          >
+                            {{ formatSlot(area.remaining) }}
+                          </td>
+                          <td class="sb-num sb-area-capacity">
+                            {{ formatInt(area.capacitySlots) }}
+                          </td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </section>
               </div>
             </div>
           </section>
@@ -2477,15 +2533,84 @@ onBeforeUnmount(() => {
 
 .sb-filter-bar {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px 12px;
+  flex-direction: column;
+  gap: 7px;
   min-height: 46px;
-  padding: 6px 12px;
+  padding: 7px 12px;
   margin-bottom: 0;
   border: 1px solid var(--sb-line);
   border-radius: 6px;
   background: var(--sb-card);
+}
+
+.sb-filter-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  min-width: 0;
+}
+
+.sb-filter-row--grade {
+  gap: 8px;
+}
+
+.sb-grade-cards {
+  display: flex;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.sb-grade-card {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 29px;
+  padding: 0 13px;
+  border: 1px solid var(--sb-line-light);
+  border-radius: 999px;
+  background: var(--sb-card-strong);
+  color: var(--sb-text-2);
+  font-size: 12px;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+}
+
+.sb-grade-card:hover {
+  border-color: var(--sb-primary);
+  color: var(--sb-primary-dark);
+}
+
+.sb-grade-card:focus-visible {
+  outline: 2px solid var(--sb-primary);
+  outline-offset: 1px;
+}
+
+.sb-grade-card__label {
+  color: var(--sb-text);
+  font-weight: 600;
+}
+
+.sb-grade-card__meta {
+  color: var(--sb-muted);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.sb-grade-card.is-active {
+  border-color: var(--sb-primary);
+  background: var(--sb-primary);
+  color: #fff;
+}
+
+.sb-grade-card.is-active .sb-grade-card__label,
+.sb-grade-card.is-active .sb-grade-card__meta {
+  color: #fff;
 }
 
 .sb-filter-caption {
@@ -2641,30 +2766,32 @@ onBeforeUnmount(() => {
 
 .sb-kpi-row {
   display: grid;
-  grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr);
+  grid-template-columns: repeat(2, max-content);
+  justify-content: start;
   align-items: stretch;
-  gap: 10px;
-  margin-bottom: 10px;
+  gap: 12px;
+  margin-bottom: 12px;
 }
 
 .sb-kpi-card {
   display: flex;
   flex-direction: column;
   min-width: 0;
-  padding: 10px 13px 11px;
+  padding: 12px 15px 14px;
 }
 
 .sb-kpi-head {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
   min-width: 0;
-  height: 22px;
-  margin-bottom: 5px;
+  min-height: 28px;
+  margin-bottom: 8px;
 }
 
 .sb-kpi-head .sb-card-title {
-  font-size: 13px;
+  font-size: 16px;
+  font-weight: 700;
   line-height: 1;
 }
 
@@ -2675,7 +2802,7 @@ onBeforeUnmount(() => {
 .sb-kpi-range {
   margin-left: auto;
   color: var(--sb-muted);
-  font-size: 11.5px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -2687,99 +2814,6 @@ onBeforeUnmount(() => {
   padding: 4px 0 9px;
   margin-bottom: 8px;
   border-bottom: 1px solid var(--sb-line-soft);
-}
-
-.sb-kpi-tiles {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-  min-width: 0;
-}
-
-.sb-kpi-group {
-  display: grid;
-  min-width: 0;
-}
-
-.sb-kpi-group--four {
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-}
-
-.sb-kpi-group--three {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-}
-
-.sb-kpi-group + .sb-kpi-group {
-  padding-top: 7px;
-  border-top: 1px dashed var(--sb-line-soft);
-}
-
-.sb-kpi-tile {
-  min-width: 0;
-  padding: 0 9px;
-  border-left: 1px solid var(--sb-line-soft);
-}
-
-.sb-kpi-tile:first-child {
-  padding-left: 0;
-  border-left: 0;
-}
-
-.sb-kpi-tile:last-child {
-  padding-right: 0;
-}
-
-.sb-kpi-tile__label {
-  overflow: hidden;
-  color: var(--sb-muted);
-  font-size: 10.5px;
-  line-height: 1.3;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.sb-kpi-tile__value {
-  margin-top: 2px;
-  overflow: hidden;
-  color: var(--sb-text);
-  font-size: clamp(14px, 1.1vw, 17px);
-  font-weight: 700;
-  line-height: 1.2;
-  letter-spacing: -0.2px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-variant-numeric: tabular-nums;
-}
-
-.sb-kpi-tile__value small {
-  margin-left: 2px;
-  color: var(--sb-muted);
-  font-size: 9.5px;
-  font-weight: 500;
-  letter-spacing: 0;
-}
-
-.sb-kpi-tile__sub {
-  margin-top: 1px;
-  overflow: hidden;
-  color: var(--sb-muted);
-  font-size: 9.5px;
-  line-height: 1.3;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.sb-kpi-tile--key .sb-kpi-tile__value {
-  color: var(--sb-primary-dark);
-  font-size: clamp(16px, 1.25vw, 20px);
-}
-
-.sb-kpi-tile--pos .sb-kpi-tile__value {
-  color: var(--sb-ok);
-}
-
-.sb-kpi-tile--neg .sb-kpi-tile__value {
-  color: var(--sb-over);
 }
 
 .sb-kpi-flow-hint {
@@ -2968,43 +3002,53 @@ onBeforeUnmount(() => {
   color: var(--sb-primary-dark);
 }
 
-.sb-area-head {
+.sb-warehouse-shell {
+  margin-bottom: 10px;
+  overflow: hidden;
+  border: 2px solid #879ba6;
+  border-radius: 7px;
+  background: var(--sb-card);
+  box-shadow: 0 1px 2px rgba(47, 59, 67, 0.05);
+}
+
+.sb-warehouse-shell__head {
+  border-bottom: 1px solid #a9b8c1;
+  background: linear-gradient(180deg, #e3ecf0 0%, #d5e1e8 100%);
+}
+
+.sb-warehouse-shell__bar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 5px 8px;
-  min-height: 29px;
-  margin: 0 2px 7px;
+  gap: 5px 9px;
+  min-height: 33px;
+  padding: 7px 12px 6px;
 }
 
-.sb-area-head .sb-card-title {
-  font-size: 14px;
+.sb-warehouse-shell__bar .sb-card-title {
+  color: #243943;
+  font-size: 15px;
+  font-weight: 700;
   line-height: 1;
+  white-space: nowrap;
 }
 
-.sb-area-summary {
+.sb-warehouse-shell__scope {
   display: inline-flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 4px 7px;
-  color: var(--sb-muted);
-  font-size: 11.5px;
+  height: 20px;
+  padding: 0 7px;
+  border: 1px solid #b4c3cc;
+  border-radius: 3px;
+  background: rgba(252, 253, 253, 0.62);
+  color: var(--sb-text-2);
+  font-size: 11px;
+  line-height: 1;
+  white-space: nowrap;
 }
 
-.sb-area-summary > span + span::before {
-  content: '·';
-  margin-right: 7px;
-  color: #9aa8b0;
-}
-
-.sb-area-summary__tight {
-  color: var(--sb-warn);
-  font-weight: 600;
-}
-
-.sb-area-summary__over {
-  color: var(--sb-over);
-  font-weight: 600;
+.sb-warehouse-shell__body {
+  background: #f1f5f7;
 }
 
 .sb-area-actions {
@@ -3019,8 +3063,281 @@ onBeforeUnmount(() => {
   white-space: nowrap;
 }
 
-.sb-area-list-card {
-  margin-bottom: 10px;
+.sb-capacity-strip {
+  display: grid;
+  grid-template-columns: fit-content(60%) minmax(160px, 1fr);
+  align-items: center;
+  gap: 8px 20px;
+  padding: 8px 12px 10px;
+  margin: 0;
+  border-top: 1px solid rgba(170, 182, 190, 0.65);
+  background: transparent;
+}
+
+.sb-capacity-strip__info {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.sb-capacity-strip__rates {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 18px;
+}
+
+.sb-capacity-strip__metric {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.sb-capacity-strip__label {
+  color: var(--sb-muted);
+  font-size: 12px;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.sb-capacity-strip__value {
+  color: var(--sb-text);
+  font-size: clamp(24px, 2vw, 30px);
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: -0.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.sb-capacity-strip__value--neg {
+  color: var(--sb-over) !important;
+}
+
+.sb-capacity-strip__status {
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.sb-capacity-strip__status--ok {
+  color: var(--sb-ok);
+}
+
+.sb-capacity-strip__status--tight {
+  color: var(--sb-warn);
+}
+
+.sb-capacity-strip__status--over {
+  color: var(--sb-over);
+}
+
+.sb-capacity-strip__details {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px 16px;
+  color: var(--sb-muted);
+  font-size: 12px;
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
+}
+
+.sb-capacity-strip__detail {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.sb-capacity-strip__detail b {
+  color: var(--sb-text);
+  font-weight: 600;
+}
+
+.sb-capacity-strip__detail.sb-neg,
+.sb-capacity-strip__detail.sb-neg b {
+  color: var(--sb-over);
+}
+
+.sb-capacity-strip__bar-wrap {
+  min-width: 0;
+}
+
+.sb-capacity-strip__bar {
+  height: 12px;
+  overflow: hidden;
+  border: 1px solid #c8d2d8;
+  border-radius: 6px;
+  background: var(--sb-empty);
+}
+
+.sb-warehouse-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+  align-items: stretch;
+  gap: 10px;
+  padding: 10px;
+  margin-bottom: 0;
+}
+
+.sb-warehouse-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
+  border: 2px solid #93a5af;
+  border-top: 3px solid var(--sb-wh-accent, var(--sb-primary));
+  border-radius: 6px;
+  background: var(--sb-card);
+  box-shadow: 0 1px 2px rgba(47, 59, 67, 0.06);
+}
+
+.sb-warehouse-card--ok {
+  --sb-wh-accent: var(--sb-ok);
+}
+
+.sb-warehouse-card--tight {
+  --sb-wh-accent: var(--sb-warn);
+}
+
+.sb-warehouse-card--over {
+  --sb-wh-accent: var(--sb-over);
+}
+
+.sb-warehouse-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  min-height: 50px;
+  padding: 7px 10px 7px 9px;
+  border: 0;
+  border-bottom: 1px solid #aab6be;
+  border-radius: 0;
+  background: linear-gradient(180deg, #dde6ea 0%, #d3dfe5 100%);
+  color: var(--sb-text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.sb-warehouse-head:hover {
+  background: linear-gradient(180deg, #d5e1e7 0%, #c9d7de 100%);
+}
+
+.sb-warehouse-head:focus-visible {
+  outline: 2px solid var(--sb-primary);
+  outline-offset: -2px;
+}
+
+.sb-warehouse-icon {
+  flex: none;
+  width: 17px;
+  height: 17px;
+  color: var(--sb-primary-dark);
+}
+
+.sb-warehouse-heading {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.sb-warehouse-heading strong {
+  overflow: hidden;
+  color: #243943;
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 1.2;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sb-warehouse-heading small {
+  overflow: hidden;
+  color: var(--sb-muted);
+  font-size: 12px;
+  line-height: 1.25;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sb-warehouse-metrics {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.sb-warehouse-metrics__sep {
+  color: #9aa8b0;
+  font-size: 12px;
+}
+
+.sb-warehouse-util {
+  color: var(--sb-muted);
+  font-size: 12px;
+}
+
+.sb-warehouse-util b {
+  margin-left: 2px;
+  color: var(--sb-text);
+  font-size: 17px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.sb-warehouse-status {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.sb-warehouse-status--ok {
+  color: var(--sb-ok);
+}
+
+.sb-warehouse-status--tight {
+  color: var(--sb-warn);
+}
+
+.sb-warehouse-status--over {
+  color: var(--sb-over);
+}
+
+.sb-warehouse-remaining {
+  color: var(--sb-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.sb-warehouse-remaining b {
+  margin-left: 2px;
+  color: var(--sb-text);
+  font-size: 17px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.sb-warehouse-remaining--neg,
+.sb-warehouse-remaining--neg b {
+  color: var(--sb-over);
+}
+
+.sb-warehouse-remaining--neg {
+  font-weight: 600;
+}
+
+.sb-warehouse-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  background: var(--sb-card);
 }
 
 .sb-area-table-wrap {
@@ -3042,19 +3359,19 @@ onBeforeUnmount(() => {
 
 .sb-area-table {
   width: 100%;
-  min-width: 960px;
+  min-width: 0;
   table-layout: fixed;
-  font-size: 12px;
+  font-size: 13px;
 }
 
 .sb-area-table th {
   position: static;
-  height: 34px;
-  padding: 0 10px;
-  border-bottom: 1px solid var(--sb-line);
-  background: var(--sb-head);
-  color: #304754;
-  font-size: 11px;
+  height: 32px;
+  padding: 0 4px;
+  border-bottom: 1px solid #bdcad1;
+  background: var(--sb-head-2);
+  color: #405460;
+  font-size: 12px;
   font-weight: 600;
 }
 
@@ -3063,13 +3380,14 @@ onBeforeUnmount(() => {
 }
 
 .sb-area-table td {
-  height: 30px;
-  padding: 0 10px;
+  height: 32px;
+  padding: 0 4px;
   border-bottom: 1px solid #e4e9ec;
+  white-space: nowrap;
 }
 
-.sb-area-table tbody tr.sb-area-row--group-start td {
-  border-top: 2px solid #98a8b0;
+.sb-area-table td + td {
+  border-left: 1px solid rgba(47, 59, 67, 0.2);
 }
 
 .sb-area-table tbody tr.sb-area-row td {
@@ -3089,9 +3407,7 @@ onBeforeUnmount(() => {
     linear-gradient(var(--sb-row-tint), var(--sb-row-tint)),
     linear-gradient(
       to right,
-      transparent 0,
-      transparent 10%,
-      var(--sb-fill-used) 10%,
+      var(--sb-fill-used) 0,
       var(--sb-fill-used) var(--sb-fill-used-end),
       var(--sb-fill-need) var(--sb-fill-used-end),
       var(--sb-fill-need) var(--sb-fill-total-end),
@@ -3113,70 +3429,16 @@ onBeforeUnmount(() => {
   --sb-row-tint: rgba(47, 59, 67, 0.035);
 }
 
-.sb-area-table tbody tr td.sb-area-group {
-  position: relative;
-  padding: 0;
-  vertical-align: middle;
-  text-align: center;
-  border-right: 1px solid var(--sb-line-light);
-  background: #eef2f4 !important;
-}
-
-.sb-area-group__btn {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  width: 100%;
-  height: 100%;
-  padding: 6px 8px;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  cursor: pointer;
-  transition: background-color 0.15s ease;
-}
-
-.sb-area-group__btn:hover {
-  background: rgba(47, 113, 141, 0.09);
-}
-
-.sb-area-group__btn:focus-visible {
-  outline: 2px solid var(--sb-primary, #3f718d);
-  outline-offset: -3px;
-}
-
-.sb-area-group strong {
-  display: block;
-  color: #2e4654;
-  font-size: 17px;
-  font-weight: 700;
-  line-height: 1.3;
-  letter-spacing: 0.3px;
-}
-
-.sb-area-group small {
-  display: block;
-  margin-top: 2px;
-  color: var(--sb-muted);
-  font-size: 13px;
-  font-weight: 400;
-  line-height: 1.3;
-  font-variant-numeric: tabular-nums;
-}
-
 .sb-area-table tbody tr:hover .sb-area-code {
-  color: var(--sb-primary-dark);
+  color: #0a2f44;
 }
 
 .sb-area-code {
-  color: #314a58;
-  font-size: 12.5px;
-  font-weight: 700;
+  color: #103a52;
+  font-size: 17px;
+  font-weight: 900;
+  letter-spacing: 0.5px;
+  -webkit-text-stroke: 0.4px currentColor;
 }
 
 .sb-area-usage {
@@ -3188,7 +3450,7 @@ onBeforeUnmount(() => {
 
 .sb-area-usage__text {
   color: var(--sb-text);
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 700;
   text-align: center;
   font-variant-numeric: tabular-nums;
@@ -3202,6 +3464,21 @@ onBeforeUnmount(() => {
   color: var(--sb-over);
 }
 
+.sb-area-remaining-rate {
+  color: var(--sb-text-2);
+  font-size: 13px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.sb-area-remaining-rate--tight {
+  color: var(--sb-warn);
+}
+
+.sb-area-remaining-rate--over {
+  color: var(--sb-over);
+}
+
 .sb-area-remaining {
   color: var(--sb-text-2);
   font-weight: 500;
@@ -3211,13 +3488,13 @@ onBeforeUnmount(() => {
   font-weight: 600;
 }
 
-.sb-area-capacity {
+.sb-area-table .sb-area-capacity {
   color: var(--sb-muted);
   font-weight: 400;
 }
 
 .sb-area-status {
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 700;
   line-height: 1.2;
 }
@@ -3526,35 +3803,25 @@ onBeforeUnmount(() => {
   }
 }
 
-@media (max-width: 1320px) {
-  .sb-kpi-row {
-    grid-template-columns: 1fr 1fr;
-  }
-
-  .sb-kpi-card:first-child {
-    grid-column: 1 / -1;
-  }
-}
-
 @media (max-width: 1120px) {
   .slot-board-page {
     min-width: 720px;
   }
 
   .sb-kpi-row {
-    grid-template-columns: 1fr;
+    grid-template-columns: max-content;
   }
 
   .sb-kpi-card:first-child {
     grid-column: auto;
   }
+
+  .sb-kpi-card {
+    justify-self: start;
+  }
 }
 
-/* —— 新版样式示意对应样式：表头化 KPI / 分级下拉 / 整行填充 / 列切换 —— */
-.sb-grade-select {
-  width: 190px;
-}
-
+/* —— 新版样式示意对应样式：表头化 KPI / 分级卡片 / 整行填充 / 列切换 —— */
 .sb-date {
   width: 128px;
 }
@@ -3575,100 +3842,67 @@ onBeforeUnmount(() => {
   user-select: none;
 }
 
-.sb-kpi-overview-body {
-  display: grid;
-  grid-template-columns: 236px minmax(0, 1fr);
-  gap: 18px;
-  align-items: center;
-  flex: 1 1 auto;
-}
-
-.sb-kpi-hero__top {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-}
-
-.sb-kpi-hero__value {
-  color: var(--sb-text);
-  font-size: 30px;
-  font-weight: 700;
-  line-height: 1.05;
-  letter-spacing: -0.6px;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-.sb-kpi-hero__status {
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.sb-kpi-hero__status--ok {
-  color: var(--sb-ok);
-}
-
-.sb-kpi-hero__status--tight {
-  color: var(--sb-warn);
-}
-
-.sb-kpi-hero__status--over {
-  color: var(--sb-over);
-}
-
-.sb-kpi-hero__caption {
-  margin-top: 4px;
-  color: var(--sb-muted);
-  font-size: 11px;
-}
-
-.sb-kpi-hero__legend {
-  display: flex;
-  gap: 12px;
-  margin-top: 6px;
-  color: var(--sb-muted);
-  font-size: 10.5px;
-}
-
-.sb-kpi-hero__legend span {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-}
-
 .sb-kpi-table {
-  width: 100%;
+  width: auto;
+  align-self: flex-start;
   border-collapse: collapse;
-  table-layout: fixed;
+  table-layout: auto;
 }
 
-.sb-kpi-table th {
-  padding: 0 0 5px;
-  border-bottom: 1px solid var(--sb-line-soft);
-  color: var(--sb-muted);
-  font-size: 10.5px;
+.sb-kpi-table th,
+.sb-kpi-table td {
+  text-align: left;
+}
+
+.sb-kpi-table thead th {
+  padding: 0 16px 7px;
+  border-bottom: 1px solid var(--sb-line);
+  color: var(--sb-text-2);
+  font-size: 16px;
   font-weight: 600;
   line-height: 1.3;
-  text-align: center;
   white-space: nowrap;
 }
 
-.sb-kpi-table th small {
-  margin-left: 2px;
-  color: var(--sb-muted);
-  font-size: 9.5px;
-  font-weight: 400;
+.sb-kpi-table thead th:first-child {
+  padding-left: 0;
 }
 
-.sb-kpi-table td {
-  padding: 5px 0;
+.sb-kpi-table thead th + th,
+.sb-kpi-table tbody td {
+  border-left: 1px solid var(--sb-line-light);
+}
+
+.sb-kpi-table thead th small {
+  margin-left: 4px;
+  color: var(--sb-muted);
+  font-size: 1em;
+  font-weight: 500;
+}
+
+.sb-kpi-table th.sb-kpi-table__rowhead {
+  padding: 0 18px 7px 0;
+  color: var(--sb-muted);
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+
+.sb-kpi-table tbody th.sb-kpi-table__rowhead {
+  padding: 9px 18px 9px 0;
+  border-bottom: 1px solid var(--sb-line-soft);
+  color: var(--sb-text-2);
+}
+
+.sb-kpi-table tbody td {
+  padding: 9px 16px;
   border-bottom: 1px solid var(--sb-line-soft);
   color: var(--sb-text);
-  font-size: clamp(14px, 1.1vw, 17px);
+  font-size: clamp(24px, 2.1vw, 30px);
   font-weight: 700;
-  line-height: 1.25;
-  letter-spacing: -0.2px;
-  text-align: center;
+  line-height: 1.1;
+  letter-spacing: -0.4px;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
@@ -3678,24 +3912,9 @@ onBeforeUnmount(() => {
   border-bottom: 0;
 }
 
-.sb-kpi-table th.sb-kpi-table__rowhead {
-  width: 44px;
-  padding-right: 0;
-  color: var(--sb-muted);
-  font-size: 10.5px;
-  font-weight: 500;
-  letter-spacing: 0;
-  text-align: center;
-}
-
-.sb-kpi-overview-body .sb-kpi-table > tbody > tr > td:nth-child(2) {
-  color: var(--sb-primary-dark);
-  font-size: clamp(16px, 1.25vw, 19px);
-}
-
 .sb-kpi-table tr.is-total th,
 .sb-kpi-table tr.is-total td {
-  padding-top: 6px;
+  padding-top: 11px;
   border-top: 1px solid var(--sb-line);
   border-bottom: 0;
   color: var(--sb-primary-dark);
@@ -3704,19 +3923,6 @@ onBeforeUnmount(() => {
 .sb-kpi-table tr.is-total th.sb-kpi-table__rowhead {
   color: #2e4654;
   font-weight: 600;
-}
-
-.sb-kpi-table tr.is-total td {
-  font-size: clamp(15px, 1.2vw, 18px);
-}
-
-.sb-kpi-table--flow td {
-  padding: 6px 0;
-  font-size: clamp(14px, 1.05vw, 16px);
-}
-
-.sb-kpi-table--flow tr.is-total td {
-  font-size: clamp(15px, 1.15vw, 17px);
 }
 
 .sb-col-toggle {
@@ -3816,13 +4022,6 @@ onBeforeUnmount(() => {
 
 .sb-balance-card {
   min-height: calc(100vh - 176px);
-}
-
-@media (max-width: 1320px) {
-  .sb-kpi-overview-body {
-    grid-template-columns: 1fr;
-    gap: 12px;
-  }
 }
 
 </style>

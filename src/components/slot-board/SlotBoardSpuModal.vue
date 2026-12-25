@@ -12,6 +12,7 @@ import {
   formatSignedQty,
   formatSignedSlot,
   formatSlot,
+  statusClass,
   statusLabel,
 } from '@/slotBoard/format'
 
@@ -79,60 +80,75 @@ function signedToneClass(value) {
   return ''
 }
 
-const spuOverviewTiles = computed(() => {
+const spuOverviewRows = computed(() => {
   const s = summary.value
   return [
     {
-      label: '在仓库存',
-      value: formatQty(s.stockKg),
-      unit: '公斤',
-      sub: `${formatInt(s.inRolls)} 条`,
+      label: '在仓',
+      stock: formatQty(s.stockKg),
+      rolls: formatInt(s.inRolls),
+      slots: formatSlot(s.usedSlots),
+      extra: '—',
     },
     {
-      label: '在途库存',
-      value: formatQty(s.transitKg),
-      unit: '公斤',
-      sub: `${formatInt(s.trRolls)} 条`,
+      label: '在途',
+      stock: formatQty(s.transitKg),
+      rolls: formatInt(s.trRolls),
+      slots: formatSlot(s.needSlots),
+      extra: '—',
     },
     {
-      label: '合计占坑',
-      value: formatSlot(s.totalSlots),
-      unit: '个',
-      sub: `在仓 ${formatSlot(s.usedSlots)} + 在途 ${formatSlot(s.needSlots)}`,
-    },
-    {
-      label: '当前缺口',
-      value: formatQty(spuGapKg.value),
-      unit: '公斤',
-      sub: `缺口率 ${formatPercent(spuGapRate.value)}`,
+      label: '合计',
+      total: true,
+      stock: formatQty(s.totalStockKg),
+      rolls: formatInt(s.totalRolls),
+      slots: formatSlot(s.totalSlots),
+      extra: formatQty(spuGapKg.value),
     },
   ]
 })
 
-const spuFlowTiles = computed(() => {
-  const s = summary.value
+function flowRowsOf(s) {
   return [
     {
       label: '流入',
-      value: formatQty(s.inflowKg),
-      unit: '公斤',
-      sub: `${formatInt(s.inflowRolls)} 条 · ${formatSlot(s.inflowSlots)} 坑`,
+      stock: formatQty(s.inflowKg),
+      rolls: formatInt(s.inflowRolls),
+      slots: formatSlot(s.inflowSlots),
     },
     {
       label: '流出',
-      value: formatQty(s.outflowKg),
-      unit: '公斤',
-      sub: `${formatInt(s.outflowRolls)} 条 · ${formatSlot(s.outflowSlots)} 坑`,
+      stock: formatQty(s.outflowKg),
+      rolls: formatInt(s.outflowRolls),
+      slots: formatSlot(s.outflowSlots),
     },
     {
       label: '变动',
-      value: formatSignedQty(s.netKg),
-      unit: '公斤',
-      tone: signedToneClass(s.netKg),
-      sub: `${formatSignedInt(s.deltaRolls)} 条 · ${formatSignedSlot(s.deltaSlots)} 坑`,
+      total: true,
+      stock: formatSignedQty(s.netKg),
+      rolls: formatSignedInt(s.deltaRolls),
+      slots: formatSignedSlot(s.deltaSlots),
+      stockTone: signedToneClass(s.netKg),
+      rollsTone: signedToneClass(s.deltaRolls),
+      slotsTone: signedToneClass(s.deltaSlots),
     },
   ]
-})
+}
+
+const spuFlowRows = computed(() => flowRowsOf(summary.value))
+
+const spuOverviewHelp = computed(
+  () =>
+    `总占 = 在仓占坑 + 在途占坑；占坑按全仓反推估算（${props.rollsPerSlot} 条 / 坑）；当前缺口 = 各颜色缺口合计，缺口率 = 缺口 ÷ 正常库存。`,
+)
+const flowHelp = computed(
+  () =>
+    `变动 = 流入 − 流出；统计区间按回货 / 出库日期；流入${
+      props.inboundFlowReal ? '来自回货表' : '为模拟'
+    }，流出${
+      props.outboundFlowReal ? '来自销售明细湖' : '为模拟'
+    }；区间只影响流入 / 流出 / 变动。`,
+)
 
 const spuSubtitle = computed(
   () =>
@@ -251,103 +267,72 @@ const batchSummary = computed(() => {
   return { count: props.batches?.length ?? 0, qtyKg, rolls }
 })
 
-const skuOverviewTiles = computed(() => {
-  const row = props.colorRow
-  if (!row) return []
-  const deltaRolls =
-    (Number(row.inflowRolls) || 0) - (Number(row.outflowRolls) || 0)
+const skuSummary = computed(() =>
+  props.colorRow ? summarizeRows([props.colorRow], 0) : null,
+)
+
+const skuOverviewRows = computed(() => {
+  const s = skuSummary.value
+  if (!s) return []
   return [
     {
-      label: '在仓库存',
-      value: formatQty(row.stockKg),
-      unit: '公斤',
-      sub: `${formatInt(row.inRolls)} 条 · 数据日 ${dataDayText.value}`,
+      label: '在仓',
+      stock: formatQty(s.stockKg),
+      rolls: formatInt(s.inRolls),
+      slots: formatSlot(s.usedSlots),
+      extra: '—',
     },
     {
-      label: '在途库存',
-      value: formatQty(row.transitKg),
-      unit: '公斤',
-      sub: `${formatInt(row.trRolls)} 条`,
+      label: '在途',
+      stock: formatQty(s.transitKg),
+      rolls: formatInt(s.trRolls),
+      slots: formatSlot(s.needSlots),
+      extra: '—',
     },
     {
-      label: '占坑 / 预计占',
-      value: `${formatSlot(row.usedSlots)} / ${formatSlot(row.needSlots)}`,
-      unit: '坑',
-      sub: '在仓占坑 / 在途占坑',
-    },
-    {
-      label: '本期净变动',
-      value: formatSignedQty(row.netKg),
-      unit: '公斤',
-      tone: signedToneClass(row.netKg),
-      sub: `${formatSignedInt(deltaRolls)} 条`,
+      label: '合计',
+      total: true,
+      stock: formatQty(s.totalStockKg),
+      rolls: formatInt(s.totalRolls),
+      slots: formatSlot(s.totalSlots),
+      extra: formatSignedQty(s.netKg),
+      extraTone: signedToneClass(s.netKg),
     },
   ]
 })
 
-const skuAreaTiles = computed(() => {
+const skuFlowRows = computed(() =>
+  skuSummary.value ? flowRowsOf(skuSummary.value) : [],
+)
+
+const skuAreaRow = computed(() => {
   const row = props.colorRow
   const stat = colorAreaStat.value
-  if (!row || !stat) return []
+  if (!row || !stat) return null
   const remaining = Number(stat.remaining) || 0
-  return [
-    {
-      label: '所属区域',
-      value: row.areaCode || '—',
-      unit: '',
-      sub: `${row.warehouseName || '—'} · ${row.subWarehouseName || '—'}`,
-    },
-    {
-      label: '区域利用率',
-      value: formatPercent(stat.utilization),
-      unit: '',
-      sub: `区域整体状态 ${statusLabel(stat.status)}`,
-    },
-    {
-      label: '区域总占 / 容量',
-      value: `${formatSlot(stat.totalSlots)} / ${formatInt(stat.capacitySlots)}`,
-      unit: '坑',
-      sub: `在仓 ${formatSlot(stat.usedSlots)} + 在途 ${formatSlot(stat.needSlots)}`,
-    },
-    {
-      label: remaining >= 0 ? '区域剩余' : '区域超出',
-      value: formatSlot(Math.abs(remaining)),
-      unit: '坑',
-      neg: remaining < 0,
-      sub: remaining >= 0 ? '区域剩余坑位' : '区域已超出坑位',
-    },
-  ]
+  return {
+    areaCode: row.areaCode || '—',
+    statusLabel: statusLabel(stat.status),
+    statusKey: statusClass(stat.status),
+    utilization: formatPercent(stat.utilization),
+    remainingRate: formatPercent(stat.remainingRate),
+    used: formatSlot(stat.usedSlots),
+    need: formatSlot(stat.needSlots),
+    total: formatSlot(stat.totalSlots),
+    remaining: formatSlot(remaining),
+    remainingNeg: remaining < 0,
+    capacity: formatInt(stat.capacitySlots),
+  }
 })
 
-const skuFlowTiles = computed(() => {
-  const row = props.colorRow
-  if (!row) return []
-  const deltaRolls =
-    (Number(row.inflowRolls) || 0) - (Number(row.outflowRolls) || 0)
-  const deltaSlots =
-    (Number(row.inflowSlots) || 0) - (Number(row.outflowSlots) || 0)
-  return [
-    {
-      label: '流入',
-      value: formatQty(row.inflowKg),
-      unit: '公斤',
-      sub: `${formatInt(row.inflowRolls)} 条 · ${formatSlot(row.inflowSlots)} 坑`,
-    },
-    {
-      label: '流出',
-      value: formatQty(row.outflowKg),
-      unit: '公斤',
-      sub: `${formatInt(row.outflowRolls)} 条 · ${formatSlot(row.outflowSlots)} 坑`,
-    },
-    {
-      label: '变动',
-      value: formatSignedQty(row.netKg),
-      unit: '公斤',
-      tone: signedToneClass(row.netKg),
-      sub: `${formatSignedInt(deltaRolls)} 条 · ${formatSignedSlot(deltaSlots)} 坑`,
-    },
-  ]
-})
+const skuOverviewHelp = computed(
+  () =>
+    `在仓 + 在途 = 合计；占坑按全仓反推估算（${props.rollsPerSlot} 条 / 坑）；本期变动 = 流入 − 流出。`,
+)
+const skuAreaHelp = computed(
+  () =>
+    `描述所属区域整体，不是本 SKU 的状态；利用率 = 区域总占 ÷ 区域容量，剩余率 = 区域剩余 ÷ 区域容量。`,
+)
 
 const colorSubtitle = computed(() => {
   const row = props.colorRow
@@ -412,6 +397,7 @@ const colorNote = computed(() => {
         <div class="spu-modal-mask" @click="emit('close')" />
         <section
           class="spu-modal"
+          :class="{ 'spu-modal--wide': isColorView }"
           role="dialog"
           aria-modal="true"
           :aria-label="modalTitle || '品名明细'"
@@ -443,55 +429,81 @@ const colorNote = computed(() => {
 
           <div class="spu-modal-body">
             <template v-if="!isColorView">
-              <section class="spu-section">
-                <div class="spu-section-head">
-                  <h4>库存总览</h4>
-                  <span class="spu-section-sub">
-                    当前分级：{{ scopeLabel }} · 按品名聚合全部颜色 · 占坑为全部颜色相加
-                  </span>
-                </div>
-                <div class="spu-groups">
-                  <div class="spu-group spu-group--4">
-                    <div class="spu-group-label">SPU</div>
-                    <div
-                      v-for="item in spuOverviewTiles"
-                      :key="item.label"
-                      class="spu-tile"
-                    >
-                      <span class="spu-tile-label">{{ item.label }}</span>
-                      <strong class="spu-tile-value">
-                        {{ item.value }}<small v-if="item.unit">{{ item.unit }}</small>
-                      </strong>
-                      <span v-if="item.sub" class="spu-tile-sub">{{ item.sub }}</span>
-                    </div>
+              <div class="spu-kpi-row">
+                <section class="spu-kpi-card">
+                  <div class="spu-section-head spu-kpi-head">
+                    <h4>
+                      库存总览
+                      <span class="spu-help" :title="spuOverviewHelp">?</span>
+                    </h4>
+                    <span class="spu-section-sub">
+                      当前分级：{{ scopeLabel }} · 按品名聚合全部颜色 · 占坑为全部颜色相加 · 缺口率
+                      {{ formatPercent(spuGapRate) }}
+                    </span>
                   </div>
-                </div>
-              </section>
+                  <div class="spu-kpi-table-wrap">
+                    <table class="spu-kpi-table" aria-label="SPU 库存总览">
+                      <thead>
+                        <tr>
+                          <th class="spu-kpi-table__rowhead" />
+                          <th>库存<small>公斤</small></th>
+                          <th>条数<small>条</small></th>
+                          <th>占坑<small>个</small></th>
+                          <th title="当前缺口 = 各颜色缺口合计">缺口<small>公斤</small></th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr
+                          v-for="row in spuOverviewRows"
+                          :key="row.label"
+                          :class="{ 'is-total': row.total }"
+                        >
+                          <th class="spu-kpi-table__rowhead" scope="row">{{ row.label }}</th>
+                          <td>{{ row.stock }}</td>
+                          <td>{{ row.rolls }}</td>
+                          <td>{{ row.slots }}</td>
+                          <td>{{ row.extra }}</td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </section>
 
-              <section class="spu-section">
-                <div class="spu-section-head">
-                  <h4>库存变动</h4>
-                  <span class="spu-section-sub">
-                    变动 = 流入 − 流出 · {{ flowRangeText }}
-                  </span>
-                </div>
-                <div class="spu-groups">
-                  <div class="spu-group spu-group--3">
-                    <div class="spu-group-label">流量</div>
-                    <div
-                      v-for="item in spuFlowTiles"
-                      :key="item.label"
-                      class="spu-tile"
-                    >
-                      <span class="spu-tile-label">{{ item.label }}</span>
-                      <strong class="spu-tile-value" :class="item.tone">
-                        {{ item.value }}<small v-if="item.unit">{{ item.unit }}</small>
-                      </strong>
-                      <span v-if="item.sub" class="spu-tile-sub">{{ item.sub }}</span>
-                    </div>
+                <section class="spu-kpi-card">
+                  <div class="spu-section-head spu-kpi-head">
+                    <h4>
+                      库存变动
+                      <span class="spu-help" :title="flowHelp">?</span>
+                    </h4>
+                    <span class="spu-kpi-range">{{ flowRangeText }}</span>
+                    <span class="spu-section-sub">变动 = 流入 − 流出</span>
                   </div>
-                </div>
-              </section>
+                  <div class="spu-kpi-table-wrap">
+                    <table class="spu-kpi-table" aria-label="SPU 库存变动">
+                      <thead>
+                        <tr>
+                          <th class="spu-kpi-table__rowhead" />
+                          <th>库存<small>公斤</small></th>
+                          <th>条数<small>条</small></th>
+                          <th>坑位<small>个</small></th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr
+                          v-for="row in spuFlowRows"
+                          :key="row.label"
+                          :class="{ 'is-total': row.total }"
+                        >
+                          <th class="spu-kpi-table__rowhead" scope="row">{{ row.label }}</th>
+                          <td :class="row.stockTone">{{ row.stock }}</td>
+                          <td :class="row.rollsTone">{{ row.rolls }}</td>
+                          <td :class="row.slotsTone">{{ row.slots }}</td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </section>
+              </div>
 
               <section class="spu-section">
                 <div class="spu-section-head">
@@ -621,93 +633,152 @@ const colorNote = computed(() => {
             </template>
 
             <template v-else>
-              <section class="spu-section">
-                <div class="spu-section-head">
-                  <h4>SKU 概览</h4>
-                  <span class="spu-section-sub">
-                    品名 + 颜色 · SPU 分级
-                    {{ colorRow?.gradeLabel || spuGradeLabel }} · 评分
-                    {{ colorRow?.scoreText || spuScoreText }}
-                  </span>
-                </div>
-                <div class="spu-groups">
-                  <div class="spu-group spu-group--4">
-                    <div class="spu-group-label">SKU</div>
-                    <div
-                      v-for="item in skuOverviewTiles"
-                      :key="item.label"
-                      class="spu-tile"
-                    >
-                      <span class="spu-tile-label">{{ item.label }}</span>
-                      <strong class="spu-tile-value" :class="item.tone">
-                        {{ item.value }}<small v-if="item.unit">{{ item.unit }}</small>
-                      </strong>
-                      <span v-if="item.sub" class="spu-tile-sub">{{ item.sub }}</span>
-                    </div>
+              <div class="spu-kpi-row spu-kpi-row--three">
+                <section class="spu-kpi-card">
+                  <div class="spu-section-head spu-kpi-head">
+                    <h4>
+                      SKU 概览
+                      <span class="spu-help" :title="skuOverviewHelp">?</span>
+                    </h4>
+                    <span class="spu-section-sub">
+                      品名 + 颜色 · SPU 分级
+                      {{ colorRow?.gradeLabel || spuGradeLabel }} · 评分
+                      {{ colorRow?.scoreText || spuScoreText }} · 数据日
+                      {{ dataDayText }}
+                    </span>
                   </div>
-                </div>
-              </section>
-
-              <section class="spu-section">
-                <div class="spu-section-head">
-                  <h4>所属区域整体情况</h4>
-                  <span class="spu-section-sub">
-                    描述所属区域整体，不是本 SKU 的状态
-                  </span>
-                </div>
-                <div v-if="!skuAreaTiles.length" class="spu-empty">
-                  当前 SKU 暂无所属区域信息
-                </div>
-                <template v-else>
-                  <div class="spu-groups">
-                    <div class="spu-group spu-group--4">
-                      <div class="spu-group-label">区域</div>
-                      <div
-                        v-for="item in skuAreaTiles"
-                        :key="item.label"
-                        class="spu-tile"
-                      >
-                        <span class="spu-tile-label">{{ item.label }}</span>
-                        <strong
-                          class="spu-tile-value"
-                          :class="[item.tone, { 'spu-neg': item.neg }]"
+                  <div class="spu-kpi-table-wrap">
+                    <table class="spu-kpi-table" aria-label="SKU 库存总览">
+                      <thead>
+                        <tr>
+                          <th class="spu-kpi-table__rowhead" />
+                          <th>库存<small>公斤</small></th>
+                          <th>条数<small>条</small></th>
+                          <th>占坑<small>个</small></th>
+                          <th title="本期变动 = 流入 − 流出">本期变动<small>公斤</small></th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr
+                          v-for="row in skuOverviewRows"
+                          :key="row.label"
+                          :class="{ 'is-total': row.total }"
                         >
-                          {{ item.value }}<small v-if="item.unit">{{ item.unit }}</small>
-                        </strong>
-                        <span v-if="item.sub" class="spu-tile-sub">{{ item.sub }}</span>
-                      </div>
-                    </div>
+                          <th class="spu-kpi-table__rowhead" scope="row">{{ row.label }}</th>
+                          <td>{{ row.stock }}</td>
+                          <td>{{ row.rolls }}</td>
+                          <td>{{ row.slots }}</td>
+                          <td :class="row.extraTone">{{ row.extra }}</td>
+                        </tr>
+                      </tbody>
+                    </table>
                   </div>
-                  <div class="spu-area-note">
-                    以上利用率、剩余与状态描述的是
-                    <b>{{ colorRow?.areaCode || '所属区域' }}</b>
-                    区域整体，不是本 SKU 的状态；SKU 不单独生成空间状态。
-                  </div>
-                </template>
-              </section>
+                </section>
 
-              <section class="spu-section">
-                <div class="spu-section-head">
-                  <h4>本期流量</h4>
-                  <span class="spu-section-sub">{{ flowRangeText }}</span>
-                </div>
-                <div class="spu-groups">
-                  <div class="spu-group spu-group--3">
-                    <div class="spu-group-label">流量</div>
-                    <div
-                      v-for="item in skuFlowTiles"
-                      :key="item.label"
-                      class="spu-tile"
-                    >
-                      <span class="spu-tile-label">{{ item.label }}</span>
-                      <strong class="spu-tile-value" :class="item.tone">
-                        {{ item.value }}<small v-if="item.unit">{{ item.unit }}</small>
-                      </strong>
-                      <span v-if="item.sub" class="spu-tile-sub">{{ item.sub }}</span>
-                    </div>
+                <section class="spu-kpi-card">
+                  <div class="spu-section-head spu-kpi-head">
+                    <h4>
+                      所属区域整体情况
+                      <span class="spu-help" :title="skuAreaHelp">?</span>
+                    </h4>
+                    <span class="spu-section-sub">
+                      <template v-if="colorRow?.warehouseName || colorRow?.subWarehouseName">
+                        {{ colorRow?.warehouseName }} · {{ colorRow?.subWarehouseName }} ·
+                      </template>
+                      描述所属区域整体，不是本 SKU 的状态
+                    </span>
                   </div>
-                </div>
-              </section>
+                  <div v-if="!skuAreaRow" class="spu-empty">
+                    当前 SKU 暂无所属区域信息
+                  </div>
+                  <template v-else>
+                    <div class="spu-kpi-table-wrap">
+                      <table
+                        class="spu-kpi-table spu-kpi-table--area"
+                        aria-label="所属区域整体情况"
+                      >
+                        <thead>
+                          <tr>
+                            <th class="spu-kpi-table__rowhead" />
+                            <th>状态</th>
+                            <th>利用率</th>
+                            <th>剩余率</th>
+                            <th>总占<small>个</small></th>
+                            <th>剩余<small>个</small></th>
+                            <th>容量<small>个</small></th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          <tr>
+                            <th class="spu-kpi-table__rowhead" scope="row">
+                              {{ skuAreaRow.areaCode }}
+                            </th>
+                            <td>
+                              <span
+                                class="spu-kpi-status"
+                                :class="`spu-kpi-status--${skuAreaRow.statusKey}`"
+                              >
+                                {{ skuAreaRow.statusLabel }}
+                              </span>
+                            </td>
+                            <td>{{ skuAreaRow.utilization }}</td>
+                            <td>{{ skuAreaRow.remainingRate }}</td>
+                            <td>{{ skuAreaRow.total }}</td>
+                            <td :class="{ 'spu-neg': skuAreaRow.remainingNeg }">
+                              {{ skuAreaRow.remaining }}
+                            </td>
+                            <td>{{ skuAreaRow.capacity }}</td>
+                          </tr>
+                        </tbody>
+                      </table>
+                    </div>
+                    <div class="spu-area-caption">
+                      在仓占坑 {{ skuAreaRow.used }} + 在途占坑 {{ skuAreaRow.need }} = 总占
+                      {{ skuAreaRow.total }}
+                    </div>
+                    <div class="spu-area-note">
+                      以上利用率、剩余与状态描述的是
+                      <b>{{ colorRow?.areaCode || '所属区域' }}</b>
+                      区域整体，不是本 SKU 的状态；SKU 不单独生成空间状态。
+                    </div>
+                  </template>
+                </section>
+
+                <section class="spu-kpi-card">
+                  <div class="spu-section-head spu-kpi-head">
+                    <h4>
+                      本期流量
+                      <span class="spu-help" :title="flowHelp">?</span>
+                    </h4>
+                    <span class="spu-kpi-range">{{ flowRangeText }}</span>
+                    <span class="spu-section-sub">变动 = 流入 − 流出</span>
+                  </div>
+                  <div class="spu-kpi-table-wrap">
+                    <table class="spu-kpi-table" aria-label="SKU 本期流量">
+                      <thead>
+                        <tr>
+                          <th class="spu-kpi-table__rowhead" />
+                          <th>库存<small>公斤</small></th>
+                          <th>条数<small>条</small></th>
+                          <th>坑位<small>个</small></th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr
+                          v-for="row in skuFlowRows"
+                          :key="row.label"
+                          :class="{ 'is-total': row.total }"
+                        >
+                          <th class="spu-kpi-table__rowhead" scope="row">{{ row.label }}</th>
+                          <td :class="row.stockTone">{{ row.stock }}</td>
+                          <td :class="row.rollsTone">{{ row.rolls }}</td>
+                          <td :class="row.slotsTone">{{ row.slots }}</td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </section>
+              </div>
 
               <template v-if="returnRecordsReal">
                 <section class="spu-section">
@@ -1024,6 +1095,10 @@ const colorNote = computed(() => {
   transform: translate(-50%, -50%);
 }
 
+.spu-modal.spu-modal--wide {
+  width: min(1400px, calc(100vw - 40px));
+}
+
 .spu-modal-head {
   display: flex;
   flex-wrap: wrap;
@@ -1136,7 +1211,7 @@ const colorNote = computed(() => {
   min-height: 0;
   overflow: auto;
   overscroll-behavior: contain;
-  padding: 4px 18px 20px;
+  padding: 4px 16px 20px;
   background: #fff;
 }
 
@@ -1192,107 +1267,202 @@ const colorNote = computed(() => {
   font-weight: 500;
 }
 
-.spu-groups {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.spu-group {
-  display: grid;
-  align-items: stretch;
-  overflow: hidden;
-  border: 1px solid #d4dde2;
-  border-radius: 4px;
-  background: #fff;
-}
-
-.spu-group--4 {
-  grid-template-columns: 52px repeat(4, minmax(0, 1fr));
-}
-
-.spu-group--3 {
-  grid-template-columns: 52px repeat(3, minmax(0, 1fr));
-}
-
-.spu-group-label {
-  display: flex;
+.spu-help {
+  display: inline-flex;
   align-items: center;
   justify-content: center;
-  border-right: 1px solid #d4dde2;
-  background: #eaf0f3;
-  color: #3b5261;
-  font-size: 11.5px;
+  flex: none;
+  width: 15px;
+  height: 15px;
+  border: 1px solid var(--sb-line, #aab6be);
+  border-radius: 50%;
+  color: var(--sb-muted, #65737c);
+  font-size: 10px;
   font-weight: 600;
+  line-height: 1;
+  cursor: help;
+  user-select: none;
 }
 
-.spu-tile {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-  padding: 7px 10px;
-  border-right: 1px solid #e3e9ed;
-}
-
-.spu-tile:last-child {
-  border-right: 0;
-}
-
-.spu-tile-label {
-  overflow: hidden;
-  color: var(--sb-muted);
-  font-size: 10.5px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.spu-tile-value {
-  color: #2e424f;
-  font-size: 15px;
-  font-weight: 700;
-  line-height: 1.25;
+.spu-kpi-range {
+  margin-left: auto;
+  color: var(--sb-muted, #65737c);
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
-.spu-tile-value small {
-  margin-left: 3px;
-  color: var(--sb-muted);
-  font-size: 10px;
-  font-weight: 500;
-}
-
-.spu-tile-sub {
-  overflow: hidden;
-  color: var(--sb-muted);
-  font-size: 10px;
-  line-height: 1.35;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.spu-color-tiles {
+.spu-kpi-row {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  overflow: hidden;
-  border: 1px solid #d4dde2;
-  border-radius: 5px;
+  grid-template-columns: repeat(2, max-content);
+  justify-content: start;
+  align-items: stretch;
+  gap: 10px;
+  margin-top: 10px;
+  margin-bottom: 4px;
+}
+
+.spu-kpi-row--three {
+  grid-template-columns: repeat(3, max-content);
+}
+
+.spu-kpi-card {
+  display: flex;
+  flex-direction: column;
+  width: max-content;
+  max-width: 100%;
+  min-width: 0;
+  padding: 10px 10px 12px;
+  border: 1px solid #cfd8dd;
+  border-radius: 6px;
   background: #fff;
 }
 
-.spu-tile--boxed {
-  padding: 9px 12px;
-  border-right: 1px solid #e3e9ed;
-  border-bottom: 1px solid #e3e9ed;
+.spu-kpi-head {
+  align-items: center;
+  gap: 3px 8px;
+  margin-bottom: 6px;
 }
 
-.spu-tile--boxed:nth-child(3n) {
-  border-right: 0;
+.spu-kpi-head h4 {
+  font-size: 15px;
 }
 
-.spu-tile--boxed:nth-last-child(-n + 3) {
+.spu-kpi-head .spu-section-sub {
+  flex: 1 0 100%;
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.spu-kpi-row + .spu-section {
+  border-top: 1px solid #e3eaee;
+}
+
+.spu-kpi-table-wrap {
+  overflow-x: auto;
+}
+
+.spu-kpi-table {
+  width: auto;
+  max-width: 100%;
+  border-collapse: collapse;
+  table-layout: auto;
+}
+
+.spu-kpi-table th,
+.spu-kpi-table td {
+  text-align: left;
+}
+
+.spu-kpi-table thead th {
+  padding: 0 9px 7px;
+  border-bottom: 1px solid var(--sb-line, #aab6be);
+  color: var(--sb-text-2, #55656f);
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.spu-kpi-table thead th:first-child {
+  padding-left: 0;
+}
+
+.spu-kpi-table thead th + th,
+.spu-kpi-table tbody td {
+  border-left: 1px solid var(--sb-line-light, #c8d1d6);
+}
+
+.spu-kpi-table thead th small {
+  margin-left: 4px;
+  color: var(--sb-muted, #65737c);
+  font-size: 1em;
+  font-weight: 500;
+}
+
+.spu-kpi-table th.spu-kpi-table__rowhead {
+  padding: 0 11px 7px 0;
+  color: var(--sb-muted, #65737c);
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+
+.spu-kpi-table tbody th.spu-kpi-table__rowhead {
+  padding: 9px 11px 9px 0;
+  border-bottom: 1px solid var(--sb-line-soft, #dfe6ea);
+  color: var(--sb-text-2, #55656f);
+}
+
+.spu-kpi-table tbody td {
+  padding: 9px 9px;
+  border-bottom: 1px solid var(--sb-line-soft, #dfe6ea);
+  color: var(--sb-text, #2f3b43);
+  font-size: clamp(24px, 2.1vw, 30px);
+  font-weight: 700;
+  line-height: 1.1;
+  letter-spacing: -0.4px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.spu-kpi-table tbody tr:last-child td,
+.spu-kpi-table tbody tr:last-child th {
   border-bottom: 0;
+}
+
+.spu-kpi-table tr.is-total th,
+.spu-kpi-table tr.is-total td {
+  padding-top: 11px;
+  border-top: 1px solid var(--sb-line, #aab6be);
+  border-bottom: 0;
+  color: var(--sb-primary-dark, #315e77);
+}
+
+.spu-kpi-table tr.is-total th.spu-kpi-table__rowhead {
+  color: #2e4654;
+  font-weight: 600;
+}
+
+.spu-kpi-table tbody td.spu-pos {
+  color: var(--sb-ok, #557a68);
+}
+
+.spu-kpi-table tbody td.spu-neg {
+  color: var(--sb-over, #b64c45);
+}
+
+.spu-kpi-table--area tbody th.spu-kpi-table__rowhead {
+  color: #2d4452;
+  font-size: 18px;
+  font-weight: 700;
+}
+
+.spu-area-caption {
+  margin-top: 6px;
+  color: var(--sb-muted, #65737c);
+  font-size: 11px;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.spu-kpi-status {
+  font-size: 18px;
+  font-weight: 700;
+}
+
+.spu-kpi-status--ok {
+  color: var(--sb-ok, #557a68);
+}
+
+.spu-kpi-status--tight {
+  color: var(--sb-warn, #a66f25);
+}
+
+.spu-kpi-status--over {
+  color: var(--sb-over, #b64c45);
 }
 
 .spu-table-wrap {
@@ -1551,15 +1721,34 @@ const colorNote = computed(() => {
 }
 
 .spu-pos {
-  color: var(--sb-ok);
+  color: var(--sb-ok, #557a68);
 }
 
 .spu-neg {
-  color: var(--sb-over);
+  color: var(--sb-over, #b64c45);
+}
+
+@media (max-width: 1350px) {
+  .spu-kpi-row--three {
+    grid-template-columns: repeat(2, max-content);
+  }
+}
+
+@media (max-width: 1060px) {
+  .spu-kpi-row--three {
+    grid-template-columns: max-content;
+  }
+}
+
+@media (max-width: 900px) {
+  .spu-kpi-row {
+    grid-template-columns: max-content;
+  }
 }
 
 @media (max-width: 760px) {
-  .spu-modal {
+  .spu-modal,
+  .spu-modal.spu-modal--wide {
     width: calc(100vw - 20px);
     max-height: calc(100vh - 20px);
   }
@@ -1568,33 +1757,13 @@ const colorNote = computed(() => {
     padding: 4px 12px 16px;
   }
 
-  .spu-group--4,
-  .spu-group--3 {
-    grid-template-columns: 44px repeat(2, minmax(0, 1fr));
+  .spu-kpi-row,
+  .spu-kpi-row--three {
+    grid-template-columns: minmax(0, 1fr);
   }
 
-  .spu-group-label {
-    grid-row: span 2;
-  }
-
-  .spu-color-tiles {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .spu-tile--boxed:nth-child(3n) {
-    border-right: 1px solid #e3e9ed;
-  }
-
-  .spu-tile--boxed:nth-child(2n) {
-    border-right: 0;
-  }
-
-  .spu-tile--boxed:nth-last-child(-n + 3) {
-    border-bottom: 1px solid #e3e9ed;
-  }
-
-  .spu-tile--boxed:nth-last-child(-n + 2) {
-    border-bottom: 0;
+  .spu-kpi-card {
+    width: 100%;
   }
 
   .spu-dist-row {

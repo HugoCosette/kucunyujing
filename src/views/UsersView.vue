@@ -143,7 +143,6 @@ async function handleToggle(user) {
 }
 
 onMounted(() => {
-  document.title = '账号管理 · 备货决策系统'
   void load()
 })
 </script>

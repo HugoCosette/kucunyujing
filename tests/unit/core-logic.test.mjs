@@ -12,11 +12,13 @@ import {
 } from '../../src/purchase/resolve.js'
 import { fillTone, FILL_LOW_RATIO } from '../../src/purchase/fillTone.js'
 import { getSuggestedPlanned } from '../../src/utils/inventory.js'
-import { normalizeOrders, normalizeSettings } from '../../src/purchase/validate.js'
+import { mergeOrdersDocument, normalizeOrders, normalizeSettings } from '../../src/purchase/validate.js'
+import { undoHistoryForPlans } from '../../src/data/serialize.js'
 import { buildOrderHistory, filterHistory } from '../../src/purchase/history.js'
-import { computeGrowthRate, isGrowthZeroHit, evaluateScoring } from '../../src/stocking/scoring.js'
+import { computeGrowthRate, isGrowthZeroHit, evaluateScoring, resolveBulkTier, normalizeBulkScoring } from '../../src/stocking/scoring.js'
 import { createEvaluator, summarizeEvaluation } from '../../src/stocking/engine.js'
 import { createDefaultConfig } from '../../src/stocking/defaults.js'
+import { normalizeConfig, validateConfig, getAutoModes } from '../../src/stocking/validate.js'
 import {
   buildLedgerOutboundFlows,
   buildReturnInboundFlows,
@@ -233,6 +235,22 @@ ok('TC-G07', '非法缸规则绑定被丢弃，合法保留', () => {
   const s = normalizeSettings({ vatRules: [STANDARD, SMALL], spuVatRules: { A: 'vr-small', B: '不存在' } })
   eq(s.spuVatRules, { A: 'vr-small' })
 })
+ok('TC-G08', 'SSE 快照合并：本地没确认的草稿盖过快照，其余以快照为准', () => {
+  const server = { drafts: { A: [{ factoryName: '染厂一', quantity: 100 }], B: [{ factoryName: '染厂一', quantity: 200 }] } }
+  const local = { A: [{ id: 'x1', factoryName: '染厂二', quantity: 300 }], C: [{ id: 'c1', factoryName: '染厂三', quantity: 50 }] }
+  const merged = mergeOrdersDocument(server, local, ['A', 'C'])
+  eq(merged.drafts.A[0].quantity, 300)
+  eq(merged.drafts.B[0].quantity, 200)
+  eq(merged.drafts.C[0].quantity, 50)
+})
+ok('TC-G09', 'SSE 快照合并：本地草稿已清空时删掉快照里那条', () => {
+  const server = { drafts: { A: [{ factoryName: '染厂一', quantity: 100 }] } }
+  const merged = mergeOrdersDocument(server, {}, ['A'])
+  eq(merged.drafts.A, undefined)
+})
+ok('TC-G10', '服务端计划没有撤销栈：planned > 0 一律补「撤销即清零」快照', () => {
+  eq(undoHistoryForPlans({ A: 458, B: 0, C: null }), { A: { previousPlanned: 0 } })
+})
 
 // ===== H. 下单历史（history.js）=====
 const HISTORY_ORDERS = [
@@ -335,6 +353,110 @@ ok('TC-G06', '专属品显式切「自动」→ 按普通模式备货', () => {
   eq(result.exclusiveEligible, true, '数据上仍是专属品（弹窗据此保留哨兵）')
   eq(result.strategy, 'auto', '策略')
   eq(Boolean(result.coefficients), true, '取到流通品系数')
+})
+
+ok('TC-G07', '自动模式可增删 / 调序，不再限制 5 个', () => {
+  const clone = (value) => JSON.parse(JSON.stringify(value))
+  const config = createDefaultConfig()
+  const auto = config.strategies.find((strategy) => strategy.behavior === 'auto')
+  const hot = auto.modes.find((mode) => mode.key === 'hot')
+  const bulk = auto.modes.find((mode) => mode.key === 'bulk')
+  const customDays = {
+    ...clone(hot),
+    key: 'mode-1',
+    name: '加急',
+    range: { from: 100, to: null },
+  }
+  const customStock = {
+    ...clone(bulk),
+    key: 'mode-2',
+    name: '大单按量',
+    range: { from: 4, to: 6 },
+    healthScoring: { ratio: { normalFrom: 10, normalTo: 20 }, customers: { normalFrom: 1, normalTo: 2 } },
+  }
+  const customNone = {
+    key: 'mode-3',
+    name: '停采',
+    range: { from: 0.02, to: 0.04 },
+    metric: 'none',
+    participates: false,
+    splitByCustomer: false,
+    coefficients: null,
+  }
+  // 删掉内置「滞销」、把加急插到最前、把大单按量插到按量之前、追加停采
+  auto.modes = auto.modes.filter((mode) => mode.key !== 'slow')
+  auto.modes.unshift(customDays)
+  auto.modes.splice(auto.modes.findIndex((mode) => mode.key === 'bulk'), 0, customStock)
+  auto.modes.push(customNone)
+  const normalized = normalizeConfig(config)
+  const modes = getAutoModes(normalized)
+  eq(modes.map((mode) => mode.key), ['mode-1', 'hot', 'normal', 'mode-2', 'bulk', 'tail', 'mode-3'], '按原顺序保留、可超过 5 个')
+  eq(modes[0].name, '加急', '自定义名称')
+  eq(modes.find((mode) => mode.key === 'mode-3').participates, false, '不参与模式')
+  eq(validateConfig(normalized).errors.length, 0, '动态列表校验通过')
+})
+
+ok('TC-G08', '自定义模式：判定优先级与三种备货方式', () => {
+  const clone = (value) => JSON.parse(JSON.stringify(value))
+  const config = createDefaultConfig()
+  const auto = config.strategies.find((strategy) => strategy.behavior === 'auto')
+  const hot = auto.modes.find((mode) => mode.key === 'hot')
+  const bulk = auto.modes.find((mode) => mode.key === 'bulk')
+  auto.modes.unshift({
+    ...clone(hot),
+    key: 'mode-days',
+    name: '加急',
+    range: { from: 100, to: null },
+  })
+  auto.modes.splice(auto.modes.findIndex((mode) => mode.key === 'bulk'), 0, {
+    ...clone(bulk),
+    key: 'mode-stock',
+    name: '大单按量',
+    range: { from: 4, to: 6 },
+    healthScoring: { ratio: { normalFrom: 10, normalTo: 20 }, customers: { normalFrom: 1, normalTo: 2 } },
+  })
+  auto.modes.splice(auto.modes.findIndex((mode) => mode.key === 'tail'), 0, {
+    key: 'mode-none',
+    name: '停采',
+    range: { from: 0.02, to: 0.04 },
+    metric: 'none',
+    participates: false,
+    splitByCustomer: false,
+    coefficients: null,
+  })
+  const evaluator = createEvaluator(normalizeConfig(config), {})
+  const base = { skuId: 'X', activeCustomers: 3, category: '黑白', monthSales: [10, 10, 10] }
+  const daysHit = evaluator.evaluate({ ...base, monthlyAvgCount: 150 })
+  eq(daysHit.modeKey, 'mode-days', '按天自定义模式优先命中')
+  eq(daysHit.modeKind, 'days', '按天类型')
+  eq(daysHit.metric, 'days', '按天指标')
+
+  const stockHit = evaluator.evaluate({ ...base, monthlyAvgCount: 5 })
+  eq(stockHit.modeKey, 'mode-stock', '按量自定义模式按顺序先命中')
+  eq(stockHit.modeKind, 'stock', '按量类型')
+  eq(stockHit.modeHealthScoring.ratio.normalFrom, 10, '按量模式自带健康度区间')
+  eq(resolveBulkTier('ratio', 15, normalizeBulkScoring(stockHit.modeHealthScoring)), 'normal', '按模式自己的区间判档')
+
+  const noneHit = evaluator.evaluate({ ...base, monthlyAvgCount: 0.03 })
+  eq(noneHit.modeKey, 'mode-none', '不参与自定义模式')
+  eq(noneHit.participates, false, '不参与计算')
+  eq(noneHit.metric, 'none', '不参与指标')
+})
+
+ok('TC-G09', '动态模式校验：重名与按量健康度区间错误会拦下', () => {
+  const clone = (value) => JSON.parse(JSON.stringify(value))
+  const config = createDefaultConfig()
+  const auto = config.strategies.find((strategy) => strategy.behavior === 'auto')
+  const bulk = auto.modes.find((mode) => mode.key === 'bulk')
+  auto.modes.push({
+    ...clone(bulk),
+    key: 'mode-bad',
+    name: '坏模式',
+    range: { from: 4, to: 6 },
+    healthScoring: { ratio: { normalFrom: 80, normalTo: 20 }, customers: { normalFrom: 1, normalTo: 2 } },
+  })
+  const errors = validateConfig(config).errors.map((entry) => entry.message)
+  eq(errors.some((message) => message.includes('正常区间下界不能大于上界')), true, '按量健康度校验')
 })
 
 // ===== H. 库位看板相接真实库存条数 / 销售明细湖 =====

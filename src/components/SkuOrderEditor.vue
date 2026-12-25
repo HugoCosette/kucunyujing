@@ -203,6 +203,15 @@ watch(
   () => seedSuggestedEntry(),
   { flush: 'post' },
 )
+// 筛选回落到的那一行不自动带（autoSeed=false）；用户再亲手点它一次时 autoSeed 变回 true，
+// 也要能把建议单带出来（此时 skuId 没变，上面那个 watch 不会触发）。
+watch(
+  () => props.autoSeed,
+  (enabled) => {
+    if (enabled) seedSuggestedEntry()
+  },
+  { flush: 'post' },
+)
 
 // 按缸模式：数量始终等于整数缸数 × 当前缸型。
 function handleVatCountChange(index, value) {

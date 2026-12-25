@@ -163,3 +163,13 @@ export function applyPlanLayer(items, layer = {}) {
 
   return { plannedUndoHistory, unmatched }
 }
+
+// 服务端只存计划量、不存客户端撤销栈：凡需安排 > 0 都按「已采纳、撤销即清零」补一份撤销快照。
+// 启动 bootstrap 与 SSE 整份同步共用同一口径——否则刷新后已采纳的行会变成可编辑、撤销按钮消失。
+export function undoHistoryForPlans(plans) {
+  const undoHistory = {}
+  for (const [skuId, qty] of Object.entries(plans ?? {})) {
+    if (Number(qty) > 0) undoHistory[skuId] = { previousPlanned: 0 }
+  }
+  return undoHistory
+}
