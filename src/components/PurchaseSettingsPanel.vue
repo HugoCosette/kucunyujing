@@ -6,6 +6,7 @@ import { useInventoryStore } from '@/stores/inventory'
 import { usePurchaseStore } from '@/stores/purchase'
 import {
   VAT_RULE_NONE,
+  categoryForSku,
   exportSettingsFile,
   importSettingsFile,
   normalizeSettings,
@@ -80,18 +81,21 @@ const boundCategoryCount = computed(
   () => draft.value.treeCategories.filter((category) => category.vatRuleId).length,
 )
 
-// 品名（SPU）候选：SKU 数与该品名的月均条数合计，绑定缸规则时用来判断影响面。
+// 品名（SPU）候选：所属树形分类（分类与下单同口径：SKU 人工覆盖 > 导入行自带），
+// 绑定缸规则与按树形分类筛选时用；一个 SPU 的 SKU 跨多个分类时每个分类都算它。
 const spuOptions = computed(() => {
   const map = new Map()
   for (const item of inventoryStore.inventoryItems) {
     const product = String(item.product ?? '').trim()
     if (!product) continue
-    const entry = map.get(product) ?? { product, skuCount: 0, monthlyAvg: 0 }
-    entry.skuCount += 1
-    if (Number.isFinite(item.monthlyAvgCount)) entry.monthlyAvg += item.monthlyAvgCount
-    map.set(product, entry)
+    const categories = map.get(product) ?? new Set()
+    const category = categoryForSku(draft.value, item.skuId, item.treeCategory)
+    if (category) categories.add(category)
+    map.set(product, categories)
   }
-  return [...map.values()].sort((a, b) => a.product.localeCompare(b.product, 'zh-CN'))
+  return [...map.entries()]
+    .map(([product, categories]) => ({ product, categories: [...categories] }))
+    .sort((a, b) => a.product.localeCompare(b.product, 'zh-CN'))
 })
 
 const newFactoryName = ref('')

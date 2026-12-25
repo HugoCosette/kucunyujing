@@ -29,6 +29,25 @@ import { primeInventoryState, useInventoryStore } from './stores/inventory'
 import { usePurchaseStore } from './stores/purchase'
 import { useStockingConfigStore } from './stores/stocking'
 
+// 启动屏（index.html 里的静态占位）：数据读取 / 解析阶段在这里更新阶段文案。
+// Vue 挂载时会把 #app 的启动屏清掉，拿不到节点说明已经挂载过了，直接忽略。
+function setBootStage(text) {
+  const stage = document.getElementById('boot-stage')
+  if (stage) stage.textContent = text
+}
+
+// 让浏览器把刚改的文案先画到屏幕上，再进入同步重活（解压 / 解析 / 建行），
+// 否则主线程一直被占着，浏览器没有机会绘制提示。
+function nextPaint() {
+  return new Promise((resolve) => {
+    if (typeof requestAnimationFrame !== 'function') {
+      setTimeout(resolve, 0)
+      return
+    }
+    requestAnimationFrame(() => setTimeout(resolve, 0))
+  })
+}
+
 const app = createApp(App)
 
 app.use(createPinia())
@@ -43,6 +62,7 @@ function mount() {
 async function start() {
   // server 模式：先确认登录态；没登录就只挂登录页，首屏数据等登录后整页重开再取
   if (isServerMode) {
+    setBootStage('正在验证登录状态…')
     const user = await loadSession()
     if (!user) {
       mount()
@@ -51,7 +71,14 @@ async function start() {
   }
 
   try {
-    const result = await bootstrapPersistence()
+    setBootStage(isServerMode ? '正在读取工作区数据与数据快照…' : '正在读取本地数据…')
+    const result = await bootstrapPersistence({
+      // 快照解压 + 解析是同步重活：先把「正在解析」画出来再开始
+      beforeParse: async () => {
+        setBootStage('正在解析数据快照…')
+        await nextPaint()
+      },
+    })
     // 首屏直接用读回来的库存 / 需安排 / 导入状态，不先渲染一遍演示种子。
     if (result?.prime) primeInventoryState(result.prime)
     mount()

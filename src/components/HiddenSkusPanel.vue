@@ -1,6 +1,13 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
-import { ElCheckbox, ElMessage, ElMessageBox } from 'element-plus'
+import {
+  ElCheckbox,
+  ElInput,
+  ElMessage,
+  ElMessageBox,
+  ElOption,
+  ElSelect,
+} from 'element-plus'
 import { countHiddenSkus } from '@/stocking'
 import { useInventoryStore } from '@/stores/inventory'
 import { useStockingConfigStore } from '@/stores/stocking'
@@ -10,10 +17,13 @@ import { useStockingConfigStore } from '@/stores/stocking'
 const inventoryStore = useInventoryStore()
 const stockingStore = useStockingConfigStore()
 
-const searchKeyword = ref('')
+const spuFilter = ref('')
+const skuFilter = ref('')
 const selectedProducts = ref(new Set())
 const selectedSkus = ref(new Set())
 const collapsedProducts = ref(new Set())
+const selectedCategories = ref([])
+const UNCATEGORIZED_CATEGORY_KEY = '__uncategorized__'
 
 // 按品名分组的屏蔽树：
 // - 品名级屏蔽（整组）：子行展示当前数据里的 SKU（只读），用来确认恢复后会回来多少；
@@ -23,11 +33,19 @@ const groups = computed(() => {
   const hiddenSkus = stockingStore.hidden?.skus ?? {}
 
   const skusByProduct = new Map()
+  const inventoryBySkuId = new Map()
   for (const item of inventoryStore.inventoryItems) {
     const product = String(item?.product ?? '')
+    const skuId = String(item?.skuId ?? '')
+    const category = String(item?.treeCategory ?? '').trim()
     const list = skusByProduct.get(product) ?? []
-    list.push({ skuId: String(item?.skuId ?? ''), color: String(item?.color ?? '') })
+    list.push({
+      skuId,
+      color: String(item?.color ?? ''),
+      category,
+    })
     skusByProduct.set(product, list)
+    if (skuId) inventoryBySkuId.set(skuId, { category })
   }
 
   const result = new Map()
@@ -40,33 +58,84 @@ const groups = computed(() => {
   }
   for (const [skuId, entry] of Object.entries(hiddenSkus)) {
     const product = String(entry?.product ?? '')
+    const currentSku = inventoryBySkuId.get(skuId)
     let group = result.get(product)
     if (!group) {
       group = { product, whole: false, skus: [] }
       result.set(product, group)
     }
-    group.skus.push({ skuId, color: String(entry?.color ?? '') })
+    group.skus.push({
+      skuId,
+      color: String(entry?.color ?? ''),
+      category: String(currentSku?.category ?? entry?.treeCategory ?? '').trim(),
+    })
   }
   return [...result.values()]
 })
 
-const keyword = computed(() => searchKeyword.value.trim().toLowerCase())
+const spuKeyword = computed(() => spuFilter.value.trim().toLocaleLowerCase('zh-CN'))
+const skuKeyword = computed(() => skuFilter.value.trim().toLocaleLowerCase('zh-CN'))
 
-// 搜索只影响展示：品名命中时展示整组，只命中颜色 / SKU 时只展示命中的子行。
-const visibleGroups = computed(() => {
-  if (!keyword.value) return groups.value.map((group) => ({ ...group, visibleSkus: group.skus }))
-
-  const result = []
+const categoryFilterOptions = computed(() => {
+  const available = new Set()
   for (const group of groups.value) {
-    const productHit = group.product.toLowerCase().includes(keyword.value)
-    const visibleSkus = productHit
-      ? group.skus
-      : group.skus.filter(
-          (sku) =>
-            sku.color.toLowerCase().includes(keyword.value) ||
-            sku.skuId.toLowerCase().includes(keyword.value),
-        )
-    if (!productHit && visibleSkus.length === 0) continue
+    for (const sku of group.skus) {
+      available.add(sku.category || UNCATEGORIZED_CATEGORY_KEY)
+    }
+  }
+
+  const names = []
+  const seen = new Set()
+  for (const item of inventoryStore.inventoryItems) {
+    const category = String(item?.treeCategory ?? '').trim()
+    if (!category || !available.has(category) || seen.has(category)) continue
+    seen.add(category)
+    names.push(category)
+  }
+  for (const group of groups.value) {
+    for (const sku of group.skus) {
+      if (!sku.category || seen.has(sku.category)) continue
+      seen.add(sku.category)
+      names.push(sku.category)
+    }
+  }
+
+  const options = names.map((name) => ({ value: name, label: name }))
+  if (available.has(UNCATEGORIZED_CATEGORY_KEY)) {
+    options.push({ value: UNCATEGORIZED_CATEGORY_KEY, label: '未分类' })
+  }
+  return options
+})
+
+watch(categoryFilterOptions, (options) => {
+  const valid = new Set(options.map((option) => option.value))
+  const kept = selectedCategories.value.filter((category) => valid.has(category))
+  if (kept.length !== selectedCategories.value.length) selectedCategories.value = kept
+})
+
+// 搜索与分类筛选只影响展示；SPU 命中显示该品名下符合分类的子行。
+const visibleGroups = computed(() => {
+  const result = []
+  const categorySet =
+    selectedCategories.value.length > 0 ? new Set(selectedCategories.value) : null
+  for (const group of groups.value) {
+    const productHit =
+      !spuKeyword.value || group.product.toLocaleLowerCase('zh-CN').includes(spuKeyword.value)
+    const skuMatched = (sku) =>
+      !skuKeyword.value ||
+      sku.skuId.toLocaleLowerCase('zh-CN').includes(skuKeyword.value) ||
+      sku.color.toLocaleLowerCase('zh-CN').includes(skuKeyword.value)
+    let visibleSkus = group.skus
+    if (skuKeyword.value) visibleSkus = visibleSkus.filter(skuMatched)
+    if (categorySet) {
+      visibleSkus = visibleSkus.filter((sku) =>
+        categorySet.has(sku.category || UNCATEGORIZED_CATEGORY_KEY),
+      )
+    }
+    if (
+      visibleSkus.length === 0 &&
+      (!productHit || skuKeyword.value || categorySet)
+    ) continue
     result.push({ ...group, visibleSkus })
   }
   return result
@@ -99,12 +168,12 @@ watch(
 
 // 搜索时强制展开命中分组，避免「搜到了却看不到子行」。
 function isGroupExpanded(product) {
-  if (keyword.value) return true
+  if (spuKeyword.value || skuKeyword.value || selectedCategories.value.length > 0) return true
   return !collapsedProducts.value.has(product)
 }
 
 function toggleGroupExpanded(product) {
-  if (keyword.value) return
+  if (spuKeyword.value || skuKeyword.value || selectedCategories.value.length > 0) return
   const next = new Set(collapsedProducts.value)
   if (next.has(product)) next.delete(product)
   else next.add(product)
@@ -235,33 +304,55 @@ async function restoreAll() {
       </div>
     </div>
 
-    <div class="page-toolbar" role="search">
-      <label class="field hidden-search">
-        <svg class="field__icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-          <circle cx="7" cy="7" r="4.2" stroke="currentColor" stroke-width="1.4" />
-          <path d="m10.2 10.2 3 3" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
-        </svg>
-        <input
-          v-model="searchKeyword"
-          class="input input--search hidden-search__input"
-          type="text"
-          placeholder="搜索品名 / 颜色 / SKU"
-          aria-label="搜索屏蔽记录"
-          @keydown.esc="searchKeyword = ''"
-        />
-        <button
-          v-if="searchKeyword"
-          class="icon-btn hidden-search__clear"
-          type="button"
-          aria-label="清空搜索"
-          @click="searchKeyword = ''"
-        >
-          <svg viewBox="0 0 16 16" fill="none">
-            <path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
-          </svg>
-        </button>
-      </label>
+    <div class="inventory-filters hidden-filters" aria-label="屏蔽列表筛选">
+      <div class="filter-row">
+        <div class="filter-group" role="group" aria-label="SPU 与 SKU 搜索">
+          <span class="filter-group__label">查找</span>
+          <ElInput
+            v-model="spuFilter"
+            class="text-filter"
+            placeholder="SPU"
+            aria-label="按 SPU 筛选"
+            clearable
+          />
+          <ElInput
+            v-model="skuFilter"
+            class="text-filter"
+            placeholder="SKU"
+            aria-label="按 SKU 筛选"
+            clearable
+          />
+        </div>
+        <div class="filter-group" role="group" aria-label="分类筛选">
+          <span class="filter-group__label">分类</span>
+          <ElSelect
+            v-model="selectedCategories"
+            class="text-filter mode-filter category-filter"
+            :class="{ 'is-filtering': selectedCategories.length > 0 }"
+            multiple
+            clearable
+            placeholder="按树形分类筛选"
+            aria-label="按树形分类筛选"
+            :title="selectedCategories.join('、')"
+          >
+            <ElOption
+              v-for="option in categoryFilterOptions"
+              :key="option.value"
+              :label="option.label"
+              :value="option.value"
+            />
+            <template #tag>
+              <span v-if="selectedCategories.length" class="mode-filter__value">
+                <span class="mode-filter__summary">{{ selectedCategories.join('、') }}</span>
+                <span class="mode-filter__count">{{ selectedCategories.length }}</span>
+              </span>
+            </template>
+          </ElSelect>
+        </div>
+      </div>
+    </div>
 
+    <div class="page-toolbar">
       <ElCheckbox
         class="hidden-check"
         :model-value="allSelected"
@@ -303,7 +394,7 @@ async function restoreAll() {
           </span>
         </p>
         <p v-else-if="visibleGroups.length === 0" class="hidden-empty">
-          没有匹配「{{ searchKeyword.trim() }}」的屏蔽记录
+          没有匹配当前 SPU、SKU 和分类筛选的屏蔽记录
         </p>
 
         <section v-for="group in visibleGroups" :key="group.product" class="hidden-group">
@@ -405,27 +496,95 @@ async function restoreAll() {
   flex: none;
 }
 
-/* ---------- 工具条 ---------- */
-.hidden-search {
-  width: 232px;
+/* Match the main panel's filter controls and sizing. */
+.hidden-filters {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  margin-bottom: 8px;
+  border: 1px solid var(--industrial-grid);
+  border-radius: 3px;
+  background: var(--industrial-surface);
 }
 
-.hidden-search__input {
-  width: 100%;
-  height: 26px;
+.filter-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  min-height: 26px;
+}
+
+.filter-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.filter-group + .filter-group {
+  padding-left: 10px;
+  border-left: 1px solid var(--industrial-grid-light);
+}
+
+.filter-group__label {
+  padding-right: 2px;
+  color: var(--industrial-muted);
+  font-size: 11px;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  user-select: none;
+}
+
+.hidden-filters :deep(.el-input__wrapper),
+.hidden-filters :deep(.el-select__wrapper) {
+  min-height: 26px;
+  padding: 0 8px;
+  border-radius: 3px;
+  box-shadow: 0 0 0 1px var(--industrial-grid) inset;
+}
+
+.hidden-filters :deep(.el-input__wrapper.is-focus),
+.hidden-filters :deep(.el-select__wrapper.is-focused) {
+  box-shadow: 0 0 0 1px var(--industrial-primary) inset;
+}
+
+.hidden-filters :deep(.el-input__inner),
+.hidden-filters :deep(.el-select__selected-item) {
   font-size: 12px;
 }
 
-.hidden-search__clear {
-  position: absolute;
-  right: 3px;
-  width: 18px;
-  height: 18px;
+.text-filter {
+  width: 150px;
 }
 
-.hidden-search__clear svg {
-  width: 11px;
-  height: 11px;
+.category-filter {
+  width: 160px;
+}
+
+.hidden-filters :deep(.mode-filter .el-select__selection) {
+  flex-wrap: nowrap;
+  margin-left: 0;
+  overflow: hidden;
+}
+
+.hidden-filters :deep(.mode-filter__value) {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: 4px;
+}
+
+.hidden-filters :deep(.mode-filter__summary) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hidden-filters :deep(.mode-filter__count) {
+  flex: none;
+  color: var(--industrial-muted);
 }
 
 .hidden-check {
@@ -584,7 +743,7 @@ async function restoreAll() {
 }
 
 @media (max-width: 720px) {
-  .hidden-search {
+  .hidden-filters .filter-group:first-child {
     width: 100%;
   }
 

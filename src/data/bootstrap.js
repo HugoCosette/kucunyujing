@@ -29,7 +29,7 @@ async function resolveOrdersDocument() {
   return stored
 }
 
-export async function bootstrapPersistence() {
+export async function bootstrapPersistence(options = {}) {
   if (!isIndexedDbAvailable()) return { supported: false, restored: false }
   try {
     // 长期每天导入：先申请持久化配额，避免磁盘紧张时浏览器把本 origin 的快照 / 订单直接清掉。
@@ -37,7 +37,7 @@ export async function bootstrapPersistence() {
     void requestPersistence()
     const orders = await resolveOrdersDocument()
     if (orders) setOrdersRuntime(orders)
-    const hydrated = await hydrateFromStorage()
+    const hydrated = await hydrateFromStorage(options)
     // 内置明细湖种子：只在 local 模式灌（server 模式的湖由服务端导入事务维护，步骤 4）
     if (!isServerMode) void ensureSalesLedgerSeed()
     // hydrated.prime 交给 main.js 在挂载前放进 store：数据层不 import store，避免反向依赖。

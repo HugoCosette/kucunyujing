@@ -1,9 +1,11 @@
 // 核心业务逻辑单元测试（不用任何第三方框架，node 直接跑）
 // 覆盖采购下单两大核心问题：给谁下单（resolve）/ 下多少（vat），以及订单聚合、颜色口径、库存计算、归一化、历史。
 // 运行：node tests/unit/core-logic.test.mjs
+import { readFileSync } from 'node:fs'
 import {
   createDefaultVatRules, planOrderQuantity, resolveVatRule, resolveVatBand,
   vatQuantityOptions, normalizeVatSizes, validateVatRule, normalizeVatRule, VAT_RULE_NONE,
+  describeVatBands, ladderBandUpper,
 } from '../../src/purchase/vat.js'
 import {
   enabledFactories, factoriesForSku, assigneesForSku, assigneesForCategory,
@@ -60,19 +62,34 @@ ok('TC-A01', '标准规则 need=20 → 补到 80（1缸）', () => {
   const r = planOrderQuantity(20, STANDARD); eq(r.rounded, 80); eq(r.vatCount, 1); eq(r.action, 'fixed')
 })
 ok('TC-A02', '标准规则 need=100 → 补到 80', () => eq(planOrderQuantity(100, STANDARD).rounded, 80))
-ok('TC-A03', '边界 need=120 归前段 → 补到 80', () => eq(planOrderQuantity(120, STANDARD).rounded, 80))
-ok('TC-A04', '边界 need=121 进后段 → 补到 160', () => eq(planOrderQuantity(121, STANDARD).rounded, 160))
-ok('TC-A05', 'need=200 → 补到 160', () => eq(planOrderQuantity(200, STANDARD).rounded, 160))
-ok('TC-A06', 'need=201 → 每缸240，1缸', () => {
-  const r = planOrderQuantity(201, STANDARD); eq(r.rounded, 240); eq(r.vatCount, 1); eq(r.kgPerVat, 240)
+ok('TC-A03', '标准规则边界：need=19 不下单，need=20 → 补到 80', () => {
+  const skip = planOrderQuantity(19, STANDARD); eq(skip.rounded, 0); eq(skip.action, 'skip')
+  const r = planOrderQuantity(20, STANDARD); eq(r.rounded, 80); eq(r.action, 'fixed')
 })
-ok('TC-A07', 'need=300 余量60<半缸 → 舍弃，240', () => eq(planOrderQuantity(300, STANDARD).rounded, 240))
-ok('TC-A08', 'need=360 余量120=半缸 → 补1缸，480', () => {
-  const r = planOrderQuantity(360, STANDARD); eq(r.rounded, 480); eq(r.vatCount, 2)
+ok('TC-A04', '标准规则边界：need=119 → 80，need=120 进后段 → 200', () => {
+  eq(planOrderQuantity(119, STANDARD).rounded, 80)
+  const r = planOrderQuantity(120, STANDARD); eq(r.rounded, 200); eq(r.action, 'fixed')
 })
-ok('TC-A09', 'need=500 余量20 → 舍弃，480', () => eq(planOrderQuantity(500, STANDARD).rounded, 480))
-ok('TC-A10', 'need=3371 → 3360（14缸×240，余11舍弃）', () => {
-  const r = planOrderQuantity(3371, STANDARD); eq(r.rounded, 3360); eq(r.vatCount, 14)
+ok('TC-A05', '标准规则边界：need=199 → 200，need=200 进「取整百」→ 200', () => {
+  eq(planOrderQuantity(199, STANDARD).rounded, 200)
+  const r = planOrderQuantity(200, STANDARD); eq(r.rounded, 200); eq(r.action, 'round'); eq(r.kgPerVat, 100)
+})
+ok('TC-A06', '标准规则 need=201 → 取整百 200（201 离 200 近）', () => {
+  const r = planOrderQuantity(201, STANDARD); eq(r.rounded, 200); eq(r.vatCount, 2)
+})
+ok('TC-A07', '标准规则取整百：need=249 → 200，need=250 半百进位 → 300', () => {
+  eq(planOrderQuantity(249, STANDARD).rounded, 200)
+  eq(planOrderQuantity(250, STANDARD).rounded, 300)
+})
+ok('TC-A08', '标准规则取整百：need=360 → 400（4 百）', () => {
+  const r = planOrderQuantity(360, STANDARD); eq(r.rounded, 400); eq(r.vatCount, 4)
+})
+ok('TC-A09', '标准规则取整百：need=420 → 400，need=500 → 500', () => {
+  eq(planOrderQuantity(420, STANDARD).rounded, 400)
+  eq(planOrderQuantity(500, STANDARD).rounded, 500)
+})
+ok('TC-A10', '标准规则取整百：need=3371 → 3400（34 百）', () => {
+  const r = planOrderQuantity(3371, STANDARD); eq(r.rounded, 3400); eq(r.vatCount, 34)
 })
 ok('TC-A11', 'need=0 → skip，0公斤', () => {
   const r = planOrderQuantity(0, STANDARD); eq(r.rounded, 0); eq(r.action, 'skip')
@@ -94,6 +111,34 @@ ok('TC-A16', 'round 动作 整百 need=155 → 200', () => {
   const rule = normalizeVatRule({ id: 'r', name: '整百', bands: [{ upTo: null, action: 'round', value: 100 }] })
   eq(planOrderQuantity(155, rule).rounded, 200)
 })
+ok('TC-A16b', 'round 按十 四舍五入：444→440、445→450、446→450', () => {
+  const rule = normalizeVatRule({ id: 'r10', name: '整十', bands: [{ upTo: null, action: 'round', value: 10 }] })
+  const r = planOrderQuantity(444, rule); eq(r.action, 'round'); eq(r.rounded, 440)
+  eq(planOrderQuantity(445, rule).rounded, 450)
+  eq(planOrderQuantity(446, rule).rounded, 450)
+})
+ok('TC-A16c', 'round 按百 四舍五入：840→800、960→1000', () => {
+  const rule = normalizeVatRule({ id: 'r100', name: '整百', bands: [{ upTo: null, action: 'round', value: 100 }] })
+  eq(planOrderQuantity(840, rule).rounded, 800)
+  eq(planOrderQuantity(960, rule).rounded, 1000)
+})
+ok('TC-A16d', '按十取整不下单/补到混合规则：400 以上 444 → 440', () => {
+  const rule = normalizeVatRule({ id: 'mix', name: '混合', bands: [
+    { upTo: 100, action: 'fixed', value: 80 },
+    { upTo: 400, action: 'fixed', value: 380 },
+    { upTo: null, action: 'round', value: 10 },
+  ] })
+  const r = planOrderQuantity(444, rule); eq(r.rounded, 440); eq(r.action, 'round'); eq(r.kgPerVat, 10)
+  eq(planOrderQuantity(446, rule).rounded, 450)
+})
+ok('TC-A16e', 'round 固定四舍五入，不受规则零头策略影响', () => {
+  const floorRule = normalizeVatRule({ id: 'rf', name: '整十', remainder: 'floor', bands: [{ upTo: null, action: 'round', value: 10 }] })
+  const ceilRule = normalizeVatRule({ id: 'rc', name: '整百', remainder: 'ceil', bands: [{ upTo: null, action: 'round', value: 100 }] })
+  eq(planOrderQuantity(446, floorRule).rounded, 450)
+  eq(planOrderQuantity(444, floorRule).rounded, 440)
+  eq(planOrderQuantity(840, ceilRule).rounded, 800)
+  eq(planOrderQuantity(960, ceilRule).rounded, 1000)
+})
 ok('TC-A17', 'skip 档 need≤50 → 0（小批量默认）', () => eq(planOrderQuantity(40, SMALL).rounded, 0))
 ok('TC-A18', '多缸型 ladder 就近：80/160/240 need=100 → 80', () => {
   const rule = normalizeVatRule({ id: 'L', name: '多缸', bands: [{ upTo: null, action: 'ladder', value: 0, sizes: [80, 160, 240] }] })
@@ -107,24 +152,75 @@ ok('TC-A20', '无缸型 ladder → 原量下单 + 警告', () => {
   const rule = normalizeVatRule({ id: 'x', name: '空缸', bands: [{ upTo: null, action: 'ladder', value: 0, sizes: [] }] })
   const r = planOrderQuantity(300, rule); eq(r.rounded, 300); ok('warn', '', () => { if (!r.warnings.length) throw new Error('无警告') })
 })
+ok('TC-A21', '小批量默认：≤50 跳过 / 51–100 补到 60 / ≥101 按十取整', () => {
+  eq(SMALL.bands.map((band) => [band.upTo, band.action, band.value]), [
+    [50, 'skip', 0],
+    [100, 'fixed', 60],
+    [null, 'round', 10],
+  ])
+  eq(planOrderQuantity(50, SMALL).action, 'skip')
+  eq(planOrderQuantity(51, SMALL).rounded, 60)
+  eq(planOrderQuantity(100, SMALL).rounded, 60)
+  eq(planOrderQuantity(101, SMALL).rounded, 100)
+  eq(planOrderQuantity(106, SMALL).rounded, 110)
+})
+ok('TC-A22', '多缸型阶梯区间取大边界：80/160/240 → 0–119 / 120–199 / 200 以上', () => {
+  const rule = normalizeVatRule({ id: 'L', name: '多缸', bands: [{ upTo: null, action: 'ladder', value: 0, sizes: [80, 160, 240] }] })
+  eq(describeVatBands(rule).map((row) => row.upTo), [119, 199, null])
+  eq(ladderBandUpper(80, 160), 119)
+  eq(ladderBandUpper(160, 240), 199)
+})
+ok('TC-A23', '内置默认规则与出厂 settings.json 完全一致', () => {
+  const file = JSON.parse(readFileSync(new URL('../../src/purchase/settings.json', import.meta.url), 'utf8'))
+  eq(file.vatRules, createDefaultVatRules())
+})
 
 // ===== B. 下多少 —— 规则解析与继承（vat.js）=====
+// 缸规则只到 SPU：SPU 绑定 > 树形分类 > 默认规则。
 const SETTINGS = {
   vatRules: [STANDARD, SMALL],
   defaultVatRuleId: 'vr-standard',
-  spuVatRules: { '品名A': 'vr-small' },
-  skuVatRules: { 'SKU-1': 'vr-small', 'SKU-NONE': VAT_RULE_NONE },
+  spuVatRules: { '品名A': 'vr-small', '品名NONE': VAT_RULE_NONE },
+  treeCategories: [
+    { name: '印花', assignees: [], vatRuleId: 'vr-small' },
+    { name: '不取整类', assignees: [], vatRuleId: VAT_RULE_NONE },
+  ],
 }
-ok('TC-B01', 'SKU 级绑定优先于 SPU', () => eq(resolveVatRule(SETTINGS, { skuId: 'SKU-1', product: '品名A' }).id, 'vr-small'))
-ok('TC-B02', 'SPU 级绑定优先于默认', () => eq(resolveVatRule(SETTINGS, { skuId: 'SKU-X', product: '品名A' }).id, 'vr-small'))
-ok('TC-B03', '未绑定用默认规则', () => eq(resolveVatRule(SETTINGS, { skuId: 'SKU-X', product: '品名Z' }).id, 'vr-standard'))
-ok('TC-B04', '显式 __none__ → 不取整（null）', () => eq(resolveVatRule(SETTINGS, { skuId: 'SKU-NONE', product: '品名A' }), null))
-ok('TC-B05', '无规则时回落到第一条', () => eq(resolveVatRule({ vatRules: [STANDARD] }, { skuId: 'x' }).id, 'vr-standard'))
-ok('TC-B06', 'resolveVatBand 边界 120→档0，121→档1', () => {
-  eq(resolveVatBand(STANDARD, { planned: 120 }).index, 0)
-  eq(resolveVatBand(STANDARD, { planned: 121 }).index, 1)
+ok('TC-B01', 'SPU 绑定优先于树形分类', () => eq(resolveVatRule(SETTINGS, { product: '品名A', category: '不取整类' }).id, 'vr-small'))
+ok('TC-B02', 'SPU 级绑定优先于默认', () => eq(resolveVatRule(SETTINGS, { product: '品名A' }).id, 'vr-small'))
+ok('TC-B03', '未绑定用默认规则', () => eq(resolveVatRule(SETTINGS, { product: '品名Z' }).id, 'vr-standard'))
+ok('TC-B04', '显式 __none__ → 不取整（null）', () => eq(resolveVatRule(SETTINGS, { product: '品名NONE', category: '印花' }), null))
+ok('TC-B05', '树形分类绑定在 SPU 未绑定时生效', () => {
+  eq(resolveVatRule(SETTINGS, { product: '品名Z', category: '印花' }).id, 'vr-small')
+  eq(resolveVatRule(SETTINGS, { product: '品名Z', category: '不取整类' }), null)
 })
-ok('TC-B07', '下拉候选只列单缸重量 80/160/240', () => eq(vatQuantityOptions(STANDARD).map(o => o.quantity), [80, 160, 240]))
+ok('TC-B05b', '无规则时回落到第一条', () => eq(resolveVatRule({ vatRules: [STANDARD] }, { product: 'x' }).id, 'vr-standard'))
+ok('TC-B06', 'resolveVatBand 边界 19→档0，20→档1，120→档2，200→档3', () => {
+  eq(resolveVatBand(STANDARD, { planned: 19 }).index, 0)
+  eq(resolveVatBand(STANDARD, { planned: 20 }).index, 1)
+  eq(resolveVatBand(STANDARD, { planned: 120 }).index, 2)
+  eq(resolveVatBand(STANDARD, { planned: 200 }).index, 3)
+})
+ok('TC-B07', '下拉候选只列缸型 80/200，取整步长 100 不算', () => eq(vatQuantityOptions(STANDARD).map(o => o.quantity), [80, 200]))
+ok('TC-B07b', '取整步长不是缸型：下拉候选不列 round 步长', () => {
+  const rule = normalizeVatRule({ id: 'mix', name: '混合', bands: [
+    { upTo: 50, action: 'skip', value: 0 },
+    { upTo: 100, action: 'fixed', value: 60 },
+    { upTo: null, action: 'round', value: 10 },
+  ] })
+  eq(vatQuantityOptions(rule).map(o => o.quantity), [60])
+})
+ok('TC-B07c', 'spuMonthlyAvg 判据用 context.spuMonthlyAvg，缺省按最低档并警告', () => {
+  const rule = normalizeVatRule({ id: 'spu', name: 'SPU月均', bandKey: 'spuMonthlyAvg', bands: [
+    { upTo: 100, action: 'skip', value: 0 },
+    { upTo: null, action: 'fixed', value: 80 },
+  ] })
+  const hit = planOrderQuantity(10, rule, { spuMonthlyAvg: 120 })
+  eq(hit.action, 'fixed'); eq(hit.rounded, 80)
+  eq(planOrderQuantity(10, rule, { spuMonthlyAvg: 80 }).action, 'skip')
+  const missing = planOrderQuantity(10, rule, {})
+  eq(missing.action, 'skip'); ok('warn', '', () => { if (!missing.warnings.length) throw new Error('缺省应有警告') })
+})
 ok('TC-B08', 'normalizeVatSizes 去重升序去非正数', () => eq(normalizeVatSizes([240, 80, 0, 160, 80, -5]), [80, 160, 240]))
 ok('TC-B09', '校验：末档必须无上限', () => {
   const e = validateVatRule({ name: 'X', bands: [{ upTo: 100, action: 'fixed', value: 80 }] })

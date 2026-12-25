@@ -14,6 +14,7 @@ import {
   resolveVatBand,
   resolveVatRule,
   vatQuantityOptions,
+  vatRoundLabel,
 } from '@/purchase'
 import { formatQuantity } from '@/utils/inventory'
 import { QUANTITY_MAX, vQuantityDigits } from '@/utils/quantityInput'
@@ -68,7 +69,7 @@ const tonePerVat = computed(() =>
   props.modelValue.reduce(
     (max, entry) =>
       quantityModeOf(entry) === 'vat' ? Math.max(max, Number(entry?.kgPerVat) || 0) : max,
-    Number(kgPerVat.value) || 0,
+    Number(suggestion.value.kgPerVat) || 0,
   ),
 )
 const totalTone = computed(() => fillTone(total.value, planned.value, tonePerVat.value))
@@ -82,7 +83,6 @@ const totalHint = computed(() => {
 
 const vatRule = computed(() =>
   resolveVatRule(purchaseStore.settings, {
-    skuId: skuId.value,
     product: props.item?.product,
     category: skuCategory.value,
   }),
@@ -95,7 +95,9 @@ const vatContext = computed(() => ({
 const vatBand = computed(() => resolveVatBand(vatRule.value, vatContext.value))
 const suggestion = computed(() => planOrderQuantity(planned.value, vatRule.value, vatContext.value))
 // 缸数按规则建议里选中的缸型换算（缸型阶梯会随需安排量挑小缸 / 中缸 / 大缸）。
+// 取整档的 kgPerVat 是步长（按十 / 按百），不是缸型：不提供按缸换算。
 const kgPerVat = computed(() => {
+  if (suggestion.value.action === 'round') return null
   const per = Number(suggestion.value.kgPerVat)
   return per > 0 ? per : null
 })
@@ -103,6 +105,7 @@ const kgPerVat = computed(() => {
 const quantityOptions = computed(() => vatQuantityOptions(vatRule.value))
 // 缸规则当前判定选中的缸型，在下拉里挂一个「建议」标记。
 function isSuggestedOption(option) {
+  if (suggestion.value.action === 'round') return false
   return Math.abs(option.kgPerVat - (Number(suggestion.value.kgPerVat) || 0)) < 0.005
 }
 const vatTotal = computed(() =>
@@ -156,11 +159,14 @@ function addEntry() {
   const remaining = planned.value - total.value
   const result = remaining > 0.005 ? planOrderQuantity(remaining, vatRule.value, vatContext.value) : null
   const previousMode = previous ? quantityModeOf(previous) : null
-  const perVat = Number(result?.kgPerVat) || Number(kgPerVat.value) || null
-  const quantityMode =
-    previousMode ?? (Number(result?.vatCount) > 0 && perVat ? 'vat' : 'kg')
+  // 取整档给的是公斤数（按十 / 按百四舍五入），不是缸：建议单按公斤带出，数量就是取整结果。
+  const isRound = result?.action === 'round'
+  const perVat = isRound ? null : Number(result?.kgPerVat) || Number(kgPerVat.value) || null
+  const quantityMode = isRound
+    ? 'kg'
+    : previousMode ?? (Number(result?.vatCount) > 0 && perVat ? 'vat' : 'kg')
   const useVat = quantityMode === 'vat' && Boolean(perVat)
-  const kgQuantity = remaining > 0.005 ? roundKg(remaining) : 0
+  const kgQuantity = isRound ? result.rounded : remaining > 0.005 ? roundKg(remaining) : 0
   updateEntries([
     ...props.modelValue,
     {
@@ -367,10 +373,13 @@ const ruleShort = computed(() => {
   const rule = vatRule.value
   if (!rule) return '不取缸规则，按公斤精确下单'
   const action = suggestion.value.action
+  const step = Number(suggestion.value.kgPerVat) || 0
+  if (action === 'round') {
+    return step > 0 ? `${rule.name} · ${vatRoundLabel(step)}` : `「${rule.name}」判定当前不下单`
+  }
   const per = kgPerVat.value
   if (!per) return `「${rule.name}」判定当前不下单`
   if (action === 'fixed') return `${rule.name} · 固定 ${formatQuantity(per)} 公斤/单`
-  if (action === 'round') return `${rule.name} · 按 ${formatQuantity(per)} 公斤取整`
   if (action === 'ladder') {
     const sizes = vatBand.value?.band?.sizes ?? []
     if (!sizes.length) return `${rule.name} · 缸型未配置`
@@ -381,10 +390,12 @@ const ruleShort = computed(() => {
 
 const ruleTitle = computed(() => {
   const rule = vatRule.value
-  if (!rule) return 'SKU / 品名 / 分类都没有启用缸规则，按公斤精确下单'
+  if (!rule) return 'SPU / 树形分类都没有启用缸规则，按公斤精确下单'
   const parts = []
   if (suggestion.value.bandText) parts.push(suggestion.value.bandText)
-  if (suggestion.value.vatCount !== null && suggestion.value.rounded > 0) {
+  if (suggestion.value.action === 'round' && suggestion.value.rounded > 0) {
+    parts.push(`建议按公斤下单 ${formatQuantity(suggestion.value.rounded)} 公斤`)
+  } else if (suggestion.value.vatCount !== null && suggestion.value.rounded > 0) {
     parts.push(
       `建议 ${formatQuantity(suggestion.value.vatCount)} 缸 ＝ ${formatQuantity(suggestion.value.rounded)} 公斤`,
     )
@@ -678,7 +689,7 @@ const ruleTitle = computed(() => {
 }
 
 .so-bar__state {
-  font-size: 11.5px;
+  font-size: 11px;
 }
 
 .so-bar__state--ok {
@@ -699,7 +710,7 @@ const ruleTitle = computed(() => {
 
 .so-bar__rule {
   margin-left: auto;
-  font-size: 11.5px;
+  font-size: 11px;
   cursor: help;
 }
 
@@ -837,7 +848,7 @@ const ruleTitle = computed(() => {
   border-radius: 2px;
   background: #eef6f1;
   color: var(--industrial-normal);
-  font-size: 10.5px;
+  font-size: 11px;
 }
 
 .so-table :deep(.el-input__wrapper),
@@ -876,14 +887,15 @@ const ruleTitle = computed(() => {
 }
 
 .so-del {
+  min-width: 56px;
   height: 22px;
   padding: 0 4px;
   border: 1px solid transparent;
   border-radius: 2px;
   background: none;
-  color: var(--industrial-muted);
+  color: #9aa9b1;
   font-family: inherit;
-  font-size: 11.5px;
+  font-size: 11px;
   line-height: 1;
   white-space: nowrap;
   cursor: pointer;
@@ -956,7 +968,7 @@ const ruleTitle = computed(() => {
 
 .so-foot-state {
   padding-right: 10px !important;
-  font-size: 11.5px;
+  font-size: 11px;
   text-align: right;
 }
 

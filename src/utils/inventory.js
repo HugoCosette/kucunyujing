@@ -7,6 +7,12 @@ export function composeProductColorSkuId(product, color) {
   return `${String(product ?? '').trim()}|${String(color ?? '').trim()}`
 }
 
+// 手动添加的 SKU：唯一标识按 MANUAL-0001 递增（见 src/utils/skuCreate.js），不是三张分表来的。
+const MANUAL_SKU_ID_PATTERN = /^MANUAL-\d+$/
+export function isManualSkuId(skuId) {
+  return MANUAL_SKU_ID_PATTERN.test(String(skuId ?? '').trim())
+}
+
 // 反向拆「品名|颜色」：排期里出现、但库存总表里没有的 SKU 只能靠唯一标识还原名称。
 export function parseProductColorSkuId(skuId) {
   const text = String(skuId ?? '').trim()

@@ -455,6 +455,9 @@ function isItemHidden(item) {
 }
 
 const inventoryLeafRows = shallowRef([])
+// 首次行重建是同步重活（3 万行的模式判定 + 排序）：先渲染「正在整理数据」占位，
+// 让出一帧后再建行，避免切回主面板时上一页冻结 / 白屏看起来像卡死。
+const rowsLoading = ref(true)
 // 每个品名的月均条数合计（含该品名下全部可见 SKU，被屏蔽的不算）：SPU 等级按它判定，不随筛选变化。
 const productMonthlyTotals = shallowRef(new Map())
 // 品名 → SPU 等级 key，口径与父行徽标同一份（全部可见 SKU 的月均合计，不看筛选），
@@ -565,6 +568,8 @@ function sinksToBottom(row) {
 const plannedShadows = new Map()
 
 function rebuildLeafRows() {
+  // 首次建行还没开始：占位显示期间 store 的变化，等首帧后的那次重建一并按最新数据算。
+  if (rowsLoading.value) return
   plannedShadows.clear()
   const rows = inventoryItems
     .filter((item) => !isItemHidden(item))
@@ -644,7 +649,7 @@ function refreshLeafRows(ids) {
   if (changed) inventoryLeafRows.value = rows
 }
 
-rebuildLeafRows()
+// 首次行重建不在 setup 同步执行：挂载后先画出「正在整理数据」占位，见 scheduleInitialRows。
 // 新增、导入等改变行数的情况兜底重建。
 watch(() => inventoryItems.length, rebuildLeafRows)
 // 行数不变但数据集换了（每天导入同一批 SKU）时，靠事实层版本号重建。
@@ -1130,10 +1135,15 @@ function toggleWarningFilter(key) {
   selectedWarningTones.value = [...selectedTones]
 }
 
-// null = 第一次进主面板，默认全部展开；恢复上次状态时原样沿用（空数组就是用户把品名都收起了）。
-if (!expandedProductKeys.value) expandedProductKeys.value = inventoryRows.value.map((row) => row.id)
-// 新出现的品名（导入 / 手动加行）自动展开。基准取当前数据，恢复「全部收起」时不会被强制展开。
-let knownProductKeys = new Set(inventoryRows.value.map((row) => row.id))
+// 展开状态要以「首次建好行之后的品名列表」为基准初始化：行重建延后到了首帧之后（见 scheduleInitialRows），
+// setup 这时 inventoryRows 还是空的。
+let knownProductKeys = new Set()
+function initializeProductExpansion() {
+  // null = 第一次进主面板，默认全部展开；恢复上次状态时原样沿用（空数组就是用户把品名都收起了）。
+  if (!expandedProductKeys.value) expandedProductKeys.value = inventoryRows.value.map((row) => row.id)
+  // 新出现的品名（导入 / 手动加行）自动展开。基准取当前数据，恢复「全部收起」时不会被强制展开。
+  knownProductKeys = new Set(inventoryRows.value.map((row) => row.id))
+}
 const productTransitionTimers = new Map()
 const productTransitionDuration = 120
 
@@ -1442,8 +1452,51 @@ function restoreTableView() {
   prefillSelectionDrafts([...selectedSkuIds.value])
 }
 
-onMounted(() => {
+// 首次行重建放到挂载后的下一帧再跑：先让「正在整理主面板数据」占位画出来，再同步建行。
+let initialRowsFrame = 0
+let initialRowsTimer = 0
+let initialRowsFallbackTimer = 0
+let initialRowsStarted = false
+
+function cancelInitialRowsSchedule() {
+  if (initialRowsFrame && typeof cancelAnimationFrame === 'function') {
+    cancelAnimationFrame(initialRowsFrame)
+  }
+  initialRowsFrame = 0
+  if (initialRowsTimer) clearTimeout(initialRowsTimer)
+  initialRowsTimer = 0
+  if (initialRowsFallbackTimer) clearTimeout(initialRowsFallbackTimer)
+  initialRowsFallbackTimer = 0
+}
+
+function runInitialRows() {
+  if (initialRowsStarted) return
+  initialRowsStarted = true
+  cancelInitialRowsSchedule()
+  rowsLoading.value = false
+  rebuildLeafRows()
+  // 展开状态、筛选清理与勾选补填都依赖刚建好的行，跟在首次重建后面。
+  initializeProductExpansion()
   restoreTableView()
+}
+
+function scheduleInitialRows() {
+  // rAF 后接 setTimeout(0)：等浏览器把占位这一帧画出去，再开始同步重建。
+  if (typeof requestAnimationFrame === 'function') {
+    initialRowsFrame = requestAnimationFrame(() => {
+      initialRowsFrame = 0
+      initialRowsTimer = window.setTimeout(runInitialRows, 0)
+    })
+  } else {
+    initialRowsTimer = window.setTimeout(runInitialRows, 0)
+  }
+  // 后台标签页会暂停 rAF：120ms 兜底，保证一定会开始建行。
+  initialRowsFallbackTimer = window.setTimeout(runInitialRows, 120)
+}
+
+onMounted(() => {
+  // 先渲染「正在整理主面板数据」占位，首帧之后再建行（见 scheduleInitialRows）。
+  scheduleInitialRows()
   // 「数据变动」按钮要知道有没有历史记录可看，启动时把最近几份读进内存。
   void refreshImportDiffs()
   // 页头「销售明细」胶囊要知道明细湖覆盖到哪一天、缺几天。
@@ -1460,6 +1513,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  cancelInitialRowsSchedule()
   productTransitionTimers.forEach((timer) => clearTimeout(timer))
   if (filterDebounceTimer) clearTimeout(filterDebounceTimer)
   if (tableScrollFrame) cancelAnimationFrame(tableScrollFrame)
@@ -2230,7 +2284,7 @@ async function handleSourcesImported(summary, diff) {
           </ElButton>
         </div>
       </div>
-      <div class="inventory-filters" aria-label="库存筛选">
+      <div v-if="!rowsLoading" class="inventory-filters" aria-label="库存筛选">
         <div class="filter-row">
           <div class="filter-group" role="group" aria-label="关键词筛选">
             <span class="filter-group__label">查找</span>
@@ -2416,7 +2470,22 @@ async function handleSourcesImported(summary, diff) {
       aria-label="库存明细"
       @scroll.passive="handleTableScroll"
     >
-      <div class="inventory-vtable__canvas" :style="{ width: `max(100%, ${tableTotalWidth}px)` }">
+      <div v-if="rowsLoading" class="inventory-vtable__loading" role="status" aria-live="polite">
+        <span class="inventory-vtable__spinner" aria-hidden="true"></span>
+        <span class="inventory-vtable__loading-title">正在整理主面板数据…</span>
+        <span class="inventory-vtable__loading-sub">
+          {{
+            inventoryItems.length
+              ? `共 ${inventoryItems.length} 个 SKU，数据量大时需要几秒，请稍候`
+              : '正在读取数据，请稍候'
+          }}
+        </span>
+      </div>
+      <div
+        v-else
+        class="inventory-vtable__canvas"
+        :style="{ width: `max(100%, ${tableTotalWidth}px)` }"
+      >
         <div class="inventory-vtable__head">
           <div
             class="inventory-vtable__row inventory-vtable__row--group"
@@ -3956,6 +4025,52 @@ async function handleSourcesImported(summary, diff) {
   color: var(--industrial-muted);
   font-size: 13px;
   text-align: center;
+}
+
+/* 首次行重建（3 万行）的等待占位：让用户知道在整理数据，而不是看起来卡死 */
+.inventory-vtable__loading {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  height: 100%;
+  min-height: 240px;
+  padding: 24px;
+  color: var(--industrial-muted);
+  font-size: 13px;
+  text-align: center;
+}
+
+.inventory-vtable__spinner {
+  width: 34px;
+  height: 34px;
+  border: 3px solid var(--industrial-grid-light);
+  border-top-color: var(--industrial-primary);
+  border-radius: 50%;
+  animation: inventory-loading-spin 0.8s linear infinite;
+}
+
+.inventory-vtable__loading-title {
+  color: var(--industrial-text);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.inventory-vtable__loading-sub {
+  color: var(--industrial-muted);
+}
+
+@keyframes inventory-loading-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .inventory-vtable__spinner {
+    animation: none;
+  }
 }
 
 /* 需安排的两种提示（这 4 列）：

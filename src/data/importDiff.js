@@ -1,6 +1,10 @@
 // 「SKU 数据变动」的唯一实现：每次导入前抓一份旧值（库存行 + 上一份排期明细），
 // 导入后按唯一标识比一次「生产中」，把变化写成一条「从哪个状态 → 到哪个状态、搬了多少公斤」的记录。
 //
+// 新增 / 消失与生产口径无关：它是导入前后「主面板 SKU 集合」的差 ——
+// 导入前没有、本次总表有的 = 新增；反过来 = 消失。只看 skuId 在不在，
+// 不要求排期 / 生产中 / 库存有量；手工添加的 SKU（MANUAL-####）不是分表来的，两边都排除。
+//
 // 有排期明细时按行比对（src/data/productionDiff.js）：
 //   新出现的行 = 进入生产；消失 / 变小的行 = 进仓；仍在的行 = 停留；
 //   「昨日已下单」用「新进入批次重量」结算，不再用 SKU 聚合 delta 反推，
@@ -14,11 +18,12 @@
 
 import { diffProductionRows } from './productionDiff.js'
 import { DOC_KEY_IMPORT_DIFF, isIndexedDbAvailable, readDocument, writeDocument } from './repo.js'
-import { parseProductColorSkuId } from '../utils/inventory.js'
+import { isManualSkuId, parseProductColorSkuId } from '../utils/inventory.js'
 
-// v7 起按排期明细行比对；v8 起「上一份没有明细」时用排期行的下单日期认领昨日订单。
+// v7 起按排期明细行比对；v8 起「上一份没有明细」时用排期行的下单日期认领昨日订单；
+// v9 起「新增 / 消失」改为主面板 SKU 集合差（不再按排期进入 / 退出判定），旧报表整份丢弃。
 // v6 及更早的整表聚合口径读取时整份丢弃。
-export const IMPORT_DIFF_VERSION = 8
+export const IMPORT_DIFF_VERSION = 9
 // 留最近几份就够回看：每份只存变动的行，20 万级数据滚动导入时也不至于占满空间。
 const MAX_IMPORT_DIFFS = 6
 
@@ -29,6 +34,7 @@ export const DIFF_STATE = {
   EXTERNAL: 'external',
   STOCK: 'stock',
   VOIDED: 'voided',
+  PANEL: 'panel',
   NEW: 'new',
   GONE: 'gone',
 }
@@ -75,7 +81,8 @@ function rowOf(snapshot, kind, from, to, amount, extra = {}) {
     kind,
     from,
     to,
-    amount: numberOrNull(amount) ?? 0,
+    // 新增 / 消失是集合变化、没有公斤数，留 null 让界面 / 导出显示「—」。
+    amount: amount === undefined || amount === null ? null : numberOrNull(amount) ?? 0,
     ...extra,
   }
 }
@@ -132,23 +139,52 @@ function itemOf(item) {
   }
 }
 
-/**
- * 有排期明细时的按行比对：
- *   进仓 = 消失 / 变小的旧批次；进入生产 = 新出现 / 变大的批次。
- *   「昨日已下单」用新进入批次重量结算，老批次退出不参与，避免聚合 delta 互相抵消。
- */
-function buildProductionImportDiff(previousItems, items, previousRows, currentRows, options) {
-  const { at, files, dataDate, businessDate, settlement = null } = options
+// 主面板 SKU 集合差（新增 / 消失的唯一口径）：
+//   新增 = 导入后总表里有、导入前主面板没有；消失 = 导入前主面板有、导入后总表没有。
+// 只看 skuId 在不在，不要求排期 / 生产中 / 库存有量；手工 SKU 不是三张分表带来的，两边都排除。
+function buildSkuSetDiff(previousItems, items) {
   const currentItems = new Map()
   for (const item of items ?? []) {
     const snapshot = itemOf(item)
     if (snapshot.skuId) currentItems.set(snapshot.skuId, snapshot)
   }
+  const added = []
+  const removed = []
+  for (const [skuId, snapshot] of currentItems) {
+    if (!isManualSkuId(skuId) && !previousItems.has(skuId)) added.push(snapshot)
+  }
+  for (const [skuId, snapshot] of previousItems) {
+    if (!isManualSkuId(skuId) && !currentItems.has(skuId)) removed.push(snapshot)
+  }
+  return { currentItems, added, removed }
+}
+
+// 集合差 → 报表行：新增（— → 主面板）/ 消失（主面板 → —），不带公斤数。
+function skuSetRows(skuChanges) {
+  const rows = []
+  for (const snapshot of skuChanges.added) {
+    rows.push(rowOf(snapshot, DIFF_KIND.ADDED, DIFF_STATE.NEW, DIFF_STATE.PANEL))
+  }
+  for (const snapshot of skuChanges.removed) {
+    rows.push(rowOf(snapshot, DIFF_KIND.REMOVED, DIFF_STATE.PANEL, DIFF_STATE.GONE))
+  }
+  return rows
+}
+
+/**
+ * 有排期明细时的按行比对：
+ *   进仓 = 消失 / 变小的旧批次；进入生产 = 新出现 / 变大的批次。
+ *   「昨日已下单」用新进入批次重量结算，老批次退出不参与，避免聚合 delta 互相抵消。
+ *   新增 / 消失由主面板 SKU 集合差统一产出，这里只对导入前后都在主面板的 SKU 判生产迁移。
+ */
+function buildProductionImportDiff(previousItems, previousRows, currentRows, skuChanges, options) {
+  const { at, files, dataDate, businessDate, settlement = null } = options
+  const { currentItems } = skuChanges
 
   const compared = diffProductionRows(previousRows, currentRows)
-  const rows = []
-  let added = 0
-  let removed = 0
+  const rows = skuSetRows(skuChanges)
+  const added = skuChanges.added.length
+  const removed = skuChanges.removed.length
   let unchanged = 0
   let toProducing = 0
   let toStock = 0
@@ -161,24 +197,11 @@ function buildProductionImportDiff(previousItems, items, previousRows, currentRo
   for (const [skuId, result] of compared) {
     const beforeItem = previousItems.get(skuId)
     const afterItem = currentItems.get(skuId)
-    const item = afterItem ?? beforeItem ?? itemOf({ skuId })
+    // 新增 / 消失已由集合差统一产出；排期里有、但导入前后主面板都没有的 SKU
+    // （不在产品资料字典 / 不在总表）不属于主面板变化，也不在这里列「生产中」。
+    if (!beforeItem || !afterItem) continue
+    const item = afterItem
     const pending = Number(beforeItem?.pendingKg) || 0
-
-    if (beforeItem && !afterItem) {
-      if (result.exitedKg > EPSILON) {
-        rows.push(rowOf(item, DIFF_KIND.REMOVED, DIFF_STATE.PRODUCING, DIFF_STATE.GONE, result.exitedKg))
-        removed += 1
-      }
-      continue
-    }
-
-    if (!beforeItem && pending <= EPSILON) {
-      if (result.enteredKg > EPSILON) {
-        rows.push(rowOf(item, DIFF_KIND.ADDED, DIFF_STATE.NEW, DIFF_STATE.PRODUCING, result.enteredKg))
-        added += 1
-      }
-      continue
-    }
 
     if (result.exitedKg > EPSILON) {
       rows.push(rowOf(item, DIFF_KIND.TO_STOCK, DIFF_STATE.PRODUCING, DIFF_STATE.STOCK, result.exitedKg))
@@ -305,9 +328,12 @@ export function buildImportDiff(baseline, items, options = {}) {
     }
   }
 
+  // 主面板 SKU 集合差（新增 / 消失）：两条比对路径共用这一份。
+  const skuChanges = buildSkuSetDiff(previousItems, items)
+
   // 有上一份排期明细时走按行比对；首次升级到明细口径时（上一份还没有明细）先退回聚合口径。
   if (previousRows.length > 0) {
-    return buildProductionImportDiff(previousItems, items, previousRows, currentRows, {
+    return buildProductionImportDiff(previousItems, previousRows, currentRows, skuChanges, {
       at,
       files,
       dataDate,
@@ -315,15 +341,20 @@ export function buildImportDiff(baseline, items, options = {}) {
       settlement,
     })
   }
-  return buildAggregateImportDiff(previousItems, items, {
-    at,
-    files,
-    initial,
-    dataDate,
-    businessDate,
-    currentRows,
-    settlement,
-  })
+  return buildAggregateImportDiff(
+    previousItems,
+    items,
+    {
+      at,
+      files,
+      initial,
+      dataDate,
+      businessDate,
+      currentRows,
+      settlement,
+    },
+    skuChanges,
+  )
 }
 
 /**
@@ -341,6 +372,7 @@ function buildAggregateImportDiff(
     currentRows = [],
     settlement = null,
   } = {},
+  skuChanges,
 ) {
   if (initial || previous.size === 0) {
     let total = 0
@@ -360,8 +392,7 @@ function buildAggregateImportDiff(
     }
   }
 
-  const rows = []
-  const seen = new Set()
+  const rows = skuSetRows(skuChanges)
   let unchanged = 0
   let toProducingKg = 0
   let toStockKg = 0
@@ -391,19 +422,8 @@ function buildAggregateImportDiff(
   for (const item of items ?? []) {
     const after = snapshotOf(item)
     if (!after.skuId) continue
-    seen.add(after.skuId)
     const before = previous.get(after.skuId)
-
-    if (!before) {
-      // 新 SKU 只有带排产量时才值得出现在这张「生产变动」报表里。
-      if (after.producing > EPSILON) {
-        rows.push(
-          rowOf(after, DIFF_KIND.ADDED, DIFF_STATE.NEW, DIFF_STATE.PRODUCING, after.producing),
-        )
-        toProducingKg += after.producing
-      }
-      continue
-    }
+    if (!before) continue // 新增由主面板 SKU 集合差统一产出
 
     const delta = after.producing - before.producing
     const pending = before.pendingKg
@@ -458,17 +478,6 @@ function buildAggregateImportDiff(
     toProducingKg += delta
   }
 
-  let removed = 0
-  for (const [skuId, before] of previous) {
-    if (seen.has(skuId)) continue
-    if (before.producing > EPSILON) {
-      rows.push(
-        rowOf(before, DIFF_KIND.REMOVED, DIFF_STATE.PRODUCING, DIFF_STATE.GONE, before.producing),
-      )
-      removed += 1
-    }
-  }
-
   const count = (kind) => rows.filter((row) => row.kind === kind).length
 
   return {
@@ -480,9 +489,9 @@ function buildAggregateImportDiff(
     files: { inventory: files.inventory ?? '', sales: files.sales ?? '' },
     initial: false,
     summary: {
-      total: seen.size,
-      added: count(DIFF_KIND.ADDED),
-      removed,
+      total: skuChanges.currentItems.size,
+      added: skuChanges.added.length,
+      removed: skuChanges.removed.length,
       toProducing: count(DIFF_KIND.TO_PRODUCING),
       toStock: count(DIFF_KIND.TO_STOCK),
       voided: count(DIFF_KIND.VOIDED),

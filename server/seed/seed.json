@@ -8,12 +8,12 @@
   },
   "snapshot": {
     "id": "snap-seed-85bc88d135",
-    "hash": "9b6f2359",
+    "hash": "476dc590",
     "file": "snapshot.json.gz",
-    "itemCount": 22328,
-    "skuCount": 22328,
-    "saleSkuCount": 22328,
-    "size": 2898481
+    "itemCount": 22312,
+    "skuCount": 22312,
+    "saleSkuCount": 22312,
+    "size": 2749521
   },
   "shards": [
     {

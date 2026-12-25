@@ -166,7 +166,6 @@ export function normalizeSettings(raw) {
     vatRules,
     defaultVatRuleId,
     spuVatRules: vatBindings(source.spuVatRules),
-    skuVatRules: vatBindings(source.skuVatRules),
   }
 }
 

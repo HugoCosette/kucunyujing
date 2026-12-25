@@ -172,7 +172,6 @@ const percentText = computed(() => {
         <template v-if="meta.dictSource">
           · 来源 {{ meta.dictSource === 'override' ? '本机覆盖' : '内置字典' }}
         </template>
-        <template v-if="knownRateCount"> · 已有系数 {{ knownRateCount }} 个（只差产品资料）</template>
       </div>
       <div v-if="percentText" class="gap-status__meter">
         <i :style="{ width: `${progress.percent}%` }"></i>

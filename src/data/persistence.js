@@ -339,7 +339,7 @@ export async function writeImportState(state) {
 // 启动水合 / 快照切换 / 存储概览
 // ---------------------------------------------------------------------------
 
-export async function hydrateFromStorage() {
+export async function hydrateFromStorage(options = {}) {
   if (!isIndexedDbAvailable()) return { supported: false, restored: false }
   ready = true
   const record = normalizeWorkspaceRecord(await readMeta(META_KEY_WORKSPACE))
@@ -364,6 +364,9 @@ export async function hydrateFromStorage() {
 
   const snapshot = await readSnapshot(record.activeSnapshotId)
   if (!snapshot?.bytes) return noSnapshot
+
+  // 解压 + 解析是同步重活：先让调用方把阶段提示画到屏幕上（启动屏），再开始
+  if (typeof options.beforeParse === 'function') await options.beforeParse()
 
   let payload = null
   try {

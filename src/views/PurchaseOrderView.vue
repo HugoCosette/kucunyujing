@@ -29,6 +29,7 @@ import {
   planOrderQuantity,
   quantityModeOf,
   resolveVatRule,
+  vatRoundLabel,
 } from '@/purchase'
 
 // 采购下单页 = 两个子面板：下单面板（拆单 + 确认）与下单历史（查询 / 删除流水）。
@@ -44,10 +45,27 @@ const activePanel = computed(() =>
 
 const keyword = ref('')
 const onlyUnordered = ref(false)
-// 「未下单」筛选下正在编辑的那一行：带出建议单 / 点「添加分订单」后它就有了草稿，
+const PURCHASE_ALL_CATEGORY_KEY = 'all'
+const PURCHASE_UNCATEGORIZED_CATEGORY_KEY = 'uncategorized'
+const selectedCategoryKey = ref(PURCHASE_ALL_CATEGORY_KEY)
+const expandedSpuKeys = ref(new Set())
+// 「未填单」筛选下正在编辑的那一行：带出建议单 / 点「添加分订单」后它就有了草稿，
 // 不钉住会被筛选立刻刷掉（看起来像点一下就消失），选到别的行后才按已下单退出筛选。
 const pinnedKey = ref(null)
 const selectedKey = ref(null)
+
+function purchaseCategoryKey(category) {
+  const name = String(category ?? '').trim()
+  return name ? `category:${name}` : PURCHASE_UNCATEGORIZED_CATEGORY_KEY
+}
+
+function spuGroupKey(categoryKey, product) {
+  return JSON.stringify([categoryKey, String(product ?? '').trim()])
+}
+
+function revokeActionKey(scope, key) {
+  return `revoke:${scope}:${String(key ?? '')}`
+}
 
 // 已确认订单导出：数据一律取自订单流水，不依赖左侧待下单列表——
 // 单张确认后该 SKU 就从列表移走，从列表取数必然漏单。
@@ -74,6 +92,18 @@ function statusOf(filledKg, plannedKg, perVatKg) {
   return { tone: fillTone(filledKg, plannedKg, perVatKg), label: fmtKg(filledKg) }
 }
 
+// SPU 月均条数合计：同一品名下全部 SKU 的月均条数之和，供 bandKey = spuMonthlyAvg 的缸规则使用。
+const spuMonthlyTotals = computed(() => {
+  const totals = new Map()
+  for (const item of inventoryStore.inventoryItems) {
+    const product = String(item.product ?? '').trim()
+    const monthlyAvg = item.monthlyAvgCount
+    if (!product || !Number.isFinite(monthlyAvg)) continue
+    totals.set(product, (totals.get(product) ?? 0) + monthlyAvg)
+  }
+  return totals
+})
+
 // 下单列表 = 主面板「需安排 > 0」的 SKU：不再有单独的采购清单状态，
 // 采纳 / 批量补货写下的需安排直接就是这张列表，确认下单或撤销清零后行自然消失。
 const rows = computed(() =>
@@ -83,19 +113,21 @@ const rows = computed(() =>
       const skuId = String(item.skuId ?? '').trim()
       const planned = Number(item.planned) || 0
       const category = categoryForSku(purchaseStore.settings, skuId, item.treeCategory)
+      const spuMonthlyAvg = spuMonthlyTotals.value.get(String(item.product ?? '').trim()) ?? null
       const rule = resolveVatRule(purchaseStore.settings, {
-        skuId,
         product: item.product,
         category,
       })
       const entries = purchaseStore.orderEntries(skuId)
       const filled = entries.reduce((sum, one) => sum + (Number(one?.quantity) || 0), 0)
-      // 建议下单量已按生效缸规则（SKU / 品名 / 分类）换算（缸数 × 每缸公斤）。
+      // 建议下单量已按生效缸规则（SPU / 树形分类）换算（缸数 × 每缸公斤；取整档是四舍五入后的公斤数）。
       const suggestion = planOrderQuantity(planned, rule, {
         planned,
         monthlyAvgCount: item?.monthlyAvgCount,
+        spuMonthlyAvg,
       })
-      // 「一缸以内」按实际下单用的缸型判断：分订单里有快照就取最大的那档，没有就退回规则建议的缸型。
+      // 「一缸以内」按实际下单用的缸型判断：分订单里有快照就取最大的那档，没有就退回规则建议的缸型；
+      // 取整档没有缸型，容差取取整步长（按十 10 公斤 / 按百 100 公斤）。
       const perVat = Math.max(
         Number(suggestion?.kgPerVat) || 0,
         entries.reduce((max, one) => Math.max(max, Number(one?.kgPerVat) || 0), 0),
@@ -114,6 +146,7 @@ const rows = computed(() =>
         perVat,
         status: statusOf(filled, planned, perVat),
         monthlyAvgCount: item.monthlyAvgCount,
+        spuMonthlyAvg,
         suggestion,
       }
     }),
@@ -126,26 +159,167 @@ if (initialSkuId) {
   if (target) selectedKey.value = target.key
 }
 
-const filteredRows = computed(() => {
+const searchFilteredRows = computed(() => {
   const text = keyword.value.trim().toLowerCase()
   return rows.value.filter((row) => {
     if (onlyUnordered.value && row.entries.length > 0 && row.key !== pinnedKey.value) return false
     if (!text) return true
     return (
-      row.product.toLowerCase().includes(text) ||
-      row.color.toLowerCase().includes(text) ||
-      row.treeCategory.toLowerCase().includes(text)
+      String(row.product ?? '').toLowerCase().includes(text) ||
+      String(row.color ?? '').toLowerCase().includes(text) ||
+      String(row.treeCategory ?? '').toLowerCase().includes(text)
     )
   })
 })
+
+const categoryCards = computed(() => {
+  const namesByKey = new Map()
+  for (const row of rows.value) {
+    const name = String(row.treeCategory ?? '').trim()
+    const key = purchaseCategoryKey(name)
+    if (!namesByKey.has(key)) namesByKey.set(key, name)
+  }
+
+  const counts = new Map()
+  for (const row of searchFilteredRows.value) {
+    const key = purchaseCategoryKey(row.treeCategory)
+    counts.set(key, (counts.get(key) ?? 0) + 1)
+  }
+
+  const categories = []
+  const seen = new Set()
+  for (const entry of purchaseStore.settings.treeCategories ?? []) {
+    const name = String(entry?.name ?? '').trim()
+    const key = purchaseCategoryKey(name)
+    if (!name || !namesByKey.has(key) || seen.has(key)) continue
+    seen.add(key)
+    categories.push({ key, label: name, count: counts.get(key) ?? 0 })
+  }
+
+  for (const [key, name] of namesByKey) {
+    if (!name || seen.has(key)) continue
+    seen.add(key)
+    categories.push({ key, label: name, count: counts.get(key) ?? 0 })
+  }
+  if (namesByKey.has(PURCHASE_UNCATEGORIZED_CATEGORY_KEY)) {
+    categories.push({
+      key: PURCHASE_UNCATEGORIZED_CATEGORY_KEY,
+      label: '未分类',
+      count: counts.get(PURCHASE_UNCATEGORIZED_CATEGORY_KEY) ?? 0,
+    })
+  }
+
+  return [
+    {
+      key: PURCHASE_ALL_CATEGORY_KEY,
+      label: '全部',
+      count: searchFilteredRows.value.length,
+    },
+    ...categories,
+  ]
+})
+
+watch(
+  categoryCards,
+  (cards) => {
+    if (!cards.some((category) => category.key === selectedCategoryKey.value)) {
+      selectedCategoryKey.value = PURCHASE_ALL_CATEGORY_KEY
+    }
+  },
+  { immediate: true },
+)
+
+const filteredRows = computed(() =>
+  searchFilteredRows.value.filter(
+    (row) =>
+      selectedCategoryKey.value === PURCHASE_ALL_CATEGORY_KEY ||
+      purchaseCategoryKey(row.treeCategory) === selectedCategoryKey.value,
+  ),
+)
 
 const selectedRow = computed(
   () => rows.value.find((row) => row.key === selectedKey.value) ?? null,
 )
 
+const groupedRows = computed(() => {
+  const rowsByCategory = new Map()
+  for (const row of filteredRows.value) {
+    const categoryKey = purchaseCategoryKey(row.treeCategory)
+    const categoryRows = rowsByCategory.get(categoryKey) ?? []
+    categoryRows.push(row)
+    rowsByCategory.set(categoryKey, categoryRows)
+  }
+
+  return categoryCards.value.slice(1).flatMap((category) => {
+    const categoryRows = rowsByCategory.get(category.key) ?? []
+    if (categoryRows.length === 0) return []
+
+    const spusByProduct = new Map()
+    for (const row of categoryRows) {
+      const product = String(row.product ?? '').trim()
+      let spu = spusByProduct.get(product)
+      if (!spu) {
+        spu = {
+          key: spuGroupKey(category.key, product),
+          product,
+          rows: [],
+        }
+        spusByProduct.set(product, spu)
+      }
+      spu.rows.push(row)
+    }
+
+    const spus = [...spusByProduct.values()].map((spu) => ({
+      ...spu,
+      label: spu.product || '未命名品名',
+      skuCount: spu.rows.length,
+      revokeKey: revokeActionKey('spu', spu.key),
+    }))
+
+    return [
+      {
+        key: category.key,
+        label: category.label,
+        spuCount: spus.length,
+        skuCount: categoryRows.length,
+        rows: categoryRows,
+        revokeKey: revokeActionKey('category', category.key),
+        spus,
+      },
+    ]
+  })
+})
+
+function isSpuExpanded(key) {
+  return expandedSpuKeys.value.has(key)
+}
+
+function toggleSpu(key) {
+  const next = new Set(expandedSpuKeys.value)
+  if (next.has(key)) next.delete(key)
+  else next.add(key)
+  expandedSpuKeys.value = next
+  nextTick(syncPoLink)
+}
+
+watch(
+  selectedKey,
+  (key) => {
+    if (key === null || key === undefined) return
+    const row = filteredRows.value.find((item) => item.key === key)
+    if (!row) return
+    const groupKey = spuGroupKey(purchaseCategoryKey(row.treeCategory), row.product)
+    if (expandedSpuKeys.value.has(groupKey)) return
+    const next = new Set(expandedSpuKeys.value)
+    next.add(groupKey)
+    expandedSpuKeys.value = next
+  },
+  { immediate: true },
+)
+
 // 选择被筛选掉或清单被清空时，自动落到第一行，避免右侧显示上一张单。
 // 只是被筛选挡住（SKU 还在清单里）时标记 autoSelected：这种情况不预填建议单，
-// 否则一开「未下单」筛选就会把回落到的每一行都预填一遍、把它们逐条筛掉，连锁填满整张清单。
+// 否则一开「未填单」筛选就会把回落到的每一行都预填一遍、把它们逐条筛掉，连锁填满整张清单。
 const autoSelected = ref(false)
 watch(
   filteredRows,
@@ -160,7 +334,7 @@ watch(
   { immediate: true },
 )
 
-// 切「未下单」筛选时先取消钉住：当前行已填的话要落回第一条未下单的行（不预填建议单）；
+// 切「未填单」筛选时先取消钉住：当前行已填的话要落回第一条未填单的行（不预填建议单）；
 // 不落回就不会触发上面的回落逻辑，筛选里会混着一条已下单的行。
 function toggleUnordered() {
   onlyUnordered.value = !onlyUnordered.value
@@ -212,14 +386,20 @@ const figureTooltip = computed(() => {
   const row = selectedRow.value
   if (!row) return null
   const suggestion = row.suggestion ?? {}
-  const hasVatSuggestion = Number(suggestion.vatCount) > 0 && Number(suggestion.rounded) > 0
+  const rounded = Number(suggestion.rounded) || 0
+  const isRound = suggestion.action === 'round' && rounded > 0
+  const hasVatSuggestion = !isRound && Number(suggestion.vatCount) > 0 && rounded > 0
+  let vatSuggestion = ''
+  if (isRound) {
+    vatSuggestion = `${vatRoundLabel(suggestion.kgPerVat)} → ${fmtKg(rounded)} 公斤`
+  } else if (hasVatSuggestion) {
+    vatSuggestion = `${fmtKg(suggestion.vatCount)} 缸 × ${fmtKg(suggestion.kgPerVat)} 公斤 = ${fmtKg(rounded)} 公斤`
+  }
   return {
     ratio: row.planned > 0 ? (row.filled / row.planned) * 100 : 0,
     ruleName: row.rule?.name || '未绑定',
     bandText: suggestion.bandText || '',
-    vatSuggestion: hasVatSuggestion
-      ? `${fmtKg(suggestion.vatCount)} 缸 × ${fmtKg(suggestion.kgPerVat)} 公斤 = ${fmtKg(suggestion.rounded)} 公斤`
-      : '',
+    vatSuggestion,
     warnings: suggestion.warnings ?? [],
   }
 })
@@ -270,15 +450,42 @@ async function revokeRowWithConfirm(row) {
 // 列表里的「撤销」不弹窗：第一次点变成「确认撤销」，再点一次才真撤销，
 // 点别的地方（或切到别的行）自动取消，等于把二次确认做在按钮自己身上。
 const revokingKey = ref(null)
+const revokingGroup = ref(null)
+
+function cancelRevokeConfirmation() {
+  revokingKey.value = null
+  revokingGroup.value = null
+}
 
 function requestRevoke(row, event) {
   event?.stopPropagation()
   if (revokingKey.value === row.key) {
-    revokingKey.value = null
+    cancelRevokeConfirmation()
     revokeRowNow(row)
     return
   }
+  revokingGroup.value = null
   revokingKey.value = row.key
+}
+
+function requestRevokeGroup(group, event) {
+  event?.stopPropagation()
+  if (revokingKey.value === group.revokeKey) {
+    const pending = revokingGroup.value
+    cancelRevokeConfirmation()
+    revokeGroupNow(pending?.rows ?? group.rows, pending?.label ?? group.label)
+    return
+  }
+
+  revokingKey.value = group.revokeKey
+  revokingGroup.value = {
+    label: group.label,
+    rows: group.rows.map((row) => ({
+      skuId: row.skuId,
+      product: row.product,
+      color: row.color,
+    })),
+  }
 }
 
 function revokeRowNow(row) {
@@ -289,6 +496,25 @@ function revokeRowNow(row) {
   clearPlannedFor(row.skuId)
   schedulePlanPersist(inventoryStore)
   ElMessage.success(`已撤销「${label}」：需安排已清零`)
+}
+
+function revokeGroupNow(rows, label) {
+  const targetsBySku = new Map()
+  for (const row of rows ?? []) {
+    const skuId = String(row.skuId ?? '').trim()
+    if (skuId && !targetsBySku.has(skuId)) targetsBySku.set(skuId, row)
+  }
+  const targets = [...targetsBySku.entries()]
+  if (targets.length === 0) return
+
+  for (const [skuId] of targets) {
+    if (purchaseStore.orderEntries(skuId).length > 0) {
+      purchaseStore.clearOrderEntries(skuId)
+    }
+    clearPlannedFor(skuId)
+  }
+  schedulePlanPersist(inventoryStore)
+  ElMessage.success(`已撤销「${label}」下当前显示的 ${targets.length} 个 SKU：需安排已清零`)
 }
 
 // 提交订单：草稿变成订单，主面板需安排清零并解锁；已下单由订单流水接管预计库存。
@@ -536,13 +762,18 @@ function syncPoLink() {
   }
 }
 
-watch([selectedKey, activePanel, filteredRows], () => nextTick(syncPoLink))
+watch([selectedKey, activePanel, filteredRows], () =>
+  nextTick(() => {
+    activeRowEl.value?.scrollIntoView({ block: 'nearest' })
+    syncPoLink()
+  }),
+)
 
 // 点了撤销按钮以外的地方就取消「确认撤销」待确认状态。
 function handleDocumentClick(event) {
   if (!revokingKey.value) return
   if (event.target?.closest?.('.po-mini__revoke')) return
-  revokingKey.value = null
+  cancelRevokeConfirmation()
 }
 
 onMounted(() => {
@@ -660,7 +891,7 @@ const progressTitle = computed(() => {
           <div class="po-panel__head">
             <span class="po-panel__title">下单列表</span>
             <span class="po-head-progress" :title="progressTitle">
-              <b :class="`is-${progress.tone}`">{{ progress.filled }}/{{ progress.total }}</b> 单
+              <b :class="`is-${progress.tone}`">{{ progress.filled }} / {{ progress.total }}</b> 单
               <span class="po-head-progress__track" :class="`is-${progress.tone}`">
                 <i :style="{ width: `${progress.pct.toFixed(1)}%` }"></i>
               </span>
@@ -682,69 +913,166 @@ const progressTitle = computed(() => {
               </svg>
               <input v-model="keyword" placeholder="搜索品名 / 颜色" aria-label="搜索品名或颜色" />
             </label>
-            <!-- 「未下单」既是筛选也是计数，比一个光秃秃的复选框信息量大 -->
+            <!-- 「未填单」既是筛选也是计数，比一个光秃秃的复选框信息量大 -->
             <button
               type="button"
               class="po-filter"
               :aria-pressed="onlyUnordered"
               @click="toggleUnordered"
             >
-              未下单
+              未填单
               <b>{{ progress.pending }}</b>
+            </button>
+          </div>
+          <div class="po-category-filter" role="group" aria-label="按树形分类筛选">
+            <button
+              v-for="category in categoryCards"
+              :key="category.key"
+              type="button"
+              class="po-category-card"
+              :class="{ 'is-active': selectedCategoryKey === category.key }"
+              :aria-pressed="selectedCategoryKey === category.key"
+              :title="`${category.label} · ${category.count} 个待下单 SKU`"
+              @click="selectedCategoryKey = category.key"
+            >
+              <span>{{ category.label }}</span>
+              <b>{{ category.count }}</b>
             </button>
           </div>
           <div class="po-list__scroll" @scroll="syncPoLink">
             <table class="po-mini">
               <colgroup>
                 <col />
-                <col style="width: 130px" />
-                <col style="width: 56px" />
-                <col style="width: 62px" />
-                <col style="width: 64px" />
+                <col style="width: 86px" />
+                <col style="width: 92px" />
+                <col style="width: 70px" />
               </colgroup>
               <thead>
                 <tr>
-                  <th>品名</th>
-                  <th>颜色</th>
-                  <th class="is-num">需安排</th>
-                  <th class="is-num">下单数量</th>
+                  <th>SKU / 颜色</th>
+                  <th class="is-num">需安排 (kg)</th>
+                  <th class="is-num">下单量 (kg)</th>
                   <th class="is-op">操作</th>
                 </tr>
               </thead>
               <tbody>
-                <tr
-                  v-for="row in filteredRows"
-                  :key="row.key"
-                  :ref="(el) => setRowRef(row.key, el)"
-                  :class="{ 'is-active': row.key === selectedKey }"
-                  @click="selectRow(row)"
-                >
-                  <td class="po-mini__product" :title="row.product">{{ row.product }}</td>
-                  <td class="po-mini__color" :title="row.color">{{ row.color }}</td>
-                  <td class="is-num">{{ fmtKg(row.planned) }}</td>
-                  <!-- 「下单数量」显示这一刻已填分订单的实际公斤数，颜色标出下够了没 -->
-                  <td class="is-num" :title="toneRuleTitle">
-                    <span class="po-mini__qty" :class="`is-${row.status.tone}`">
-                      {{ row.status.label }}
-                    </span>
-                  </td>
-                  <!-- 撤销常驻在行上：右边 ⋯ 菜单里也有同一个动作，但藏起来就没人找得到 -->
-                  <td class="is-op">
-                    <button
-                      type="button"
-                      class="po-mini__revoke"
-                      :class="{ 'is-confirming': revokingKey === row.key }"
-                      :title="
-                        revokingKey === row.key
-                          ? '再点一次就把需安排清零、加入的 SKU 从下单面板移出'
-                          : '撤销这个 SKU（需再点一次确认）'
-                      "
-                      @click.stop="requestRevoke(row, $event)"
-                    >
-                      {{ revokingKey === row.key ? '确认撤销' : '撤销' }}
-                    </button>
-                  </td>
-                </tr>
+                <template v-for="category in groupedRows" :key="category.key">
+                  <tr class="po-mini__category">
+                    <td class="po-mini__category-name">
+                      <strong :title="category.label">{{ category.label }}</strong>
+                    </td>
+                    <td class="is-num po-mini__category-count">{{ category.spuCount }}·SPU</td>
+                    <td></td>
+                    <td class="is-op">
+                      <button
+                        type="button"
+                        class="po-mini__revoke"
+                        :class="{ 'is-confirming': revokingKey === category.revokeKey }"
+                        :title="
+                          revokingKey === category.revokeKey
+                            ? '再点一次撤销此分类下当前显示的 SKU'
+                            : '撤销此分类下当前显示的 SKU（需再点一次确认）'
+                        "
+                        :aria-label="
+                          revokingKey === category.revokeKey
+                            ? `确认撤销分类 ${category.label}`
+                            : `撤销分类 ${category.label}`
+                        "
+                        @click.stop="requestRevokeGroup(category, $event)"
+                      >
+                        {{ revokingKey === category.revokeKey ? '确认撤销' : '撤销' }}
+                      </button>
+                    </td>
+                  </tr>
+                  <template v-for="spu in category.spus" :key="spu.key">
+                    <tr class="po-mini__spu">
+                      <td class="po-mini__spu-name">
+                        <button
+                          type="button"
+                          class="po-mini__spu-toggle"
+                          :aria-expanded="isSpuExpanded(spu.key)"
+                          :title="spu.label"
+                          @click="toggleSpu(spu.key)"
+                        >
+                          <svg
+                            class="po-mini__spu-chevron"
+                            viewBox="0 0 12 12"
+                            width="12"
+                            height="12"
+                            fill="none"
+                            stroke="currentColor"
+                            stroke-width="1.5"
+                            aria-hidden="true"
+                          >
+                            <path d="m4 2.5 3.5 3.5L4 9.5" stroke-linecap="round" stroke-linejoin="round" />
+                          </svg>
+                          <strong>{{ spu.label }}</strong>
+                        </button>
+                      </td>
+                      <td class="is-num po-mini__spu-count">{{ spu.skuCount }}·SKU</td>
+                      <td></td>
+                      <td class="is-op">
+                        <button
+                          type="button"
+                          class="po-mini__revoke"
+                          :class="{ 'is-confirming': revokingKey === spu.revokeKey }"
+                          :title="
+                            revokingKey === spu.revokeKey
+                              ? '再点一次撤销此SPU下当前显示的 SKU'
+                              : '撤销此SPU下当前显示的 SKU（需再点一次确认）'
+                          "
+                          :aria-label="
+                            revokingKey === spu.revokeKey
+                              ? `确认撤销SPU ${spu.label}`
+                              : `撤销SPU ${spu.label}`
+                          "
+                          @click.stop="requestRevokeGroup(spu, $event)"
+                        >
+                          {{ revokingKey === spu.revokeKey ? '确认撤销' : '撤销' }}
+                        </button>
+                      </td>
+                    </tr>
+                    <template v-if="isSpuExpanded(spu.key)">
+                      <tr
+                        v-for="row in spu.rows"
+                        :key="row.key"
+                        :ref="(el) => setRowRef(row.key, el)"
+                        :class="{ 'is-active': row.key === selectedKey }"
+                        @click="selectRow(row)"
+                      >
+                        <td
+                          class="po-mini__sku"
+                          :title="`${row.product || '未命名品名'} · ${row.color || '未命名颜色'}`"
+                        >
+                          {{ row.color || '未命名颜色' }}
+                        </td>
+                        <td class="is-num">{{ fmtKg(row.planned) }}</td>
+                        <!-- 「下单量」显示这一刻已填分订单的实际公斤数，颜色标出下够了没 -->
+                        <td class="is-num" :title="toneRuleTitle">
+                          <span class="po-mini__qty" :class="`is-${row.status.tone}`">
+                            {{ row.status.label }}
+                          </span>
+                        </td>
+                        <!-- 撤销常驻在行上：右边 ⋯ 菜单里也有同一个动作，但藏起来就没人找得到 -->
+                        <td class="is-op">
+                          <button
+                            type="button"
+                            class="po-mini__revoke"
+                            :class="{ 'is-confirming': revokingKey === row.key }"
+                            :title="
+                              revokingKey === row.key
+                                ? '再点一次就把需安排清零、加入的 SKU 从下单面板移出'
+                                : '撤销这个 SKU（需再点一次确认）'
+                            "
+                            @click.stop="requestRevoke(row, $event)"
+                          >
+                            {{ revokingKey === row.key ? '确认撤销' : '撤销' }}
+                          </button>
+                        </td>
+                      </tr>
+                    </template>
+                  </template>
+                </template>
               </tbody>
             </table>
             <p v-if="filteredRows.length === 0" class="po-empty">没有匹配的 SKU</p>
@@ -765,7 +1093,7 @@ const progressTitle = computed(() => {
         <!-- 右：该 SKU 的分订单 -->
         <section class="po-panel po-panel--detail">
           <template v-if="selectedRow">
-            <div class="po-panel__head po-panel__head--detail">
+            <div class="po-panel__head">
               <h2 class="po-detail__title" :title="`${selectedRow.product} · ${selectedRow.color}`">
                 {{ selectedRow.product }} · {{ selectedRow.color }}
               </h2>
@@ -928,15 +1256,15 @@ const progressTitle = computed(() => {
   display: flex;
   flex: 1 1 auto;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   min-width: 0;
   color: var(--industrial-muted);
-  font-size: 11px;
+  font-size: 11.5px;
   white-space: nowrap;
 }
 
 .po-head-progress b {
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   color: var(--industrial-muted);
@@ -1152,20 +1480,15 @@ const progressTitle = computed(() => {
   flex: none;
   align-items: center;
   gap: 8px;
-  height: 31px;
+  height: 34px;
   padding: 0 10px;
   border-bottom: 1px solid var(--industrial-grid);
   background: var(--industrial-header);
 }
 
-/* 右面板头只剩 标题 + 分类 tag + ⋯，比左面板高 3px 给 tag 留呼吸 */
-.po-panel__head--detail {
-  height: 34px;
-}
-
 .po-panel__title {
   flex: none;
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 600;
 }
 
@@ -1173,7 +1496,7 @@ const progressTitle = computed(() => {
   margin-left: auto;
 }
 
-/* ---------- 左：搜索 + 未下单筛选 ---------- */
+/* ---------- 左：搜索 + 分类与未填单筛选 ---------- */
 .po-tools {
   display: flex;
   flex: none;
@@ -1224,20 +1547,20 @@ const progressTitle = computed(() => {
   align-items: center;
   gap: 4px;
   height: 26px;
-  padding: 0 7px;
+  padding: 0 8px;
   border: 1px solid var(--industrial-grid);
   border-radius: 3px;
   background: var(--industrial-surface);
   color: var(--industrial-muted);
   font: inherit;
-  font-size: 11.5px;
+  font-size: 12px;
   white-space: nowrap;
   cursor: pointer;
 }
 
 .po-filter b {
   color: var(--industrial-replenish);
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
@@ -1251,6 +1574,65 @@ const progressTitle = computed(() => {
   border-color: var(--industrial-replenish);
   background: #fbf3e4;
   color: #8a6a2f;
+}
+
+.po-category-filter {
+  display: flex;
+  flex: none;
+  gap: 6px;
+  max-width: 100%;
+  padding: 6px 8px;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--industrial-grid-light);
+  scrollbar-width: thin;
+}
+
+.po-category-card {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 6px;
+  max-width: 190px;
+  height: 26px;
+  padding: 0 8px;
+  overflow: hidden;
+  border: 1px solid var(--industrial-grid);
+  border-radius: 3px;
+  background: #fff;
+  color: var(--industrial-muted);
+  font: inherit;
+  font-size: 11.5px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.po-category-card > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.po-category-card b {
+  flex: none;
+  color: var(--industrial-muted);
+  font-size: 11px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.po-category-card:hover {
+  border-color: var(--industrial-primary);
+  color: var(--industrial-text);
+}
+
+.po-category-card.is-active {
+  border-color: var(--industrial-primary);
+  background: #e8f0f4;
+  color: var(--industrial-primary);
+  font-weight: 600;
+}
+
+.po-category-card.is-active b {
+  color: var(--industrial-primary);
 }
 
 /* ---------- 「导出已确认订单」日期范围弹窗 ---------- */
@@ -1322,21 +1704,23 @@ const progressTitle = computed(() => {
   position: sticky;
   top: 0;
   z-index: 1;
-  height: 25px;
+  height: 27px;
   padding: 0 8px;
   border-bottom: 1px solid var(--industrial-grid-light);
   background: #eef2f4;
   color: var(--industrial-muted);
-  font-size: 11px;
+  font-size: 11.5px;
   font-weight: 600;
   text-align: left;
 }
 
 .po-mini td {
-  height: 32px;
+  height: 31px;
   padding: 0 8px;
   overflow: hidden;
   border-bottom: 1px solid var(--line-soft);
+  background: #fff;
+  font-size: 12px;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
@@ -1346,29 +1730,141 @@ const progressTitle = computed(() => {
 }
 
 .po-mini tbody tr:hover td {
-  background: #f2f6f8;
+  background: #f8fbfd;
 }
 
 .po-mini tbody tr.is-active td {
-  background: var(--industrial-header);
+  background: #f6fbfe;
+}
+
+.po-mini tbody tr.is-active:hover td {
+  background: #f6fbfe;
 }
 
 .po-mini tbody tr.is-active td:first-child {
   box-shadow: inset 3px 0 0 var(--industrial-primary);
+  color: var(--industrial-primary);
+  font-weight: 600;
 }
 
-/* 品名与颜色分列：品名重复多、压灰一点，颜色才是每次要认的那个字 */
-.po-mini__product {
-  color: var(--industrial-muted);
+.po-mini tbody tr.po-mini__category {
+  cursor: default;
 }
 
-.po-mini__color {
+.po-mini tbody tr.po-mini__spu {
+  cursor: default;
+}
+
+.po-mini__category td {
+  height: 34px;
+  padding: 0 8px;
+  border-bottom: 1px solid var(--industrial-grid);
+  background: #bfd4df;
   color: var(--industrial-text);
+  font-size: 12px;
+}
+
+.po-mini__category td:first-child {
+  box-shadow: inset 4px 0 0 #345f74;
+}
+
+.po-mini tbody tr.po-mini__category:not(:first-child) td {
+  border-top: 1px solid var(--industrial-grid);
+}
+
+.po-mini tbody tr.po-mini__category:hover td {
+  background: #bfd4df;
+}
+
+.po-mini td.po-mini__category-name {
+  padding-left: 12px;
+  color: var(--industrial-text);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.po-mini td.po-mini__category-count {
+  color: #405d6c;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.po-mini__spu td {
+  height: 32px;
+  padding: 0;
+  background: #e2edf2;
+}
+
+.po-mini__spu td.is-num {
+  padding: 0 8px;
+}
+
+.po-mini__spu td:first-child {
+  box-shadow: inset 3px 0 0 #87a5b5;
+}
+
+.po-mini tbody tr.po-mini__spu:hover td {
+  background: #d7e6ee;
+}
+
+.po-mini__spu-toggle {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  min-height: 32px;
+  padding: 0 8px 0 24px;
+  border: 0;
+  background: transparent;
+  color: var(--industrial-text);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.po-mini__spu-toggle:focus-visible {
+  outline: 2px solid var(--industrial-primary);
+  outline-offset: -2px;
+}
+
+.po-mini__spu-chevron {
+  flex: none;
+  color: #7d8d96;
+  transition: transform 120ms ease;
+}
+
+.po-mini__spu-toggle[aria-expanded='true'] .po-mini__spu-chevron {
+  transform: rotate(90deg);
+}
+
+.po-mini__spu-toggle strong {
+  min-width: 0;
+  flex: 0 1 auto;
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.po-mini td.po-mini__spu-count {
+  color: #4f6875;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.po-mini td.po-mini__sku {
+  padding-left: 56px;
+  color: var(--industrial-text);
+  font-size: 12px;
+  font-weight: 500;
 }
 
 /* 下单数量：未下单灰、不到八成黄、八成到超一缸内绿、超过一缸红 —— 与右侧进度条同一套口径 */
 .po-mini__qty {
-  font-size: 11.5px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -1393,19 +1889,20 @@ const progressTitle = computed(() => {
 /* 撤销列：平时两个字，再点一次确认时变成四个字（列宽要留够，不然确认态会被截断） */
 .po-mini th.is-op,
 .po-mini td.is-op {
-  padding: 0 2px;
+  padding: 0 6px 0 2px;
   text-align: right;
 }
 
 .po-mini__revoke {
+  min-width: 56px;
   height: 22px;
   padding: 0 4px;
   border: 1px solid transparent;
   border-radius: 2px;
   background: none;
-  color: var(--industrial-muted);
+  color: #9aa9b1;
   font-family: inherit;
-  font-size: 11.5px;
+  font-size: 11px;
   line-height: 1;
   white-space: nowrap;
   cursor: pointer;
@@ -1465,7 +1962,7 @@ const progressTitle = computed(() => {
   border-bottom: 1px solid var(--industrial-grid-light);
   background: #fff;
   color: var(--industrial-muted);
-  font-size: 11.5px;
+  font-size: 12px;
   white-space: nowrap;
 }
 
@@ -1528,7 +2025,7 @@ const progressTitle = computed(() => {
   min-width: 250px;
   max-width: 320px;
   color: var(--industrial-text);
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.5;
 }
 
@@ -1541,7 +2038,7 @@ const progressTitle = computed(() => {
 .po-progress-tip__section h3 {
   margin: 0 0 4px;
   color: var(--industrial-muted);
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 600;
 }
 
@@ -1618,7 +2115,7 @@ const progressTitle = computed(() => {
   margin: auto;
   padding: 40px 0;
   color: var(--industrial-muted);
-  font-size: 12.5px;
+  font-size: 12px;
   text-align: center;
 }
 

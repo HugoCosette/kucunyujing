@@ -1839,24 +1839,28 @@
       "minVats": 1,
       "bands": [
         {
-          "upTo": 120,
+          "upTo": 19,
+          "action": "skip",
+          "value": 0,
+          "sizes": []
+        },
+        {
+          "upTo": 119,
           "action": "fixed",
           "value": 80,
           "sizes": []
         },
         {
-          "upTo": 200,
+          "upTo": 199,
           "action": "fixed",
-          "value": 160,
+          "value": 200,
           "sizes": []
         },
         {
           "upTo": null,
-          "action": "ladder",
-          "value": 240,
-          "sizes": [
-            240
-          ]
+          "action": "round",
+          "value": 100,
+          "sizes": []
         }
       ]
     },
@@ -1890,6 +1894,5 @@
     }
   ],
   "defaultVatRuleId": "vr-standard",
-  "spuVatRules": {},
-  "skuVatRules": {}
+  "spuVatRules": {}
 }

@@ -1,16 +1,16 @@
 // 缸规则：把「建议下单量（公斤）」换算成整缸 / 整十整百的实际下单量。
-// 规则挂在 SPU（品名）上，该品名下的 SKU 全部沿用；SKU 也可单独覆盖。
+// 规则挂在 SPU（品名）或树形分类上，该品名下的 SKU 全部沿用；没有 SKU 级覆盖。
 // 一条规则 = 判据 + 分档，每档命中一种处理方式：
 //   skip   不下单（0 公斤）
 //   ladder 缸型就近取整：sizes 是可用缸型（如 80 / 160 / 240 公斤），
 //          需求不到最大缸型时按「最近的缸型」选 1 缸，超过后按最大缸型的整数倍取模
 //   fixed  固定下单量（可理解为 1 缸的公斤数）
 //   vat    按「每缸公斤」取模：缸数按零头策略取整，下单量 = 缸数 × 每缸公斤
-//   round  四舍五入到整十 / 整百（等价于每缸 10 / 100 公斤的 vat）
+//   round  四舍五入到整十 / 整百（固定半入到步长，不受零头策略影响；不是缸型）
 // 零头默认「就近」：余量 ≥ 阈值（默认半缸）补一缸，否则舍弃；需求 > 0 时至少 minVats 缸。
 // 一张分订单只用一种缸型，不做拼缸。
 
-// 显式「不取整」：SPU 绑到这个值就不套任何规则，按原样下单。
+// 显式「不取整」：SPU / 树形分类绑到这个值就不套任何规则，按原样下单。
 export const VAT_RULE_NONE = '__none__'
 
 export const VAT_BAND_KEYS = [
@@ -41,8 +41,8 @@ const BAND_KEYS = new Set(VAT_BAND_KEYS.map((entry) => entry.value))
 const REMAINDERS = new Set(VAT_REMAINDER_POLICIES.map((entry) => entry.value))
 const EPSILON = 1e-9
 
-// 默认规则：标准大货按 80 / 160 / 240 公斤三种缸就近取整（1 公斤起就下 1 小缸）；
-// 小批量补单是「≤50 不补 / 50 以上每缸 60 公斤」的示例。
+// 默认规则：标准大货「<20 不下单 / 20–119 补到 80 / 120–199 补到 200 / ≥200 按百取整」；
+// 小批量补单是「≤50 不补 / 51–100 补到 60 / ≥101 按十取整」的示例。
 export function createDefaultVatRules() {
   return [
     {
@@ -53,19 +53,10 @@ export function createDefaultVatRules() {
       remainderThreshold: 0.5,
       minVats: 1,
       bands: [
-        {
-          upTo: 120,
-          action: 'fixed',
-          value: 80,
-          sizes: [],
-        },
-        {
-          upTo: 200,
-          action: 'fixed',
-          value: 160,
-          sizes: [],
-        },
-        { upTo: null, action: 'ladder', value: 240, sizes: [240] },
+        { upTo: 19, action: 'skip', value: 0, sizes: [] },
+        { upTo: 119, action: 'fixed', value: 80, sizes: [] },
+        { upTo: 199, action: 'fixed', value: 200, sizes: [] },
+        { upTo: null, action: 'round', value: 100, sizes: [] },
       ],
     },
     {
@@ -76,8 +67,9 @@ export function createDefaultVatRules() {
       remainderThreshold: 0.5,
       minVats: 1,
       bands: [
-        { upTo: 50, action: 'skip', value: 0 },
-        { upTo: null, action: 'ladder', value: 60, sizes: [60] },
+        { upTo: 50, action: 'skip', value: 0, sizes: [] },
+        { upTo: 100, action: 'fixed', value: 60, sizes: [] },
+        { upTo: null, action: 'round', value: 10, sizes: [] },
       ],
     },
   ]
@@ -239,17 +231,9 @@ export function categoryVatBinding(settings, category) {
   return text(entry?.vatRuleId)
 }
 
-// 生效的规则：SKU 覆盖 > SPU 绑定 > 树形分类 > 默认规则；显式绑「不取整」时返回 null。
-export function resolveVatRule(settings, { skuId, product, category } = {}) {
-  const skuKey = text(skuId)
-  const skuRules = settings?.skuVatRules ?? {}
-  if (skuKey && Object.prototype.hasOwnProperty.call(skuRules, skuKey)) {
-    const bound = text(skuRules[skuKey])
-    if (bound === VAT_RULE_NONE) return null
-    const rule = findVatRule(settings, bound)
-    if (rule) return rule
-  }
-
+// 生效的规则：SPU 绑定 > 树形分类 > 默认规则；显式绑「不取整」时返回 null。
+// 缸规则只到 SPU（品名）一层，没有 SKU 级覆盖。
+export function resolveVatRule(settings, { product, category } = {}) {
   const productKey = text(product)
   const spuRules = settings?.spuVatRules ?? {}
   if (productKey && Object.prototype.hasOwnProperty.call(spuRules, productKey)) {
@@ -306,6 +290,15 @@ function countVats(rawVats, rule) {
   return remainder + EPSILON >= clamp(rule.remainderThreshold, 0, 1) ? floor + 1 : floor
 }
 
+// 多缸型阶梯的档位上限：正好一半时取大缸（如 80/160 的中点 120 归 160），
+// 所以较小缸型的整数上限取「小于中点的最大整数」，80/160 → 119。
+export function ladderBandUpper(size, nextSize) {
+  const a = roundKg(toNumber(size, 0) ?? 0)
+  const b = roundKg(toNumber(nextSize, 0) ?? 0)
+  const midpoint = (a + b) / 2
+  return Math.max(0, Math.ceil(midpoint - EPSILON) - 1)
+}
+
 // 核心换算：need（公斤）→ 缸数 / 实际下单量 / 与需安排的差额 / 提示。
 export function planOrderQuantity(need, rule, context = {}) {
   const raw = Math.max(0, toNumber(need, 0) ?? 0)
@@ -317,12 +310,9 @@ export function planOrderQuantity(need, rule, context = {}) {
     bandIndex: -1,
     bandText: '',
     kgPerVat: null,
-    rawVats: null,
     vatCount: null,
     rounded: raw,
-    remainderKg: 0,
     deltaKg: 0,
-    deltaRate: 0,
     warnings: [],
   }
   if (!rule) return empty
@@ -356,7 +346,6 @@ export function planOrderQuantity(need, rule, context = {}) {
       vatCount: 0,
       rounded: 0,
       deltaKg: -raw,
-      deltaRate: -1,
       warnings: [...warnings, `规则判定不补，需安排 ${formatNumber(raw)} 公斤不下单`],
     }
   }
@@ -367,11 +356,9 @@ export function planOrderQuantity(need, rule, context = {}) {
     return {
       ...base,
       kgPerVat: rounded,
-      rawVats: 1,
       vatCount: 1,
       rounded,
       deltaKg,
-      deltaRate: raw > 0 ? deltaKg / raw : 0,
       warnings,
     }
   }
@@ -398,12 +385,9 @@ export function planOrderQuantity(need, rule, context = {}) {
     return {
       ...base,
       kgPerVat,
-      rawVats: roundKg(raw / kgPerVat),
       vatCount,
       rounded,
-      remainderKg: roundKg(raw - Math.floor(raw / kgPerVat + EPSILON) * kgPerVat),
       deltaKg,
-      deltaRate: raw > 0 ? deltaKg / raw : 0,
       warnings,
     }
   }
@@ -414,31 +398,32 @@ export function planOrderQuantity(need, rule, context = {}) {
   }
 
   const rawVats = raw / kgPerVat
-  const vatCount = Math.max(countVats(rawVats, rule), Math.round(rule.minVats ?? 0))
+  // round 是「四舍五入到步长」，固定半入（不受规则的零头策略影响）；vat 才按零头策略取整缸。
+  const vatCount =
+    band.action === 'round'
+      ? Math.max(Math.round(rawVats + EPSILON), Math.round(rule.minVats ?? 0))
+      : Math.max(countVats(rawVats, rule), Math.round(rule.minVats ?? 0))
   const rounded = roundKg(vatCount * kgPerVat)
   const deltaKg = roundKg(rounded - raw)
 
   return {
     ...base,
     kgPerVat,
-    rawVats: roundKg(rawVats),
     vatCount,
     rounded,
-    remainderKg: roundKg(raw - Math.floor(rawVats + EPSILON) * kgPerVat),
     deltaKg,
-    deltaRate: raw > 0 ? deltaKg / raw : 0,
     warnings,
   }
 }
 
 // 规则里出现过的缸型（公斤）：各分档的「固定量 / 每缸量 / 缸型列表」去重升序。
-// skip 档不下单，没有缸型，不参与。
+// skip 档不下单、round 档的 value 是取整步长，都不是缸型，不参与。
 function ruleVatSizes(rule) {
   const sizes = []
   for (const band of Array.isArray(rule?.bands) ? rule.bands : []) {
     if (band?.action === 'ladder') {
       for (const size of normalizeVatSizes(band.sizes)) sizes.push(size)
-    } else if (['fixed', 'vat', 'round'].includes(band?.action)) {
+    } else if (['fixed', 'vat'].includes(band?.action)) {
       const size = roundKg(toNumber(band.value, 0) ?? 0)
       if (size > 0) sizes.push(size)
     }
@@ -453,6 +438,14 @@ export function vatQuantityOptions(rule) {
   return ruleVatSizes(rule).map((size) => ({ quantity: size, vatCount: 1, kgPerVat: size }))
 }
 
+// 取整步长文案：按十 / 按百两个常用档，其他步长直接写公斤。
+export function vatRoundLabel(step) {
+  const value = roundKg(toNumber(step, 0) ?? 0)
+  if (value === 10) return '按十取整'
+  if (value === 100) return '按百取整'
+  return `按 ${formatNumber(value)} 公斤取整`
+}
+
 function actionText(band) {
   if (band.action === 'skip') return '不下单（0 公斤）'
   if (band.action === 'ladder') {
@@ -462,9 +455,7 @@ function actionText(band) {
   }
   if (band.action === 'fixed') return `固定 ${formatNumber(band.value)} 公斤`
   if (band.action === 'vat') return `每缸 ${formatNumber(band.value)} 公斤，按缸取整`
-  const step = Number(band.value)
-  const label = step === 100 ? '整百' : step === 10 ? '整十' : `${formatNumber(step)} 公斤`
-  return `四舍五入到${label}`
+  return vatRoundLabel(band.value)
 }
 
 function describeBand(matched) {
@@ -486,7 +477,7 @@ function rangeText(matched) {
 }
 
 // 规则表的「区间与动作」行：配置页列表与详情摘要共用。
-// 缸型阶梯会展开成它推导出的区间（80/160/240 → 低于 120 / 120 至不足 200 / 200 及以上）。
+// 缸型阶梯会展开成它推导出的区间（80/160/240 → 0–119 / 120–199 / 200 及以上，正好一半取大缸）。
 export function describeVatBands(rule) {
   if (!rule) return []
   const bands = Array.isArray(rule.bands) ? rule.bands : []
@@ -507,10 +498,14 @@ export function describeVatBands(rule) {
         })
         return
       }
+      const cap = toNumber(band.upTo, null)
       sizes.forEach((size, sizeIndex) => {
         const isLast = sizeIndex === sizes.length - 1
-        const lower = sizeIndex === 0 ? from : roundKg((sizes[sizeIndex - 1] + size) / 2)
-        const upper = isLast ? (band.upTo ?? null) : roundKg((size + sizes[sizeIndex + 1]) / 2)
+        const lower = sizeIndex === 0 ? from : ladderBandUpper(sizes[sizeIndex - 1], size)
+        const rawUpper = isLast ? cap : ladderBandUpper(size, sizes[sizeIndex + 1])
+        const upper =
+          cap === null ? rawUpper : rawUpper === null ? cap : Math.min(rawUpper, cap)
+        if (upper !== null && !(upper >= lower)) return
         rows.push({
           index: rows.length,
           rangeText: rangeText({ band: { upTo: upper }, from: lower, unit }),
@@ -534,17 +529,4 @@ export function describeVatBands(rule) {
     })
   })
   return rows
-}
-
-export function summarizeVatRule(rule) {
-  return describeVatBands(rule)
-    .map((entry) => `${entry.rangeText} ${entry.actionText}`)
-    .join(' · ')
-}
-
-export function describeVatRemainder(rule) {
-  if (!rule) return ''
-  if (rule.remainder === 'floor') return '整缸向下取整（零头舍弃）'
-  if (rule.remainder === 'ceil') return '整缸向上取整（不足补一缸）'
-  return `就近取整（余量 ≥ ${Math.round((rule.remainderThreshold ?? 0.5) * 100)}% 一缸时补一缸，否则舍弃）`
 }

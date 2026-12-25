@@ -27,6 +27,7 @@ const STATE_LABELS = {
   external: '额外单',
   stock: '回货',
   voided: '未进排期，整单作废',
+  panel: '主面板',
   new: '—',
   gone: '—',
 }
@@ -209,7 +210,7 @@ function groupAmountTitle(group) {
 const emptyText = computed(() => {
   const active = FILTERS.find((item) => item.key === filter.value)
   return filter.value === 'all'
-    ? '这次导入没有生产中变动'
+    ? '这次导入没有 SKU 或生产中变动'
     : `${active?.label ?? ''}：这次没有变动`
 })
 
@@ -236,6 +237,7 @@ function formatFullMoment(value) {
 }
 
 function formatValue(value) {
+  if (value === null || value === undefined || value === '') return '—'
   const amount = Number(value)
   if (!Number.isFinite(amount)) return '—'
   return amount.toLocaleString('zh-CN', { maximumFractionDigits: 2 })
@@ -283,17 +285,21 @@ function exportRows() {
       formatValue(row.amount),
       row.review
         ? '排期行无法唯一匹配（重复行，或上一份快照没有排期明细），待核实，未自动作废'
-        : row.kind === 'voided'
-          ? `未进排期，整单作废${row.cancelledKg > 0 ? `（已取消 ${formatValue(row.cancelledKg)} 公斤）` : ''}`
-          : row.shortKg > 0
-            ? `少下 ${formatValue(row.shortKg)} 公斤，差额已回到需安排`
-            : row.extraKg > 0
-              ? `多下 ${formatValue(row.extraKg)} 公斤（工厂实际进排期多于下单），按实际量走`
-              : row.manualKg > 0
-                ? `未匹配整单 ${formatValue(row.manualKg)} 公斤，请人工核对`
-                : row.from === 'external'
-                  ? EXTERNAL_HINT
-                  : '',
+        : row.kind === 'added'
+          ? '导入后进入主面板（导入前没有这个 SKU）'
+          : row.kind === 'removed'
+            ? '导入后已不在主面板（导入前有这个 SKU）'
+            : row.kind === 'voided'
+              ? `未进排期，整单作废${row.cancelledKg > 0 ? `（已取消 ${formatValue(row.cancelledKg)} 公斤）` : ''}`
+              : row.shortKg > 0
+                ? `少下 ${formatValue(row.shortKg)} 公斤，差额已回到需安排`
+                : row.extraKg > 0
+                  ? `多下 ${formatValue(row.extraKg)} 公斤（工厂实际进排期多于下单），按实际量走`
+                  : row.manualKg > 0
+                    ? `未匹配整单 ${formatValue(row.manualKg)} 公斤，请人工核对`
+                    : row.from === 'external'
+                      ? EXTERNAL_HINT
+                      : '',
     ])
   }
   saveWorkbook(

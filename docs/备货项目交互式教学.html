@@ -1900,11 +1900,11 @@
         </div>
         <div class="priority-line">
           <strong>绑定优先级（高 → 低）：</strong>
-          <span>SKU 覆盖</span><i>›</i><span>品名覆盖</span><i>›</i><span>树形分类</span><i>›</i><span>默认规则</span>
+          <span>SPU 绑定</span><i>›</i><span>树形分类</span><i>›</i><span>默认规则</span>
           <span style="border-style:dashed;font-weight:500;color:var(--ink-2);">显式「不取整」= 按原量下单</span>
         </div>
         <div class="example-band">
-          <strong>按默认的「标准大货补单」：</strong>≤120 kg 给 80 kg；≤200 kg 给 160 kg；超过 200 kg 按 240 kg 一缸凑整。比如 300 kg → 1 缸 240 kg，420 kg → 2 缸 480 kg。<span style="color:var(--muted)">（默认配置示例）</span>
+          <strong>按默认的「标准大货补单」：</strong>不到 20 kg 不下单；20–119 kg 给 80 kg；120–199 kg 给 200 kg；200 kg 及以上按整百四舍五入。比如 250 kg → 300 kg，420 kg → 400 kg。<span style="color:var(--muted)">（默认配置示例）</span>
         </div>
         <div class="callout callout--indigo">
           <span class="callout__label">到货与导出</span>
@@ -2058,7 +2058,7 @@
             <span class="domain-card__tag">DOMAIN 02</span>
             <h3>下单配置</h3>
             <dl>
-              <div><dt>缸型</dt><dd>由判据、分档、零头、最少缸数组成；可绑 SKU / 品名 / 分类或当默认。绑「不取整」就按原量下单。</dd></div>
+              <div><dt>缸型</dt><dd>由判据、分档、零头、最少缸数组成；可绑 SPU（按树形分类筛选、多选批量指定）/ 树形分类或当默认，只到 SPU 不到 SKU。绑「不取整」就按原量下单。</dd></div>
               <div><dt>染厂</dt><dd>管染厂启停、每家能生产的 SKU，也能给单个 SKU 指定可选染厂；指定的全停了就用所有启用的。</dd></div>
               <div><dt>树形分类与人员</dt><dd>维护分单人员表和树形分类（名称、人员、缸规则）。分类没配人员就用全部人员；SKU 分类人工优先。</dd></div>
               <div><dt>分单选项</dt><dd>染厂、分类、分单人员在这里维护；只影响下单建议和可选项，不影响库存和预警。</dd></div>
@@ -2468,7 +2468,7 @@
         'vat-rule': {
           term: '缸规则', cat: '采购下单',
           tip: '把建议下单量换成整缸、固定量或整十整百的规则。',
-          detail: '由判据、分档、零头处理、最少缸数组成。绑定优先级：SKU 覆盖 > 品名覆盖 > 树形分类 > 默认规则。绑了「不取整」就按原量下单；一张分订单只用一种缸型。'
+          detail: '由判据、分档、零头处理、最少缸数组成。绑定优先级：SPU 绑定 > 树形分类 > 默认规则（缸规则只到 SPU，不到 SKU）。绑了「不取整」就按原量下单；一张分订单只用一种缸型。'
         },
         'split-order': {
           term: '分订单', cat: '采购下单',

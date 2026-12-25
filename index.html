@@ -5,9 +5,80 @@
     <link rel="icon" href="/favicon.ico">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>备货决策系统</title>
+    <style>
+      /* 启动屏：JS / CSS 包还没到、数据水合还没完成时先显示这段内联占位（不依赖构建产物），
+         Vue 挂载时会把 #app 的内容整体清掉。 */
+      html,
+      body {
+        margin: 0;
+        min-height: 100%;
+        background: #e7ecef;
+      }
+      .boot-screen {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 14px;
+        min-height: 100vh;
+        padding: 24px;
+        color: #2f3b43;
+        font-family: Arial, "Microsoft YaHei", sans-serif;
+        text-align: center;
+      }
+      .boot-spinner {
+        width: 34px;
+        height: 34px;
+        border: 3px solid #c4cdd3;
+        border-top-color: #3f718d;
+        border-radius: 50%;
+        animation: boot-spin 0.8s linear infinite;
+      }
+      .boot-title {
+        margin: 0;
+        font-size: 15px;
+        font-weight: 600;
+      }
+      .boot-stage {
+        margin: 0;
+        min-height: 18px;
+        color: #65737c;
+        font-size: 13px;
+      }
+      @keyframes boot-spin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .boot-spinner {
+          animation: none;
+        }
+      }
+    </style>
   </head>
   <body>
-    <div id="app"></div>
+    <div id="app">
+      <div class="boot-screen" id="boot-screen" role="status" aria-live="polite">
+        <div class="boot-spinner" aria-hidden="true"></div>
+        <p class="boot-title">正在加载备货决策系统…</p>
+        <p class="boot-stage" id="boot-stage">正在加载页面资源…</p>
+      </div>
+    </div>
+    <noscript>
+      <div class="boot-screen">
+        <p class="boot-title">需要启用 JavaScript 才能使用备货决策系统</p>
+      </div>
+    </noscript>
+    <script>
+      // JS 包一直没到时给个提示，避免 spinner 无限转；挂载后启动屏被 Vue 清掉，这个定时器自然失效
+      window.setTimeout(function () {
+        var stage = document.getElementById('boot-stage')
+        if (stage && document.getElementById('boot-screen')) {
+          stage.textContent = '加载时间较长，请检查网络后刷新重试'
+        }
+      }, 15000)
+    </script>
     <script type="module" src="/src/main.js"></script>
   </body>
 </html>
